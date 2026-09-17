@@ -21,7 +21,10 @@ from pathlib import Path
 # Record SDK version at module level
 try:
     from google import genai
-    from google.genai.types import LiveConnectConfig, MediaResolution, PrebuiltVoiceConfig
+    from google.genai.types import (
+        LiveConnectConfig, MediaResolution, PrebuiltVoiceConfig, TranslationConfig,
+        LiveClientContent, Content, Part, Blob
+    )
     SDK_VERSION = genai.__version__ if hasattr(genai, '__version__') else 'unknown'
 except ImportError as e:
     SDK_VERSION = 'not_installed'
@@ -29,6 +32,11 @@ except ImportError as e:
     LiveConnectConfig = None
     MediaResolution = None
     PrebuiltVoiceConfig = None
+    TranslationConfig = None
+    LiveClientContent = None
+    Content = None
+    Part = None
+    Blob = None
 
 
 def calculate_chunk_bytes(sample_rate: int, channels: int, sample_width: int, chunk_ms: int) -> int:
@@ -121,35 +129,32 @@ async def run_gemini_live_translation(
     error_msg = ""
     
     try:
-        # Initialize client
-        client = genai.Client(api_key=api_key)
+        # Initialize client with v1alpha API for Live Translate support
+        client = genai.Client(api_key=api_key, http_options={"api_version": "v1alpha"})
         
         # Calculate chunk size for 16kHz mono 16-bit
         chunk_bytes = calculate_chunk_bytes(16000, 1, 2, chunk_ms)
         
-        # Configure live session for translation
-        # Use TranslationConfig for language translation
+        # Configure live session for translation using proper TranslationConfig object
         config = LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config={
                 "voice_config": {
                     "prebuilt_voice_config": {
-                        "voice_name": "Kore"  # Use voice_name, not name
+                        "voice_name": "Kore"
                     }
                 }
             },
-            translation_config={
-                "target_language_code": target_language  # e.g., "fa" for Persian
-            },
+            translation_config=TranslationConfig(target_language_code=target_language)
         )
         
         print(f"[INFO] SDK version: {SDK_VERSION}")
-        print(f"[INFO] Model: gemini-2.5-flash-preview-tts")
+        print(f"[INFO] Model: gemini-3.5-live-translate-preview")
         print(f"[INFO] Session opened")
         
-        # Start live session
+        # Start live session with the correct model name (preview)
         async with client.aio.live.connect(
-            model="gemini-2.5-flash-preview-tts",
+            model="gemini-3.5-live-translate-preview",
             config=config
         ) as session:
             
