@@ -1,17 +1,6 @@
-```
-# Compiled Python files
-*.pyc
-__pycache__/
-
-# Environment files
-.env
-.env.local
-*.env.*
-
-# Logs
-*.log
-```node_modules/
+# Documentation and validation reports
+docs/validation-reports/node_modules/
 .next/
 dist/
 build/
-node_modules/
+*.log
