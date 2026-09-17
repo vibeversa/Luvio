@@ -47,3 +47,4 @@ Thumbs.db
 .Python
 ```node_modules/
 .next/
+node_modules/
