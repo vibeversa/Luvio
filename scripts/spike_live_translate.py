@@ -128,16 +128,19 @@ async def run_gemini_live_translation(
         chunk_bytes = calculate_chunk_bytes(16000, 1, 2, chunk_ms)
         
         # Configure live session for translation
+        # Use TranslationConfig for language translation
         config = LiveConnectConfig(
             response_modalities=["AUDIO"],
             speech_config={
                 "voice_config": {
                     "prebuilt_voice_config": {
-                        "name": "Kore"  # Default voice
+                        "voice_name": "Kore"  # Use voice_name, not name
                     }
                 }
             },
-            system_instruction="Translate the spoken English to Persian (Farsi).",
+            translation_config={
+                "target_language_code": target_language  # e.g., "fa" for Persian
+            },
         )
         
         print(f"[INFO] SDK version: {SDK_VERSION}")
