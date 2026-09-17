@@ -4,3 +4,4 @@ docs/validation-reports/node_modules/
 dist/
 build/
 *.log
+node_modules/
