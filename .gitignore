@@ -1,7 +1,9 @@
 ```
-# Compiled Python files
-*.pyc
+# Python
 __pycache__/
+*.pyc
+*.pyo
+*.pyd
 
 # Logs and temp files
 *.log
@@ -15,8 +17,16 @@ __pycache__/
 # Editors
 .vscode/
 .idea/
-```node_modules/
-.next/
+*.swp
+*.swo
+
+# Dependencies
+.venv/
+venv/
+node_modules/
+
+# Build artifacts
 dist/
 build/
-node_modules/
+target/
+```.next/

@@ -135,16 +135,9 @@ async def run_gemini_live_translation(
         # Calculate chunk size for 16kHz mono 16-bit
         chunk_bytes = calculate_chunk_bytes(16000, 1, 2, chunk_ms)
         
-        # Configure live session for translation using proper TranslationConfig object
+        # Configure live session for translation - minimal config with only translation_config
         config = LiveConnectConfig(
             response_modalities=["AUDIO"],
-            speech_config={
-                "voice_config": {
-                    "prebuilt_voice_config": {
-                        "voice_name": "Kore"
-                    }
-                }
-            },
             translation_config=TranslationConfig(target_language_code=target_language)
         )
         
@@ -158,22 +151,48 @@ async def run_gemini_live_translation(
             config=config
         ) as session:
             
-            # Send audio chunks
+            # Send audio chunks using send_realtime_input with audio Blob
             for i in range(0, len(input_pcm), chunk_bytes):
                 chunk = input_pcm[i:i + chunk_bytes]
                 bytes_sent += len(chunk)
-                await session.send({"mime_type": "audio/pcm", "data": chunk})
+                # Use send_realtime_input with audio parameter for PCM data (include mime_type)
+                await session.send_realtime_input(audio=Blob(data=chunk, mime_type="audio/pcm"))
             
             print(f"[INFO] Bytes sent: {bytes_sent}")
             
-            # Collect audio response
+            # Signal end of turn using send_client_content with turn_complete=True
+            await session.send_client_content(turn_complete=True)
+            print("[INFO] Turn complete signaled")
+            
+            # Collect audio response with timeout
             received_pcm = bytearray()
-            async for response in session.receive():
-                if hasattr(response, 'audio') and response.audio:
-                    audio_data = response.audio
-                    if isinstance(audio_data, bytes):
-                        received_pcm.extend(audio_data)
-                        bytes_received += len(audio_data)
+            timeout_seconds = 30
+            start_time = asyncio.get_event_loop().time()
+            
+            try:
+                async for response in session.receive():
+                    # Check timeout
+                    elapsed = asyncio.get_event_loop().time() - start_time
+                    if elapsed > timeout_seconds:
+                        print(f"[WARN] Response timeout after {elapsed:.1f}s")
+                        break
+                    
+                    # Check for audio data in response
+                    if hasattr(response, 'audio') and response.audio:
+                        audio_data = response.audio
+                        if isinstance(audio_data, bytes):
+                            received_pcm.extend(audio_data)
+                            bytes_received += len(audio_data)
+                    # Also check server_content for audio parts
+                    if hasattr(response, 'server_content') and response.server_content:
+                        content = response.server_content
+                        if hasattr(content, 'parts'):
+                            for part in content.parts or []:
+                                if hasattr(part, 'inline_data') and part.inline_data:
+                                    received_pcm.extend(part.inline_data.data)
+                                    bytes_received += len(part.inline_data.data)
+            except asyncio.TimeoutError:
+                print("[WARN] Receive timeout")
             
             # Write received PCM to disk
             with open(output_pcm_path, 'wb') as f:
