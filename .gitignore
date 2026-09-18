@@ -1,7 +1,8 @@
-# Documentation and validation reports
-docs/validation-reports/node_modules/
+```
+# Python egg info
+video_dubber.egg-info/
+```node_modules/
 .next/
 dist/
 build/
 *.log
-node_modules/
