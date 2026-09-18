@@ -6,3 +6,4 @@ video_dubber.egg-info/
 dist/
 build/
 *.log
+node_modules/
