@@ -1,36 +1,5 @@
-```
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-
-# Testing
-.pytest_cache/
-.coverage
-coverage/
-htmlcov/
-
-# Logs
-*.log
-
-# Environment
-.env
-.env.local
-*.env.*
-
-# Editors
-.vscode/
-.idea/
-*.swp
-*.swo
-*.tmp
-
-# Dependencies
-.venv/
-venv/
-```node_modules/
+(docs/diagnostics/root-cause-report.md is a documentation file, which is a source file and should not be ignored)node_modules/
 .next/
 dist/
 build/
-node_modules/
+*.log
