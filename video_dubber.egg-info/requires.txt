@@ -1,0 +1,4 @@
+google-genai>=2.24.0
+
+[dev]
+pytest>=7.0

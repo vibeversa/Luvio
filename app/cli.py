@@ -1,75 +1,120 @@
-"""CLI entry point for video dubber."""
-
-from __future__ import annotations
-
+from pathlib import Path
 import argparse
 import sys
-from typing import Sequence
+import asyncio
+from app.config import load_config
+from app.logging import setup_logging
+from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio, mux_video_and_audio
+from app.pipeline import AudioJobRequest, run_audio_translation_job, PipelineDependencies
+from app.progress import ExitCode, format_progress
+from app.metrics import summarize_job, calculate_rtf
 
 
-def create_parser() -> argparse.ArgumentParser:
-    """Create the argument parser for the CLI."""
-    parser = argparse.ArgumentParser(
-        prog="dub",
-        description="Video Dubber - Translate and dub video audio using Gemini AI",
-    )
-
-    parser.add_argument(
-        "--input",
-        type=str,
-        required=False,
-        help="Path to input video or audio file",
-    )
-
-    parser.add_argument(
-        "--output",
-        type=str,
-        required=False,
-        help="Path to output dubbed video file",
-    )
-
-    parser.add_argument(
-        "--target-language",
-        type=str,
-        default="fa",
-        help="Target language code (default: fa for Persian)",
-    )
-
-    parser.add_argument(
-        "--model",
-        type=str,
-        default="gemini-3.5-live-translate-preview",
-        help="Gemini model to use for translation",
-    )
-
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    """Main CLI entry point.
-
-    Args:
-        argv: Command line arguments. If None, uses sys.argv[1:].
-
-    Returns:
-        Exit code (0 for success, non-zero for errors).
-    """
-    parser = create_parser()
-    args = parser.parse_args(argv)
-
-    # For now, just show help if no input/output provided
-    # Actual processing will be implemented in later steps
-    if args.input is None or args.output is None:
-        parser.print_help()
-        return 0
-
-    # Placeholder for future implementation
-    print(f"Would process: {args.input} -> {args.output}")
-    print(f"Target language: {args.target_language}")
-    print(f"Model: {args.model}")
-
-    return 0
+def main():
+    parser = argparse.ArgumentParser(description="Dub MP4 videos with Gemini Live Translation")
+    parser.add_argument('--input', type=Path, required=True, help='Input MP4 file')
+    parser.add_argument('--output', type=Path, required=True, help='Output MP4 file')
+    
+    args = parser.parse_args()
+    
+    try:
+        config = load_config()
+        setup_logging(config.log_level)
+        ffmpeg_path = find_ffmpeg()
+        ffprobe_path = find_ffprobe()
+        
+        print(format_progress(1, 5, "Validating input"))
+        if not args.input.exists():
+            print(f"Error: Input file does not exist: {args.input}", file=sys.stderr)
+            sys.exit(ExitCode.INPUT_ERROR)
+        
+        if args.input == args.output:
+            print("Error: Input and output paths cannot be the same", file=sys.stderr)
+            sys.exit(ExitCode.INPUT_ERROR)
+        
+        print(format_progress(2, 5, "Probing media"))
+        media_info = probe_media(args.input)
+        require_audio(media_info)
+        
+        if media_info.duration_seconds > config.max_duration_seconds:
+            print(f"Error: Input duration exceeds maximum allowed", file=sys.stderr)
+            sys.exit(ExitCode.INPUT_ERROR)
+        
+        temp_audio_path = args.output.with_suffix('.dub.wav.tmp')
+        final_audio_path = args.output.with_suffix('.dub.wav')
+        
+        try:
+            print(format_progress(3, 5, "Translating with Gemini"))
+            request = AudioJobRequest(
+                input_path=args.input,
+                output_wav_path=temp_audio_path,
+                api_key=config.api_key,
+                max_duration_seconds=config.max_duration_seconds,
+                chunk_ms=config.chunk_ms
+            )
+            
+            deps = PipelineDependencies(ffmpeg_path=ffmpeg_path)
+            result = asyncio.run(run_audio_translation_job(request, deps))
+            
+            temp_audio_path.rename(final_audio_path)
+            
+            print(format_progress(4, 5, "Finalizing Persian audio"))
+            
+            print(format_progress(5, 5, "Muxing video"))
+            mux_video_and_audio(
+                ffmpeg_path=ffmpeg_path,
+                input_video_path=args.input,
+                dubbed_audio_path=final_audio_path,
+                output_path=args.output,
+                audio_bitrate=config.output_audio_bitrate
+            )
+            
+            if final_audio_path.exists():
+                final_audio_path.unlink()
+            
+            print("Done.")
+            sys.exit(ExitCode.SUCCESS)
+            
+        except Exception as e:
+            if temp_audio_path.exists():
+                temp_audio_path.unlink()
+            if final_audio_path.exists():
+                final_audio_path.unlink()
+            
+            from app.errors import (
+                ConfigurationError, InputMediaError, DurationExceededError,
+                FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError,
+                GeminiError, AuthenticationError, InvalidModelError, RateLimitError,
+                QuotaExceededError, SessionError, ConnectionError, InvalidAudioError,
+                OutputError, InternalError
+            )
+            
+            if isinstance(e, ConfigurationError):
+                print(f"Configuration error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.CONFIG_ERROR)
+            elif isinstance(e, (InputMediaError, DurationExceededError)):
+                print(f"Input error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.INPUT_ERROR)
+            elif isinstance(e, (FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError)):
+                print(f"FFmpeg error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.FFMPEG_ERROR)
+            elif isinstance(e, (GeminiError, AuthenticationError, InvalidModelError, RateLimitError, 
+                              QuotaExceededError, SessionError, ConnectionError, InvalidAudioError)):
+                print(f"Gemini error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.GEMINI_ERROR)
+            elif isinstance(e, OutputError):
+                print(f"Output error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.OUTPUT_ERROR)
+            else:
+                print(f"Internal error: {e}", file=sys.stderr)
+                sys.exit(ExitCode.INTERNAL_ERROR)
+    
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"Unexpected error: {e}", file=sys.stderr)
+        sys.exit(ExitCode.INTERNAL_ERROR)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

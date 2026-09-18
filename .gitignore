@@ -1,9 +1,35 @@
 ```
-# Python egg info
-video_dubber.egg-info/
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Testing
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+*.env.*
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*.tmp
+
+# Dependencies
+.venv/
+venv/
 ```node_modules/
 .next/
 dist/
 build/
-*.log
-node_modules/

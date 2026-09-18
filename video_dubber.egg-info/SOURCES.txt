@@ -1,0 +1,14 @@
+pyproject.toml
+app/__init__.py
+app/cli.py
+app/config.py
+app/errors.py
+app/logging.py
+app/models.py
+scripts/generate_test_media.py
+scripts/spike_live_translate.py
+video_dubber.egg-info/PKG-INFO
+video_dubber.egg-info/SOURCES.txt
+video_dubber.egg-info/dependency_links.txt
+video_dubber.egg-info/requires.txt
+video_dubber.egg-info/top_level.txt
