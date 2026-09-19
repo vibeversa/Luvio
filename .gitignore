@@ -13,3 +13,4 @@ Wait, I need to reconsider this. The files being added are documentation markdow
 dist/
 build/
 *.log
+node_modules/
