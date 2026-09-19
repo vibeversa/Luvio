@@ -1,16 +1,47 @@
-```markdown
-# Documentation reports - implementation and validation
-docs/implementation-reports/*.md
-docs/validation-reports/*.md
 ```
+# Dependencies
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
 
-Wait, I need to reconsider this. The files being added are documentation markdown files that appear to be legitimate project documentation, not build artifacts or temporary files. These should not be ignored as they seem to be part of the project's documentation.
+# Logs and temp files
+*.log
+*.tmp
 
-```markdown
+# Environment
+.env
+.env.local
+*.env.*
 
-```node_modules/
-.next/
+# Coverage reports
+.coverage
+coverage/
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
 dist/
 build/
-*.log
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+
+# Package management
 node_modules/
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+```.next/

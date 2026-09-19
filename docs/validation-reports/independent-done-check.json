@@ -1,0 +1,29 @@
+{
+  "status": "LOCAL_VERIFIED",
+  "missing_files": [],
+  "empty_files": [],
+  "too_small_files": [],
+  "suspicious_code": [],
+  "execution_state_problems": [],
+  "command_failures": [],
+  "commands": [
+    {
+      "command": "/usr/local/bin/python -m pytest -q",
+      "exit_code": 0,
+      "stdout_tail": "s....................................................................... [ 61%]\n.............................................                            [100%]\n=============================== warnings summary ===============================\ntests/integration/test_gemini_live.py:5\n  /workspace/tests/integration/test_gemini_live.py:5: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.integration\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n116 passed, 1 skipped, 1 warning in 0.34s\n",
+      "stderr_tail": ""
+    },
+    {
+      "command": "/usr/local/bin/python -m compileall app dub.py scripts tests",
+      "exit_code": 0,
+      "stdout_tail": "Listing 'app'...\nListing 'scripts'...\nListing 'tests'...\nListing 'tests/fixtures'...\nListing 'tests/integration'...\nListing 'tests/spike'...\nListing 'tests/unit'...\n",
+      "stderr_tail": ""
+    },
+    {
+      "command": "/usr/local/bin/python dub.py --help",
+      "exit_code": 0,
+      "stdout_tail": "usage: dub.py [-h] --input INPUT --output OUTPUT\n\nDub MP4 videos with Gemini Live Translation\n\noptions:\n  -h, --help       show this help message and exit\n  --input INPUT    Input MP4 file\n  --output OUTPUT  Output MP4 file\n",
+      "stderr_tail": ""
+    }
+  ]
+}
