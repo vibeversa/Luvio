@@ -21,7 +21,7 @@ class FakeDependencies(PipelineDependencies):
             from app.errors import InputMediaError
             raise InputMediaError("No audio")
     
-    def calculate_chunk_bytes(self, *args):
+    def calculate_chunk_bytes(self, sample_rate: int, channels: int, sample_width: int, chunk_ms: int) -> int:
         return self.chunk_bytes_result
     
     def iter_pcm_chunks(self, *args):

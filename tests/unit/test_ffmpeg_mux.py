@@ -15,6 +15,8 @@ class TestMuxVideoAndAudio:
             output = tmp_path / "output.mp4"
             input_video.touch()
             dubbed_audio.touch()
+            temp_output = output.with_suffix(output.suffix + '.tmp')
+            temp_output.touch()  # Create temp file so atomic_replace works
             with patch('subprocess.run') as mock_run:
                 mock_run.return_value = Mock(returncode=0)
                 with patch('app.ffmpeg.probe_media'):
@@ -31,6 +33,8 @@ class TestMuxVideoAndAudio:
             output = tmp_path / "output.mp4"
             input_video.touch()
             dubbed_audio.touch()
+            temp_output = output.with_suffix(output.suffix + '.tmp')
+            temp_output.touch()  # Create temp file so atomic_replace works
             with patch('subprocess.run') as mock_run:
                 mock_run.return_value = Mock(returncode=0)
                 with patch('app.ffmpeg.probe_media'):

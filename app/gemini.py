@@ -22,40 +22,37 @@ class GeminiTranslator:
         output_sink: BinaryIO,
     ) -> TranslationStats:
         """Translate audio stream and write output to sink."""
-        stats = TranslationStats(
-            chunks_sent=0,
-            chunks_received=0,
-            input_bytes=0,
-            output_bytes=0,
-            session_duration_seconds=0.0
-        )
+        chunks_sent = 0
+        chunks_received = 0
+        input_bytes = 0
+        output_bytes = 0
         start_time = asyncio.get_event_loop().time()
         
-        # Initialize the live session
+        session = None
         try:
+            # Initialize the live session
             session = await self._create_session()
-        except ImportError:
-            # If google-genai is not available, raise a proper error
-            raise GeminiError("Google GenAI library not installed") from None
-        except Exception as e:
-            raise SessionError(f"Failed to create session: {e}") from e
-        
-        try:
+            
             async for chunk in pcm_chunks:
-                stats.chunks_sent += 1
-                stats.input_bytes += len(chunk)
+                chunks_sent += 1
+                input_bytes += len(chunk)
                 
                 # Send the audio chunk to the session
                 translated_audio = await self._send_audio_chunk(session, chunk)
                 
                 if translated_audio:
                     output_sink.write(translated_audio)
-                    stats.chunks_received += 1
-                    stats.output_bytes += len(translated_audio)
+                    chunks_received += 1
+                    output_bytes += len(translated_audio)
             
             end_time = asyncio.get_event_loop().time()
-            stats.session_duration_seconds = end_time - start_time
-            return stats
+            return TranslationStats(
+                chunks_sent=chunks_sent,
+                chunks_received=chunks_received,
+                input_bytes=input_bytes,
+                output_bytes=output_bytes,
+                session_duration_seconds=end_time - start_time
+            )
         except Exception as e:
             # Handle different types of errors
             error_msg = str(e).lower()
@@ -76,7 +73,8 @@ class GeminiTranslator:
                 raise GeminiError(str(e)) from e
         finally:
             # Always close the session
-            await self._close_session(session)
+            if session is not None:
+                await self._close_session(session)
     
     async def _create_session(self):
         """Create a new live translation session."""
