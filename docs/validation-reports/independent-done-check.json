@@ -10,7 +10,7 @@
     {
       "command": "/usr/local/bin/python -m pytest -q",
       "exit_code": 0,
-      "stdout_tail": "s....................................................................... [ 61%]\n.............................................                            [100%]\n=============================== warnings summary ===============================\ntests/integration/test_gemini_live.py:5\n  /workspace/tests/integration/test_gemini_live.py:5: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.integration\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n116 passed, 1 skipped, 1 warning in 0.34s\n",
+      "stdout_tail": "s....................................................................... [ 61%]\n.............................................                            [100%]\n=============================== warnings summary ===============================\ntests/integration/test_gemini_live.py:5\n  /workspace/tests/integration/test_gemini_live.py:5: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.integration\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n116 passed, 1 skipped, 1 warning in 0.33s\n",
       "stderr_tail": ""
     },
     {
