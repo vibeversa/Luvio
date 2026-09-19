@@ -49,8 +49,8 @@ def summarize_job(result: AudioJobResult, wall_clock_seconds: float) -> Dict[str
         "input_duration_seconds": input_duration_estimate,
         "wall_clock_seconds": wall_clock_seconds,
         "rtf": rtf,
-        "chunks_sent": result.stats.input_chunks,
-        "chunks_received": result.stats.output_chunks,
+        "chunks_sent": result.stats.chunks_sent,
+        "chunks_received": result.stats.chunks_received,
         "input_bytes": result.stats.input_bytes,
         "output_bytes": result.stats.output_bytes,
         "stage_history": [stage.name for stage in result.stage_history]

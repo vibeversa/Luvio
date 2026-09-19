@@ -18,11 +18,7 @@ def main():
     args = parser.parse_args()
     
     try:
-        config = load_config()
-        setup_logging(config.log_level)
-        ffmpeg_path = find_ffmpeg()
-        ffprobe_path = find_ffprobe()
-        
+        # Validate input file existence BEFORE loading config
         print(format_progress(1, 5, "Validating input"))
         if not args.input.exists():
             print(f"Error: Input file does not exist: {args.input}", file=sys.stderr)
@@ -32,6 +28,13 @@ def main():
             print("Error: Input and output paths cannot be the same", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
         
+        # Now load configuration
+        config = load_config()
+        setup_logging(config.log_level)
+        ffmpeg_path = find_ffmpeg()
+        ffprobe_path = find_ffprobe()
+        
+        # Probe input
         print(format_progress(2, 5, "Probing media"))
         media_info = probe_media(args.input)
         require_audio(media_info)

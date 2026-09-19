@@ -45,7 +45,7 @@ class TestPipeline:
     @pytest.mark.asyncio
     async def test_happy_path(self):
         deps = FakeDependencies()
-        deps.translation_stats = TranslationStats(input_chunks=2, output_chunks=2, input_bytes=12, output_bytes=12, session_start_time=0, session_end_time=1)
+        deps.translation_stats = TranslationStats(chunks_sent=2, chunks_received=2, input_bytes=12, output_bytes=12, session_duration_seconds=1.0)
         with patch('pathlib.Path.exists', return_value=True):
             request = AudioJobRequest(input_path=Path("/fake/input.mp4"), output_wav_path=Path("/fake/output.wav"), api_key="key")
             result = await run_audio_translation_job(request, deps)

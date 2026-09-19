@@ -42,7 +42,7 @@ class StreamStats:
     duration_seconds: float = 0.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=False)
 class TranslationStats:
     """Statistics for translation session."""
 

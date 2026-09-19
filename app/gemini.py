@@ -23,12 +23,13 @@ class GeminiTranslator:
     ) -> TranslationStats:
         """Translate audio stream and write output to sink."""
         stats = TranslationStats(
-            input_chunks=0,
-            output_chunks=0,
+            chunks_sent=0,
+            chunks_received=0,
             input_bytes=0,
             output_bytes=0,
-            session_start_time=asyncio.get_event_loop().time()
+            session_duration_seconds=0.0
         )
+        start_time = asyncio.get_event_loop().time()
         
         # Initialize the live session
         try:
@@ -41,7 +42,7 @@ class GeminiTranslator:
         
         try:
             async for chunk in pcm_chunks:
-                stats.input_chunks += 1
+                stats.chunks_sent += 1
                 stats.input_bytes += len(chunk)
                 
                 # Send the audio chunk to the session
@@ -49,11 +50,11 @@ class GeminiTranslator:
                 
                 if translated_audio:
                     output_sink.write(translated_audio)
-                    stats.output_chunks += 1
+                    stats.chunks_received += 1
                     stats.output_bytes += len(translated_audio)
             
-            # Get final stats after processing all chunks
-            stats.session_end_time = asyncio.get_event_loop().time()
+            end_time = asyncio.get_event_loop().time()
+            stats.session_duration_seconds = end_time - start_time
             return stats
         except Exception as e:
             # Handle different types of errors

@@ -1,6 +1,25 @@
-(docs/diagnostics/root-cause-report.md is a documentation file, which is a source file and should not be ignored)node_modules/
+```
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Testing
+.pytest_cache/
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+*.env.*
+
+# Dependencies
+.venv/
+venv/
+```node_modules/
 .next/
 dist/
 build/
-*.log
-node_modules/

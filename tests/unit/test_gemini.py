@@ -31,7 +31,7 @@ class TestGeminiTranslator:
                 yield b'chunk2'
             output_sink = io.BytesIO()
             stats = await translator.translate_stream(fake_chunks(), output_sink)
-            assert stats.input_chunks == 2
+            assert stats.chunks_sent == 2
             assert fake_session.closed is True
 
     @pytest.mark.asyncio
@@ -71,4 +71,4 @@ class TestGeminiTranslator:
                 yield b'test'
             output_sink = io.BytesIO()
             stats = await translator.translate_stream(fake_chunks(), output_sink)
-            assert stats.input_chunks == 1
+            assert stats.chunks_sent == 1
