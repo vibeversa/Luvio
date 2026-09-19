@@ -45,3 +45,4 @@ venv/
 .mypy_cache/
 .pytest_cache/
 ```.next/
+.next/
