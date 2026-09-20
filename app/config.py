@@ -63,6 +63,7 @@ class AppConfig:
     tts_fallbacks: tuple[str, ...] = ("gemini-2.5-flash-preview-tts",)
     repair_model: str = "gemini-3.5-flash-lite"
     repair_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
+    gender: str = "auto"
 
 
 def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -171,6 +172,10 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     if not repair_model:
         raise ConfigurationError("DUB_REPAIR_MODEL cannot be empty")
 
+    gender = env.get("DUB_GENDER", "auto").strip().lower()
+    if gender not in ("auto", "male", "female"):
+        gender = "auto"
+
     return AppConfig(
         google_api_key=api_key,
         max_duration_seconds=max_duration,
@@ -187,4 +192,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         tts_fallbacks=tts_fallbacks,
         repair_model=repair_model,
         repair_fallbacks=repair_fallbacks,
+        gender=gender,
     )

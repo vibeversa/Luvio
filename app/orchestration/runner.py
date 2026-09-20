@@ -28,20 +28,16 @@ logger = logging.getLogger("app.orchestration.runner")
 
 StageFn = Callable[[Path], Awaitable[None]]
 
-VOICE_PROFILES: dict[str, VoiceProfile] = {
-    "fa-narrator-01": DEFAULT_VOICE_PROFILE,
-    "narrator": DEFAULT_VOICE_PROFILE,
-}
+from app.voice import (
+    VOICE_PROFILES,
+    detect_speaker_voice,
+    resolve_voice as _voice_resolve,
+)
 
 
-def resolve_voice(name: str) -> VoiceProfile:
-    """Look up a reusable TTS voice by id (PLAN section 43)."""
-    try:
-        return VOICE_PROFILES[name]
-    except KeyError:
-        raise ConfigurationError(
-            f"unknown voice {name!r} (known: {sorted(VOICE_PROFILES)})"
-        ) from None
+def resolve_voice(name: str, gender: str | None = None) -> VoiceProfile:
+    """Look up a reusable TTS voice by id or alias."""
+    return _voice_resolve(name, gender=gender)
 
 
 def stages_from(stage: str | PipelineState) -> list[str]:
@@ -109,6 +105,7 @@ class StudioContext:
     source_language: str = "en"
     target_language: str = "fa"
     voice: VoiceProfile = field(default_factory=lambda: DEFAULT_VOICE_PROFILE)
+    gender: str = "auto"
     tts_strategy: str = "balanced"
     live_benchmark_passed: bool = False
     ffmpeg_path: Path = Path("ffmpeg")
@@ -133,6 +130,7 @@ def default_studio_context(
     source_language: str = "en",
     target_language: str = "fa",
     voice: VoiceProfile = DEFAULT_VOICE_PROFILE,
+    gender: str = "auto",
     tts_strategy: str = "balanced",
     ffmpeg_path: Path = Path("ffmpeg"),
     audio_bitrate: str = "128k",
@@ -190,6 +188,7 @@ def default_studio_context(
         source_language=source_language,
         target_language=target_language,
         voice=voice,
+        gender=gender,
         tts_strategy=tts_strategy,
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=audio_bitrate,
@@ -199,6 +198,7 @@ def default_studio_context(
         force_stage=force_stage,
         source_transcriber=stt,
         translator=TranslationService(flash_tr, flash_rep),
+        repair_translator=flash_rep,
         tts_primary=TTSService(flash_tts, GeminiLiveTTSProvider(api_key), strategy=tts_strategy),
         target_transcriber=stt,
     )
@@ -297,6 +297,32 @@ async def run_studio_job(
         audio = extract_source_audio(ctx.input_path, job_dir / "source" / "audio.wav")
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.source_duration_ms = int(info.duration_seconds * 1000)
+
+        # Speaker gender detection and voice matching
+        audio_path = job_dir / "source" / "audio.wav"
+        if ctx.gender in ("auto", "male", "female"):
+            matched_voice = None
+            if ctx.gender == "auto":
+                try:
+                    matched_voice = detect_speaker_voice(
+                        audio_path,
+                        api_key=ctx.api_key,
+                        target_language=ctx.target_language,
+                    )
+                    logger.info("Speaker voice auto-detected: %s (name=%s)", matched_voice.id, matched_voice.voice_name)
+                except Exception as exc:
+                    logger.warning("Voice auto-detection failed (%s); keeping %s", exc, ctx.voice.voice_name)
+            elif ctx.gender == "male":
+                matched_voice = resolve_voice("fa-male-01", gender="male")
+            elif ctx.gender == "female":
+                matched_voice = resolve_voice("fa-female-01", gender="female")
+
+            if matched_voice is not None:
+                # If voice is generic default, replace with matched voice
+                if ctx.voice.id in ("fa-narrator-01", "narrator", "default") or ctx.gender in ("male", "female", "auto"):
+                    ctx.voice = matched_voice
+                    manifest_now.models["voice"] = ctx.voice.voice_name
+
         v2manifest.save_manifest(job_dir, manifest_now)
         qplan = QuotaPlanner().plan(info.duration_seconds)
         logger.info(
@@ -413,9 +439,11 @@ async def run_studio_job(
         )
 
     async def h_timed(_: Path) -> None:
+        from app.media.mixing import wav_duration_ms
+        from app.media.timing import SegmentTiming, plan_timing
+        from app.translation.prompts import build_condense_payload
+
         assert ctx.project is not None
-        timings = plan_project(ctx.project)
-        save_timings(timings, job_dir / "mix" / "segment-timing.json")
         aligned_dir = job_dir / "alignment" / "segments"
         src_by_id = {
             s.id: (aligned_dir / f"{s.id}.wav")
@@ -423,11 +451,110 @@ async def run_studio_job(
             else Path(s.generated_audio_path or "")
             for s in ctx.project.segments
         }
+
+        # Step 1: Detect overlong segments that would be truncated by subsequent segments
+        overlong: list[tuple[DubbingSegment, int, int]] = []
+        for i, seg in enumerate(ctx.project.segments):
+            seg_src = src_by_id.get(seg.id)
+            actual_dur = (
+                wav_duration_ms(seg_src)
+                if (seg_src and seg_src.exists())
+                else (seg.target_audio_duration_ms or seg.source_duration_ms)
+            )
+            seg.target_audio_start_ms = 0
+            seg.target_audio_end_ms = actual_dur
+
+            next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
+            available_ms = (next_start - seg.start_ms) if next_start else seg.source_duration_ms
+            budget_ms = min(seg.source_duration_ms, available_ms)
+
+            # Flag if audio exceeds budget by > 15% (needs concise re-translation & re-dub)
+            if actual_dur > budget_ms * 1.15:
+                overlong.append((seg, actual_dur, budget_ms))
+
+        # Step 2: Concise Re-translation & Re-dubbing (User Ideas 2 & 3)
+        repair_provider = ctx.repair_translator or getattr(ctx.translator, "repair", None)
+        tts_provider = getattr(ctx.tts_primary, "primary", ctx.tts_primary)
+
+        if overlong and repair_provider is not None and tts_provider is not None:
+            logger.info("Timing: %d segments exceed duration budget by >15%%; condensing & re-dubbing", len(overlong))
+            flagged_payload = [
+                {
+                    "id": s.id,
+                    "source": s.source_text,
+                    "target": s.target_text,
+                    "target_ms": actual_ms,
+                    "target_duration_ms": budget_ms,
+                }
+                for s, actual_ms, budget_ms in overlong
+            ]
+            try:
+                condense_req = build_condense_payload(
+                    flagged_payload,
+                    source_language=ctx.source_language,
+                    target_language=ctx.target_language,
+                )
+                repaired_output = await repair_provider.repair_payload(condense_req)
+                repaired_items = {
+                    str(item["id"]): str(item.get("target", "")).strip()
+                    for item in repaired_output.get("segments", [])
+                    if item.get("id") and item.get("target")
+                }
+
+                # Re-synthesize each condensed segment
+                for seg, old_dur, budget_ms in overlong:
+                    new_text = repaired_items.get(seg.id)
+                    if not new_text:
+                        continue
+                    seg.target_text = new_text
+                    out_wav = aligned_dir / f"{seg.id}.wav"
+                    await tts_provider.synthesize_chunk([seg], ctx.voice, out_wav)
+                    new_dur = wav_duration_ms(out_wav)
+                    seg.target_audio_start_ms = 0
+                    seg.target_audio_end_ms = new_dur
+                    src_by_id[seg.id] = out_wav
+                    logger.info("Re-dubbed segment %s: %d ms -> %d ms (budget: %d ms)", seg.id, old_dur, new_dur, budget_ms)
+            except Exception as exc:
+                logger.warning("Concise re-translation batch failed: %s; falling back to atempo fit", exc)
+
+        # Step 3: Plan timings with exact collision-avoiding stretch ratios
+        timings: list[SegmentTiming] = []
+        for i, seg in enumerate(ctx.project.segments):
+            seg_src = src_by_id.get(seg.id)
+            actual_dur = (
+                wav_duration_ms(seg_src)
+                if (seg_src and seg_src.exists())
+                else (seg.target_audio_duration_ms or seg.source_duration_ms)
+            )
+            next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
+            available_ms = (next_start - seg.start_ms) if next_start else seg.source_duration_ms
+            budget_ms = max(500, min(seg.source_duration_ms, available_ms - 30))
+
+            base_plan = plan_timing(seg.id, seg.source_duration_ms, actual_dur)
+            if actual_dur > budget_ms:
+                needed_ratio = min(actual_dur / budget_ms, 1.30)
+                timing = SegmentTiming(
+                    segment_id=seg.id,
+                    source_ms=seg.source_duration_ms,
+                    target_ms=actual_dur,
+                    deviation=base_plan.deviation,
+                    action="atempo",
+                    forced_ratio=needed_ratio,
+                )
+            else:
+                timing = base_plan
+            timings.append(timing)
+
+        save_timings(timings, job_dir / "mix" / "segment-timing.json")
+
+        # Step 4: Fit segments with atempo so they finish before next segment
         fitted = fit_segments_atempo(
             ctx.ffmpeg_path,
             {t.segment_id: t for t in timings},
             src_by_id,
             job_dir / "mix" / "fitted",
+            enforce_fit=True,
+            max_safe_speedup=1.30,
         )
         for seg in ctx.project.segments:
             seg.generated_audio_path = str(fitted[seg.id])
@@ -436,7 +563,7 @@ async def run_studio_job(
         rw = rewrite_ids(timings)
         rg = regenerate_ids(timings)
         if rw or rg:
-            logger.warning("timing flags rewrite=%s regenerate=%s", rw, rg)
+            logger.info("timing summary: flagged rewrite=%s regenerate=%s", len(rw), len(rg))
         v2manifest.mark_stage_complete(
             job_dir, "TIMED",
             {"project": "project.json", "timing": "mix/segment-timing.json"},

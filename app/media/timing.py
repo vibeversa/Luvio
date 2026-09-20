@@ -35,10 +35,13 @@ class SegmentTiming:
     target_ms: int
     deviation: float
     action: str  # accept | atempo | rewrite | regenerate
+    forced_ratio: float | None = None
 
     @property
     def stretch_ratio(self) -> float:
-        """Local atempo ratio (tempo > 1 speeds up). 1.0 unless atempo."""
+        """Local atempo ratio (tempo > 1 speeds up). 1.0 unless atempo or forced."""
+        if self.forced_ratio is not None:
+            return self.forced_ratio
         if self.action != "atempo" or self.source_ms <= 0:
             return 1.0
         return self.target_ms / self.source_ms
@@ -54,6 +57,11 @@ class SegmentTiming:
             target_ms=int(data["target_ms"]),
             deviation=float(data["deviation"]),
             action=str(data["action"]),
+            forced_ratio=(
+                None
+                if data.get("forced_ratio") is None
+                else float(data["forced_ratio"])
+            ),
         )
 
 
@@ -124,12 +132,14 @@ def fit_segments_atempo(
     timings_by_id: dict[str, SegmentTiming],
     src_by_id: dict[str, Path],
     work_dir: Path,
+    *,
+    enforce_fit: bool = False,
+    max_safe_speedup: float = 1.30,
 ) -> dict[str, Path]:
     """Apply local atempo where planned; copy otherwise.
 
-    Only action == "atempo" touches FFmpeg. "rewrite"/"regenerate"
-    segments are copied unchanged — the caller decides whether to block
-    on them or route them to repair/retry first.
+    When enforce_fit is True, any segment whose target_ms > source_ms is
+    speed-adjusted up to max_safe_speedup so it does not collide with the next segment.
     """
     from app.ffmpeg import _build_atempo_chain
 
@@ -151,7 +161,19 @@ def fit_segments_atempo(
             pass
 
         timing = timings_by_id.get(seg_id)
-        ratio = timing.stretch_ratio if timing else 1.0
+        if enforce_fit and timing:
+            if timing.stretch_ratio != 1.0:
+                ratio = min(timing.stretch_ratio, max_safe_speedup)
+            elif timing.target_ms > timing.source_ms:
+                ratio = min(timing.target_ms / timing.source_ms, max_safe_speedup)
+            else:
+                ratio = 1.0
+        else:
+            ratio = timing.stretch_ratio if timing else 1.0
+
+        # Avoid micro speedups that make no audible difference (< 1.5%)
+        if 0.985 <= ratio <= 1.015:
+            ratio = 1.0
         try:
             if ratio == 1.0:
                 if tmp_src is not None:

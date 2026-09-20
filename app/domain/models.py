@@ -141,18 +141,33 @@ class VoiceProfile:
         )
 
 
-DEFAULT_VOICE_PROFILE = VoiceProfile(
-    id="fa-narrator-01",
+DEFAULT_MALE_VOICE_PROFILE = VoiceProfile(
+    id="fa-male-01",
     model="gemini-3.1-flash-tts-preview",
-    voice_name="Kore",
-    audio_profile="Natural Iranian Persian narrator, 30-40.",
+    voice_name="Charon",
+    audio_profile="Natural Iranian Persian male narrator, 30-40, clear, warm and articulate.",
     scene="Technical educational YouTube video.",
     director_notes=(
-        "Conversational, calm, clear, confident. "
+        "Conversational, calm, clear, confident male voice. "
         "Natural Iranian Persian pronunciation. Do not sound like a news reader. "
         "Maintain consistent speaker identity."
     ),
 )
+
+DEFAULT_FEMALE_VOICE_PROFILE = VoiceProfile(
+    id="fa-female-01",
+    model="gemini-3.1-flash-tts-preview",
+    voice_name="Kore",
+    audio_profile="Natural Iranian Persian female narrator, 30-40, calm and soothing.",
+    scene="Technical educational YouTube video.",
+    director_notes=(
+        "Conversational, calm, clear, confident female voice. "
+        "Natural Iranian Persian pronunciation. Do not sound like a news reader. "
+        "Maintain consistent speaker identity."
+    ),
+)
+
+DEFAULT_VOICE_PROFILE = DEFAULT_MALE_VOICE_PROFILE
 
 
 @dataclass

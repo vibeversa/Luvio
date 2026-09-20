@@ -1,0 +1,396 @@
+"""Voice profiles, gender detection, and voice matching for dubbing.
+
+Provides:
+- Registry of tuned male and female VoiceProfiles.
+- Automatic gender and voice characteristic detection via Gemini API.
+- Local F0 (pitch) fallback for offline and fast local detection.
+- Voice resolution by id, name, gender, or prebuilt Gemini voice name.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import struct
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.domain.models import (
+    DEFAULT_FEMALE_VOICE_PROFILE,
+    DEFAULT_MALE_VOICE_PROFILE,
+    VoiceProfile,
+)
+from app.errors import ConfigurationError
+
+logger = logging.getLogger("app.voice")
+
+MODEL_ID = "gemini-3.1-flash-tts-preview"
+
+# Voice Profiles Registry
+VOICE_PROFILES: dict[str, VoiceProfile] = {
+    # Defaults
+    "fa-male-01": DEFAULT_MALE_VOICE_PROFILE,
+    "male": DEFAULT_MALE_VOICE_PROFILE,
+    "fa-narrator-male": DEFAULT_MALE_VOICE_PROFILE,
+    "charon": DEFAULT_MALE_VOICE_PROFILE,
+    "fa-male-puck": VoiceProfile(
+        id="fa-male-puck",
+        model=MODEL_ID,
+        voice_name="Puck",
+        audio_profile="Engaging Iranian Persian male narrator, 25-35, conversational and energetic.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Conversational, upbeat, friendly, clear male voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+    "puck": VoiceProfile(
+        id="fa-male-puck",
+        model=MODEL_ID,
+        voice_name="Puck",
+        audio_profile="Engaging Iranian Persian male narrator, 25-35, conversational and energetic.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Conversational, upbeat, friendly, clear male voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+    "fa-male-fenrir": VoiceProfile(
+        id="fa-male-fenrir",
+        model=MODEL_ID,
+        voice_name="Fenrir",
+        audio_profile="Authoritative Iranian Persian male narrator, deep, mature and steady.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Deep, steady, authoritative, calm male voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+    "fenrir": VoiceProfile(
+        id="fa-male-fenrir",
+        model=MODEL_ID,
+        voice_name="Fenrir",
+        audio_profile="Authoritative Iranian Persian male narrator, deep, mature and steady.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Deep, steady, authoritative, calm male voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+    "fa-female-01": DEFAULT_FEMALE_VOICE_PROFILE,
+    "female": DEFAULT_FEMALE_VOICE_PROFILE,
+    "fa-narrator-female": DEFAULT_FEMALE_VOICE_PROFILE,
+    "fa-narrator-01": DEFAULT_FEMALE_VOICE_PROFILE,
+    "narrator": DEFAULT_FEMALE_VOICE_PROFILE,
+    "kore": DEFAULT_FEMALE_VOICE_PROFILE,
+    "fa-female-aoede": VoiceProfile(
+        id="fa-female-aoede",
+        model=MODEL_ID,
+        voice_name="Aoede",
+        audio_profile="Clear and bright Iranian Persian female narrator, articulate and confident.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Bright, articulate, confident, clear female voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+    "aoede": VoiceProfile(
+        id="fa-female-aoede",
+        model=MODEL_ID,
+        voice_name="Aoede",
+        audio_profile="Clear and bright Iranian Persian female narrator, articulate and confident.",
+        scene="Technical educational YouTube video.",
+        director_notes=(
+            "Bright, articulate, confident, clear female voice. "
+            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+        ),
+    ),
+}
+
+GEMINI_PREBUILT_VOICES = {
+    "charon": ("Charon", "male"),
+    "puck": ("Puck", "male"),
+    "fenrir": ("Fenrir", "male"),
+    "orus": ("Orus", "male"),
+    "kore": ("Kore", "female"),
+    "aoede": ("Aoede", "female"),
+    "zephyr": ("Zephyr", "female"),
+    "leda": ("Leda", "female"),
+}
+
+
+def resolve_voice(name: str, gender: str | None = None) -> VoiceProfile:
+    """Look up a voice profile by id, alias, or prebuilt Gemini voice name."""
+    clean = (name or "").strip().lower()
+
+    # If an explicit gender is requested and the name is a generic alias or default
+    if gender in ("male", "female") and clean in ("auto", "default", "narrator", "fa-narrator-01"):
+        return DEFAULT_MALE_VOICE_PROFILE if gender == "male" else DEFAULT_FEMALE_VOICE_PROFILE
+
+    if clean in VOICE_PROFILES:
+        return VOICE_PROFILES[clean]
+
+    # Check if name is a known Gemini prebuilt voice directly
+    if clean in GEMINI_PREBUILT_VOICES:
+        vname, g = GEMINI_PREBUILT_VOICES[clean]
+        gender_word = "male" if g == "male" else "female"
+        return VoiceProfile(
+            id=f"fa-{clean}",
+            model=MODEL_ID,
+            voice_name=vname,
+            audio_profile=f"Natural Iranian Persian {gender_word} narrator, clear and articulate.",
+            scene="Technical educational YouTube video.",
+            director_notes=(
+                f"Conversational, calm, clear, confident {gender_word} voice. "
+                "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            ),
+        )
+
+    known = sorted(set(list(VOICE_PROFILES.keys()) + list(GEMINI_PREBUILT_VOICES.keys())))
+    raise ConfigurationError(f"unknown voice {name!r} (known: {known})")
+
+
+@dataclass
+class VoiceCharacteristics:
+    gender: str  # "male" | "female"
+    pitch: str  # "low" | "medium" | "high"
+    recommended_voice: str  # "Charon", "Puck", "Kore", etc.
+    audio_profile: str
+    director_notes: str
+    confidence: float = 1.0
+
+    def to_voice_profile(self, profile_id: str = "auto-detected") -> VoiceProfile:
+        return VoiceProfile(
+            id=profile_id,
+            model=MODEL_ID,
+            voice_name=self.recommended_voice,
+            audio_profile=self.audio_profile,
+            scene="Technical educational YouTube video.",
+            director_notes=self.director_notes,
+        )
+
+
+def estimate_pitch_f0(audio_path: Path, max_duration_s: float = 30.0) -> tuple[float, str]:
+    """Estimate median fundamental frequency (F0) from mono WAV.
+
+    Returns (median_f0, 'male' | 'female').
+    Human voice F0 ranges:
+      Adult male: ~85 Hz to 180 Hz (median ~120 Hz)
+      Adult female: ~165 Hz to 255 Hz (median ~210 Hz)
+    Threshold: 165 Hz.
+    """
+    if not audio_path.exists():
+        return 120.0, "male"
+
+    with wave.open(str(audio_path), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        width = w.getsampwidth()
+        max_frames = int(max_duration_s * rate)
+        n = min(w.getnframes(), max_frames)
+        raw = w.readframes(n)
+
+    if width != 2 or channels != 1 or n == 0:
+        return 120.0, "male"
+
+    samples = list(struct.unpack(f"<{len(raw) // 2}h", raw[: (len(raw) // 2) * 2]))
+    if not samples:
+        return 120.0, "male"
+
+    # Downsample / decimate to ~8 kHz for fast pure-Python autocorrelation
+    decim = max(1, rate // 8000)
+    sub_rate = rate // decim
+    sub_samples = samples[::decim]
+
+    frame_len = int(0.030 * sub_rate)
+    step = int(0.200 * sub_rate)  # Sample every 200ms
+    min_lag = max(1, int(sub_rate / 350))  # max 350 Hz
+    max_lag = min(frame_len - 1, int(sub_rate / 75))   # min 75 Hz
+
+    f0_estimates: list[float] = []
+
+    for i in range(0, len(sub_samples) - frame_len, step):
+        frame = sub_samples[i : i + frame_len]
+        energy = sum(s * s for s in frame) / frame_len
+        # Ignore silence (energy threshold)
+        if energy < 200000:
+            continue
+
+        r0 = float(sum(s * s for s in frame))
+        if r0 <= 0:
+            continue
+
+        best_lag = 0
+        best_val = -1.0
+
+        for lag in range(min_lag, max_lag + 1):
+            r_lag = sum(frame[k] * frame[k + lag] for k in range(frame_len - lag))
+            norm_r = r_lag / r0
+            if norm_r > best_val:
+                best_val = norm_r
+                best_lag = lag
+
+        # Strong harmonic peak
+        if best_val > 0.45 and best_lag > 0:
+            freq = sub_rate / float(best_lag)
+            if 75.0 <= freq <= 350.0:
+                f0_estimates.append(freq)
+                if len(f0_estimates) >= 30:
+                    break
+
+    if not f0_estimates:
+        return 120.0, "male"
+
+    f0_estimates.sort()
+    median_f0 = f0_estimates[len(f0_estimates) // 2]
+    gender = "male" if median_f0 < 165.0 else "female"
+    return median_f0, gender
+
+
+def detect_speaker_voice_gemini(
+    audio_path: Path,
+    api_key: str,
+    model: str = "gemini-3.5-flash",
+    target_language: str = "fa",
+    max_duration_s: float = 30.0,
+) -> VoiceCharacteristics:
+    """Detect voice characteristics using Gemini multimodal audio analysis."""
+    from google import genai
+    from google.genai import types
+
+    # Read a snippet of the audio to keep the request lightweight
+    with wave.open(str(audio_path), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        width = w.getsampwidth()
+        max_frames = int(max_duration_s * rate)
+        n = min(w.getnframes(), max_frames)
+        raw_pcm = w.readframes(n)
+
+    # Encode snippet to mono 16-bit WAV bytes
+    import io
+    bio = io.BytesIO()
+    with wave.open(bio, "wb") as out_w:
+        out_w.setnchannels(channels)
+        out_w.setsampwidth(width)
+        out_w.setframerate(rate)
+        out_w.writeframes(raw_pcm)
+    wav_bytes = bio.getvalue()
+
+    client = genai.Client(api_key=api_key)
+
+    prompt = (
+        f"Analyze the speaker's voice in this audio clip for a dubbing system dubbing into {target_language}. "
+        "Determine the speaker's biological gender (male or female), pitch, speaking style, "
+        "and select the best matching Google Gemini TTS voice name from: "
+        "['Charon', 'Puck', 'Fenrir', 'Kore', 'Aoede']. "
+        "For a male voice, choose 'Charon' (calm/deep/educational) or 'Puck' (youthful/energetic) "
+        "or 'Fenrir' (authoritative). "
+        "For a female voice, choose 'Kore' (calm/warm) or 'Aoede' (bright/clear). "
+        "Return ONLY a JSON object matching this schema: "
+        '{"gender": "male"|"female", "pitch": "low"|"medium"|"high", "tone": "...", '
+        '"recommended_voice": "Charon"|"Puck"|"Fenrir"|"Kore"|"Aoede", '
+        f'"audio_profile": "Natural {target_language} [male/female] narrator matching the original speaker\'s style and energy...", '
+        f'"director_notes": "Conversational, clear, confident [male/female] voice. Natural {target_language} pronunciation. Match original pacing."}}'
+    )
+
+    response = client.models.generate_content(
+        model=model,
+        contents=[
+            types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.1,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        ),
+    )
+
+    from app.translation.providers.gemini_flash import extract_json, response_text
+    data = extract_json(response_text(response))
+
+    gender = str(data.get("gender", "male")).strip().lower()
+    if gender not in ("male", "female"):
+        gender = "male"
+
+    rec_voice = str(data.get("recommended_voice", "")).strip()
+    if rec_voice.lower() not in GEMINI_PREBUILT_VOICES:
+        rec_voice = "Charon" if gender == "male" else "Kore"
+
+    return VoiceCharacteristics(
+        gender=gender,
+        pitch=str(data.get("pitch", "medium")),
+        recommended_voice=rec_voice,
+        audio_profile=str(
+            data.get(
+                "audio_profile",
+                f"Natural Iranian Persian {gender} narrator, clear, articulate and warm.",
+            )
+        ),
+        director_notes=str(
+            data.get(
+                "director_notes",
+                f"Conversational, calm, clear, confident {gender} voice. Natural Iranian Persian pronunciation.",
+            )
+        ),
+        confidence=0.95,
+    )
+
+
+def detect_speaker_voice(
+    audio_path: Path,
+    api_key: str | None = None,
+    model: str = "gemini-3.5-flash",
+    target_language: str = "fa",
+) -> VoiceProfile:
+    """Detect voice characteristics and return a matched VoiceProfile.
+
+    Uses Gemini API if api_key is available; falls back to local pitch F0 estimation.
+    """
+    if api_key and api_key.strip():
+        try:
+            chars = detect_speaker_voice_gemini(
+                audio_path, api_key=api_key, model=model, target_language=target_language
+            )
+            logger.info(
+                "Gemini voice detection: gender=%s, voice=%s, pitch=%s",
+                chars.gender,
+                chars.recommended_voice,
+                chars.pitch,
+            )
+            return chars.to_voice_profile()
+        except Exception as e:
+            logger.warning("Gemini voice detection failed (%s), falling back to local F0 pitch", e)
+
+    # Local fallback
+    median_f0, gender = estimate_pitch_f0(audio_path)
+    logger.info("Local F0 pitch detection: median_f0=%.1f Hz -> gender=%s", median_f0, gender)
+    if gender == "male":
+        rec_voice = "Charon" if median_f0 < 135 else "Puck"
+        return VoiceProfile(
+            id=f"auto-male-{rec_voice.lower()}",
+            model=MODEL_ID,
+            voice_name=rec_voice,
+            audio_profile="Natural Iranian Persian male narrator, 30-40, clear, warm and articulate.",
+            scene="Technical educational YouTube video.",
+            director_notes=(
+                "Conversational, calm, clear, confident male voice. "
+                "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            ),
+        )
+    else:
+        return VoiceProfile(
+            id="auto-female-kore",
+            model=MODEL_ID,
+            voice_name="Kore",
+            audio_profile="Natural Iranian Persian female narrator, 30-40, calm and soothing.",
+            scene="Technical educational YouTube video.",
+            director_notes=(
+                "Conversational, calm, clear, confident female voice. "
+                "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            ),
+        )

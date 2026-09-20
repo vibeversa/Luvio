@@ -28,7 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--tts-strategy', choices=('quality', 'balanced', 'throughput'),
                         default='balanced', help='TTS quota routing (studio mode)')
     parser.add_argument('--voice', default='fa-narrator-01',
-                        help='TTS voice profile id (studio mode)')
+                        help='TTS voice profile id or alias (studio mode)')
+    parser.add_argument('--gender', choices=('auto', 'male', 'female'), default='auto',
+                        help='Speaker gender for dubbing voice: auto (detect from source audio), male, female')
     parser.add_argument('--resume', action='store_true',
                         help='Resume the existing job dir for this input (default: resume on same input)')
     parser.add_argument('--force-stage', default=None,
@@ -202,7 +204,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         run_studio_job,
     )
 
-    voice = resolve_voice(args.voice)
+    voice = resolve_voice(args.voice, gender=args.gender)
     base = args.job_dir or args.output.with_suffix(".job")
     job_id = re.sub(r'[<>:"/\\|?*]', "_", args.input.stem).strip() or "job"
 
@@ -212,6 +214,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         source_language=args.source_lang or "en",
         target_language=args.target_lang or config.target_language,
         voice=voice,
+        gender=args.gender,
         tts_strategy=args.tts_strategy,
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=config.output_audio_bitrate,

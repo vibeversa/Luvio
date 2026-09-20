@@ -8,14 +8,17 @@ from app.domain.models import DubbingSegment
 
 PROMPT_VERSION = "tr-v1"
 
-SYSTEM_INSTRUCTIONS = """Translate naturally for spoken Persian.
-The translated sentence must preserve the meaning, but should be reasonably
-speakable within the provided source time window. Prefer natural spoken
-Persian over literal translation. Do not omit important information merely
-to shorten it. Preserve segment IDs and timestamps exactly.
+SYSTEM_INSTRUCTIONS = """Translate naturally for spoken Persian dubbing.
+CRITICAL TIMING & CONCISENESS RULES:
+Each translated segment must fit comfortably within the provided source time window (duration_ms).
+Spoken Persian rate is approximately 2.3 to 2.5 words per second.
+Keep sentences concise, punchy, conversational, and direct (محاوره‌ای روان و کاملاً موجز).
+Avoid unnecessary filler words, verbose explanations, and long formal phrasing that take too long to speak.
+Do not exceed roughly (duration_ms / 1000) * 2.5 words per segment so the voice-over never overruns.
+Preserve the essential meaning, segment IDs, and timestamps exactly.
 Return ONLY valid JSON matching the requested schema: one entry per input
 segment with id, start_ms, end_ms, speaker unchanged, plus target
-(natural spoken Persian), duration_target_ms (estimated spoken duration
+(natural concise spoken Persian), duration_target_ms (estimated spoken duration
 in ms), pronunciation (usually []), and flags (usually []). Also return
 global_quality and flags summary for consistency checking."""
 
@@ -108,6 +111,48 @@ def build_repair_payload(
             "preserve_segment_ids": True,
             "natural_spoken_language": True,
             "do_not_add_information": True,
+        },
+        "segments": items,
+    }
+
+
+def build_condense_payload(
+    flagged: list[dict[str, Any]],
+    *,
+    source_language: str = "en",
+    target_language: str = "fa-IR",
+) -> dict[str, Any]:
+    """Build repair request to condense overlong segments to fit target durations."""
+    items = []
+    for f in flagged:
+        dur_ms = int(f.get("target_duration_ms", f.get("source_duration_ms", 2000)) or 2000)
+        max_words = max(3, int((dur_ms / 1000.0) * 2.3))
+        items.append(
+            {
+                "id": str(f.get("id")),
+                "source": str(f.get("source", f.get("source_text", ""))),
+                "current_target": str(f.get("target", f.get("target_text", ""))),
+                "target_duration_ms": dur_ms,
+                "max_words": max_words,
+                "reason": f"audio is too long ({f.get('target_ms', 0)}ms); MUST fit within {dur_ms}ms (max {max_words} words)",
+            }
+        )
+    return {
+        "task": "condense_dubbing_segments",
+        "source_language": source_language,
+        "target_language": target_language,
+        "instruction": (
+            "The current Persian translations are too long and cause voice audio to overrun its time slot. "
+            "Re-translate or rephrase each segment in natural, fluent spoken Persian (محاوره‌ای روان) "
+            "to be CONCISE, COMPACT, and PUNCHY. "
+            "STRICT REQUIREMENT: Do not exceed the specified 'max_words' limit for each segment. "
+            "Preserve the core message and meaning without verbose filler phrases."
+        ),
+        "rules": {
+            "preserve_segment_ids": True,
+            "natural_spoken_language": True,
+            "strictly_adhere_to_max_words": True,
+            "concise_and_punchy": True,
         },
         "segments": items,
     }
