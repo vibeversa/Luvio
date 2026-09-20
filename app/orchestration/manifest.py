@@ -1,0 +1,174 @@
+"""V2 job manifest with resume support (PLAN sections 32, 33, 46).
+
+Layout:
+    .dub/jobs/<job-id>/
+        manifest.json
+        source/ transcript/ translation/ tts/ alignment/ mix/ output/
+
+A stage is complete only when its artifact exists on disk and validates,
+never on provider success alone.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from app.domain.enums import PipelineState
+
+MANIFEST_VERSION = "dub-v2"
+JOB_SUBDIRS = ("source", "transcript", "translation", "tts", "alignment", "mix", "output")
+
+
+@dataclass
+class JobManifest:
+    job_id: str
+    input_path: str = ""
+    input_sha256: str = ""
+    pipeline_version: str = MANIFEST_VERSION
+    source_language: str = "en"
+    target_language: str = "fa"
+    source_duration_ms: int = 0
+    status: str = PipelineState.SOURCE_READY.value
+    models: dict[str, str] = field(default_factory=lambda: {
+        "transcribe": "gemini-3.5-transcribe",
+        "translation": "gemini-3.8-flash",
+        "tts": "gemini-3.1-flash-tts-preview",
+    })
+    completed_stages: list[str] = field(default_factory=list)
+    artifacts: dict[str, str] = field(default_factory=dict)
+    failed_stage: str | None = None
+    error: str | None = None
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> "JobManifest":
+        return JobManifest(
+            job_id=str(data["job_id"]),
+            input_path=str(data.get("input_path", "")),
+            input_sha256=str(data.get("input_sha256", "")),
+            pipeline_version=str(data.get("pipeline_version", MANIFEST_VERSION)),
+            source_language=str(data.get("source_language", "en")),
+            target_language=str(data.get("target_language", "fa")),
+            source_duration_ms=int(data.get("source_duration_ms", 0)),
+            status=str(data.get("status", PipelineState.SOURCE_READY.value)),
+            models=dict(data.get("models", {})),
+            completed_stages=list(data.get("completed_stages", [])),
+            artifacts=dict(data.get("artifacts", {})),
+            failed_stage=data.get("failed_stage"),
+            error=data.get("error"),
+            created_at=float(data.get("created_at", 0.0)),
+            updated_at=float(data.get("updated_at", 0.0)),
+        )
+
+
+def job_dir_for(base: Path, job_id: str) -> Path:
+    return Path(base) / "jobs" / job_id
+
+
+def manifest_path(job_dir: Path) -> Path:
+    return Path(job_dir) / "manifest.json"
+
+
+def sha256_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def create_job(
+    base: Path,
+    *,
+    job_id: str | None = None,
+    input_path: Path | None = None,
+    source_language: str = "en",
+    target_language: str = "fa",
+    models: dict[str, str] | None = None,
+) -> tuple[Path, JobManifest]:
+    jid = job_id or uuid.uuid4().hex[:12]
+    job_dir = job_dir_for(Path(base), jid)
+    for sub in JOB_SUBDIRS:
+        (job_dir / sub).mkdir(parents=True, exist_ok=True)
+    manifest = JobManifest(
+        job_id=jid,
+        input_path=str(input_path) if input_path else "",
+        input_sha256=sha256_file(input_path) if input_path and input_path.exists() else "",
+        source_language=source_language,
+        target_language=target_language,
+        models=models or JobManifest(job_id=jid).models,
+    )
+    save_manifest(job_dir, manifest)
+    return job_dir, manifest
+
+
+def save_manifest(job_dir: Path, manifest: JobManifest) -> None:
+    manifest.updated_at = time.time()
+    manifest_path(job_dir).write_text(
+        json.dumps(manifest.to_dict(), indent=2), encoding="utf-8"
+    )
+
+
+def load_manifest(job_dir: Path) -> JobManifest:
+    return JobManifest.from_dict(
+        json.loads(manifest_path(job_dir).read_text(encoding="utf-8"))
+    )
+
+
+def mark_stage_complete(
+    job_dir: Path,
+    stage: str | PipelineState,
+    artifacts: dict[str, str] | None = None,
+) -> JobManifest:
+    """Mark complete only if every listed artifact exists and is non-empty."""
+    name = stage.value if isinstance(stage, PipelineState) else str(stage)
+    manifest = load_manifest(job_dir)
+    for key, rel in (artifacts or {}).items():
+        p = Path(job_dir) / rel
+        if not p.exists() or (p.is_file() and p.stat().st_size == 0):
+            raise ValueError(f"refusing to mark {name}: missing artifact {rel}")
+        manifest.artifacts[key] = rel
+    if name not in manifest.completed_stages:
+        manifest.completed_stages.append(name)
+    manifest.status = name
+    manifest.failed_stage = None
+    manifest.error = None
+    save_manifest(job_dir, manifest)
+    return manifest
+
+
+def mark_failed(
+    job_dir: Path, stage: str | PipelineState, error: str
+) -> JobManifest:
+    name = stage.value if isinstance(stage, PipelineState) else str(stage)
+    manifest = load_manifest(job_dir)
+    manifest.failed_stage = name
+    manifest.status = PipelineState.FAILED.value
+    manifest.error = error
+    save_manifest(job_dir, manifest)
+    return manifest
+
+
+def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
+    name = stage.value if isinstance(stage, PipelineState) else str(stage)
+    try:
+        return name in load_manifest(job_dir).completed_stages
+    except FileNotFoundError:
+        return False
+
+
+def artifact_path(job_dir: Path, *parts: str) -> Path:
+    return Path(job_dir, *parts)

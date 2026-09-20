@@ -189,7 +189,8 @@ def mux_video_and_audio(
     input_video_path: Path, 
     dubbed_audio_path: Path, 
     output_path: Path,
-    audio_bitrate: str = "128k"
+    audio_bitrate: str = "128k",
+    extra_args: list[str] | None = None,
 ) -> None:
     """Mux original video with dubbed audio into final MP4.
 
@@ -251,6 +252,7 @@ def mux_video_and_audio(
                                                    # temp path ends in '.tmp' (not '.mp4'),
                                                    # so ffmpeg can't infer the format from
                                                    # the filename extension alone.
+                *(extra_args or []),              # Optional output options (e.g. metadata)
                 str(temp_output)                  # Temporary output path
             ]
         else:
@@ -269,6 +271,7 @@ def mux_video_and_audio(
                 '-map', '1:a:0',                  # Map first audio stream from second input
                 '-y',                             # Overwrite output file without asking
                 '-f', 'mp4',
+                *(extra_args or []),
                 str(temp_output)
             ]
         
