@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -10,20 +12,37 @@ from app.errors import (
     InvalidAudioError, GeminiError
 )
 
+logger = logging.getLogger("app.gemini")
+
+
+def _gemini_debug_enabled() -> bool:
+    return os.getenv("DUB_GEMINI_DEBUG", "").strip().lower() in {"1", "true", "yes"}
+
 
 def _debug(msg: str) -> None:
-    # Temporary diagnostic logging to isolate the "only first ~9s dubbed"
-    # issue: is it the sender (input truncated), the receiver timeout
-    # (output truncated by us), or the model itself stopping early?
-    print(f"[gemini-debug {time.monotonic():.2f}] {msg}", file=sys.stderr)
+    # Opt-in only (DUB_GEMINI_DEBUG=1). Transcripts can contain user speech;
+    # never print them in normal runs.
+    if _gemini_debug_enabled():
+        print(f"[gemini-debug {time.monotonic():.2f}] {msg}", file=sys.stderr)
+
+
+DEFAULT_MODEL = "gemini-3.5-live-translate-preview"
+DEFAULT_TARGET_LANGUAGE = "fa"
 
 
 class GeminiTranslator:
-    def __init__(self, api_key: str):
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = DEFAULT_MODEL,
+        target_language: str = DEFAULT_TARGET_LANGUAGE,
+    ):
         """Initialize the translator with API key."""
+        if not api_key or not api_key.strip():
+            raise AuthenticationError("GOOGLE_API_KEY is required but not set")
         self.api_key = api_key
-        self.model_name = "gemini-3.5-live-translate-preview"
-        self.target_language = "fa"  # Persian
+        self.model_name = model_name or DEFAULT_MODEL
+        self.target_language = target_language or DEFAULT_TARGET_LANGUAGE
 
     async def translate_stream(
         self,
@@ -106,6 +125,17 @@ class GeminiTranslator:
                                f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
                                f"paced send took {loop.time() - stream_start:.2f}s wall-clock")
                     finally:
+                        # If we are cancelled (receiver finished first) the
+                        # FFmpeg async generator behind pcm_chunks would stay
+                        # suspended with the child transport open, and its
+                        # __del__ would fire after the loop closes. Close it
+                        # here, while the loop is still running.
+                        aclose = getattr(pcm_chunks, "aclose", None)
+                        if callable(aclose):
+                            try:
+                                await aclose()
+                            except Exception as e:
+                                _debug(f"sender: pcm_chunks.aclose() failed: {e!r}")
                         # Signal end-of-audio-stream so the model can flush any
                         # remaining translated audio and the receiver can end.
                         try:
@@ -296,21 +326,7 @@ class GeminiTranslator:
             )
 
         except Exception as e:
-            error_msg = str(e).lower()
-            if "auth" in error_msg or "unauthenticated" in error_msg or "api key" in error_msg or "permission" in error_msg:
-                raise AuthenticationError(str(e)) from e
-            elif "model" in error_msg or "not found" in error_msg:
-                raise InvalidModelError(str(e)) from e
-            elif "quota" in error_msg and "exceeded" in error_msg:
-                raise QuotaExceededError(str(e)) from e
-            elif "rate" in error_msg or "resource_exhausted" in error_msg:
-                raise RateLimitError(str(e)) from e
-            elif "audio" in error_msg or "blob" in error_msg or "invalid" in error_msg:
-                raise InvalidAudioError(str(e)) from e
-            elif "connection" in error_msg or "timeout" in error_msg or "closed" in error_msg:
-                raise ConnectionError(str(e)) from e
-            else:
-                raise GeminiError(str(e)) from e
+            raise _classify_gemini_error(e) from e
 
     @staticmethod
     def _import_genai():
@@ -318,16 +334,26 @@ class GeminiTranslator:
         from google.genai import types
         return genai, types
 
-    async def _handle_with_retry(self, func, *args, max_attempts=3):
-        """Handle a function call with retries for transient errors."""
-        delays = [1, 2, 4]  # 1s, 2s, 4s
 
-        for attempt in range(max_attempts):
-            try:
-                return await func(*args)
-            except (RateLimitError, ConnectionError) as e:
-                if attempt == max_attempts - 1:
-                    raise e
-                await asyncio.sleep(delays[attempt])
-            except (AuthenticationError, InvalidModelError, QuotaExceededError, InvalidAudioError) as e:
-                raise e
+def _classify_gemini_error(e: Exception) -> GeminiError:
+    """Map provider/SDK failures to the app error taxonomy.
+
+    NOTE: a continuous live session cannot be transparently retried
+    mid-stream (the input iterator is already consumed); resume needs
+    segment checkpoints, which is future work. Callers must not assume
+    this session is resumable.
+    """
+    error_msg = str(e).lower()
+    if any(s in error_msg for s in ("auth", "unauthenticated", "api key", "permission", "forbidden", "401", "403")):
+        return AuthenticationError(str(e))
+    if "quota" in error_msg and "exceeded" in error_msg:
+        return QuotaExceededError(str(e))
+    if any(s in error_msg for s in ("rate", "resource_exhausted", "429")):
+        return RateLimitError(str(e))
+    if any(s in error_msg for s in ("model not found", "unknown model", "invalid model", "unsupported model")):
+        return InvalidModelError(str(e))
+    if any(s in error_msg for s in ("connection", "timeout", "closed", "unavailable", "503", "network")):
+        return ConnectionError(str(e))
+    if any(s in error_msg for s in ("invalid audio", "invalid blob", "audio format")):
+        return InvalidAudioError(str(e))
+    return GeminiError(str(e))

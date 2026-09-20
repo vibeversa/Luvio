@@ -49,3 +49,70 @@ class TestRechunkBytes:
             yield
         chunks = [c async for c in rechunk_bytes(source(), 100)]
         assert chunks == []
+
+
+class TestIterPcmChunksCleanup:
+    """Regression: subprocess transport must be closed while the loop runs.
+
+    Otherwise CPython logs after asyncio.run() closes the loop:
+      Exception ignored in BaseSubprocessTransport.__del__ ...
+      RuntimeError: Event loop is closed
+    """
+
+    @pytest.mark.asyncio
+    async def test_transport_closed_when_process_already_exited(self):
+        from unittest.mock import AsyncMock
+        from app.audio import iter_pcm_chunks
+
+        transport = Mock()
+        stdout = AsyncMock()
+        stdout.read = AsyncMock(side_effect=[b"ab", b""])
+        process = Mock()
+        process.stdout = stdout
+        process.returncode = 0  # already exited — old code skipped cleanup here
+        process.wait = AsyncMock(return_value=0)
+        process._transport = transport
+
+        with patch("app.audio.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
+            chunks = [c async for c in iter_pcm_chunks(Path("/fake/ffmpeg"), Path("/in.mp4"), 2)]
+
+        assert chunks == [b"ab"]
+        process.wait.assert_awaited()
+        transport.close.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_running_process_terminated_and_transport_closed(self):
+        # Early consumer exit (break / cancel): the generator is aclosed
+        # while FFmpeg is still running — must terminate + close transport.
+        from unittest.mock import AsyncMock
+        from app.audio import iter_pcm_chunks
+
+        transport = Mock()
+        stdout = AsyncMock()
+        read_started = asyncio.Event()
+
+        async def _read(n):
+            read_started.set()
+            await asyncio.sleep(30)  # FFmpeg still producing; consumer leaves first
+            return b""  # pragma: no cover
+
+        stdout.read = AsyncMock(side_effect=_read)
+
+        process = Mock()
+        process.stdout = stdout
+        process.returncode = None
+        process.wait = AsyncMock(return_value=0)
+        process.terminate = Mock()
+        process._transport = transport
+
+        with patch("app.audio.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
+            gen = iter_pcm_chunks(Path("/fake/ffmpeg"), Path("/in.mp4"), 2)
+            first = asyncio.create_task(gen.__anext__())  # start generator body
+            await read_started.wait()  # parked inside _read_stdout
+            first.cancel()  # consumer goes away (sender cancelled path)
+            with pytest.raises((asyncio.CancelledError, StopAsyncIteration)):
+                await first
+            await gen.aclose()
+
+        process.terminate.assert_called_once_with()
+        transport.close.assert_called_once_with()

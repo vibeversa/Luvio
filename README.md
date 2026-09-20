@@ -30,13 +30,51 @@ export DUB_MAX_DURATION=1800
 export DUB_CHUNK_MS=100
 export DUB_OUTPUT_AUDIO_BITRATE=128k
 export DUB_LOG_LEVEL=INFO
+export DUB_GEMINI_MODEL=gemini-3.5-live-translate-preview
+export DUB_TARGET_LANGUAGE=fa
+# export DUB_GEMINI_DEBUG=1  # opt-in live-session transcript logging
 ```
 
 ## Usage
 
 ```bash
+# Fast path (legacy): continuous Live stream + one global stretch
 python dub.py --input input.mp4 --output output.mp4
+python dub.py --input input.mp4 --output output.mp4 --mode fast
 ```
+
+### Segment mode (per-segment timing + background bed + resume)
+
+```bash
+python dub.py --input input.mp4 --output output.mp4 --mode segment \
+  --segments segments.json --job-dir output.job [--bed-db -20]
+```
+
+`segments.json` (`{"segments": [...]}` or a bare list):
+
+```json
+{"segments": [
+  {"id": "s1", "source_start": 0.0, "source_end": 2.4,
+   "speaker_id": "spk1", "source_text": "hello",
+   "translated_text": "سلام"},
+  {"id": "s2", "source_start": 2.4, "source_end": 5.0,
+   "source_text": "goodbye", "translated_text": "خداحافظ"}
+]}
+```
+
+Notes:
+
+- v1 requires `translated_text` up front (text-MT provider is a
+  `SegmentTranslator` slot, not yet wired to a live API).
+- `--tts tone` is a deterministic dev stand-in (sine tone fitted to each
+  window), useful for validating timing/mix/resume — not shippable speech.
+  A real voice implements `SegmentTTS.synthesize()` in
+  `app/segment_pipeline.py`.
+- The background bed is the attenuated original mix (`--bed-db`, default
+  −20 dB). True dialogue/background stem separation is future work.
+- The job dir holds `manifest.json` + `project.json` + `timing.json` +
+  `tts/` + `dialogue.wav`/`mixed.wav`; re-running resumes completed stages
+  (stage = complete only if its artifact exists on disk).
 
 ## Expected Output
 

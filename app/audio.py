@@ -40,7 +40,10 @@ def build_pcm_extraction_command(ffmpeg_path: Path, input_path: Path) -> list[st
     """
     return [
         str(ffmpeg_path),
+        '-nostdin',        # Never read from terminal in batch jobs
+        '-loglevel', 'error',  # Only real errors on stderr (avoids pipe spam)
         '-i', str(input_path),
+        '-map', '0:a:0',   # Explicit first audio stream (no silent FFmpeg fallback)
         '-vn',           # Disable video recording
         '-ac', '1',      # Set number of audio channels to 1 (mono)
         '-ar', '16000',  # Set audio sample rate to 16000 Hz
@@ -91,24 +94,54 @@ async def iter_pcm_chunks(ffmpeg_path: Path, input_path: Path, chunk_bytes: int)
     """
     cmd = build_pcm_extraction_command(ffmpeg_path, input_path)
     
+    # stderr is routed to DEVNULL: FFmpeg is chatty and _read_stdout() only
+    # consumes stdout. A PIPE for stderr that nobody drains risks
+    # pipe-backpressure deadlock on long files (FFmpeg blocks writing
+    # stderr -> stdout stalls -> we wait forever). '-loglevel error' above
+    # keeps real failures visible via the return code.
     process = await asyncio.create_subprocess_exec(
         *cmd,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE
+        stderr=asyncio.subprocess.DEVNULL
     )
     
     try:
         async for chunk in rechunk_bytes(_read_stdout(process), chunk_bytes):
             yield chunk
     finally:
-        # Ensure process is terminated
-        if process.returncode is None:
-            try:
-                process.terminate()
-                await asyncio.wait_for(process.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
+        # Always reap the child and close its transport while the loop is
+        # still running. Otherwise the transport's __del__ fires after
+        # asyncio.run() closes the loop:
+        #   RuntimeError: Event loop is closed
+        # Terminating only when returncode is None is not enough — an
+        # already-exited process still holds an open transport.
+        try:
+            if process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    await process.wait()
+            else:
+                try:
+                    await process.wait()
+                except Exception:
+                    pass
+        finally:
+            transport = getattr(process, "_transport", None)
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
 
 
 async def _read_stdout(process) -> AsyncIterator[bytes]:
@@ -120,7 +153,8 @@ async def _read_stdout(process) -> AsyncIterator[bytes]:
         yield chunk
     
     # Wait for process to finish and check return code
+    # (stderr is DEVNULL by design — see iter_pcm_chunks — so the
+    # return code is the failure signal, not captured text).
     await process.wait()
     if process.returncode != 0:
-        stderr_data = await process.stderr.read()
-        raise AudioExtractionError(f"FFmpeg failed with return code {process.returncode}: {stderr_data.decode()}")
+        raise AudioExtractionError(f"FFmpeg failed with return code {process.returncode}")

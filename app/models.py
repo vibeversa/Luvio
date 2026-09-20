@@ -29,6 +29,14 @@ class PipelineStage(str, Enum):
     TRANSLATING = "translating"
     FINALIZING_AUDIO = "finalizing_audio"
     MUXING = "muxing"
+    # Segment/quality path (durable; see app/manifest.py).
+    SEGMENTED = "segmented"
+    TRANSCRIBED = "transcribed"
+    TRANSLATED = "translated"
+    TTS_READY = "tts_ready"
+    TIMED = "timed"
+    MIXED = "mixed"
+    RENDERED = "rendered"
     COMPLETED = "completed"
     FAILED = "failed"
 

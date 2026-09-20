@@ -59,12 +59,18 @@ class TestWavWriter:
     def test_write_after_finalize(self):
         with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as f:
             temp_path = Path(f.name)
+        writer = None
         try:
             writer = WavWriter(temp_path)
             writer.finalize()
             with pytest.raises(OutputError):
                 writer.write(b'test')
         finally:
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
             if temp_path.exists():
                 temp_path.unlink()
 

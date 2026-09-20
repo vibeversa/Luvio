@@ -8,28 +8,22 @@ from app.models import MediaInfo
 
 class TestFFmpegDiscovery:
     def test_ffmpeg_found(self):
-        with patch('subprocess.run') as mock_run:
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = '/usr/bin/ffmpeg\n'
+        with patch('app.ffmpeg.shutil.which', return_value='/usr/bin/ffmpeg'):
             result = find_ffmpeg()
             assert result == Path('/usr/bin/ffmpeg')
 
     def test_ffmpeg_missing(self):
-        with patch('subprocess.run') as mock_run:
-            mock_run.return_value.returncode = 1
+        with patch('app.ffmpeg.shutil.which', return_value=None):
             with pytest.raises(FFmpegNotFoundError):
                 find_ffmpeg()
 
     def test_ffprobe_found(self):
-        with patch('subprocess.run') as mock_run:
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = '/usr/bin/ffprobe\n'
+        with patch('app.ffmpeg.shutil.which', return_value='/usr/bin/ffprobe'):
             result = find_ffprobe()
             assert result == Path('/usr/bin/ffprobe')
 
     def test_ffprobe_missing(self):
-        with patch('subprocess.run') as mock_run:
-            mock_run.return_value.returncode = 1
+        with patch('app.ffmpeg.shutil.which', return_value=None):
             with pytest.raises(FFmpegNotFoundError):
                 find_ffprobe()
 

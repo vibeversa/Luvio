@@ -10,19 +10,35 @@ from app.errors import ConfigurationError
 
 
 def _load_dotenv(path: str = ".env") -> None:
-    """Load key=value pairs from a .env file into os.environ."""
+    """Load key=value pairs from a .env file into os.environ.
+
+    Never overrides a variable that is already set: real environment
+    (CI, shell export) always wins over the file. The default path is
+    resolved relative to the project root (parent of ``app/``) first,
+    then the current working directory, so CLI behaviour does not depend
+    on where it is invoked from.
+    """
     import pathlib
-    env_path = pathlib.Path(path)
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip().strip('"').strip("'")
-            if key:
-                os.environ[key] = value
+    candidates: list[pathlib.Path] = []
+    given = pathlib.Path(path)
+    if given.is_absolute():
+        candidates.append(given)
+    else:
+        project_root = pathlib.Path(__file__).resolve().parent.parent
+        candidates.append(project_root / path)
+        candidates.append(pathlib.Path.cwd() / path)
+    for env_path in candidates:
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+            break
 
 
 _load_dotenv()
@@ -37,6 +53,8 @@ class AppConfig:
     chunk_ms: int = 100
     output_audio_bitrate: str = "128k"
     log_level: str = "INFO"
+    gemini_model: str = "gemini-3.5-live-translate-preview"
+    target_language: str = "fa"
 
 
 def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
@@ -64,6 +82,8 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     chunk_ms_str = env.get("DUB_CHUNK_MS", "100")
     bitrate = env.get("DUB_OUTPUT_AUDIO_BITRATE", "128k").strip()
     log_level = env.get("DUB_LOG_LEVEL", "INFO").strip().upper()
+    gemini_model = env.get("DUB_GEMINI_MODEL", "gemini-3.5-live-translate-preview").strip()
+    target_language = env.get("DUB_TARGET_LANGUAGE", "fa").strip().lower()
 
     # Validate max_duration_seconds
     try:
@@ -94,10 +114,18 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
             f"DUB_LOG_LEVEL must be one of {valid_log_levels}, got: {log_level}"
         )
 
+    if not gemini_model:
+        raise ConfigurationError("DUB_GEMINI_MODEL cannot be empty")
+
+    if not target_language:
+        raise ConfigurationError("DUB_TARGET_LANGUAGE cannot be empty")
+
     return AppConfig(
         google_api_key=api_key,
         max_duration_seconds=max_duration,
         chunk_ms=chunk_ms,
         output_audio_bitrate=bitrate,
         log_level=log_level,
+        gemini_model=gemini_model,
+        target_language=target_language,
     )

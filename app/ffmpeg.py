@@ -170,6 +170,8 @@ def stretch_audio_to_duration(
 
     cmd = [
         str(ffmpeg_path),
+        '-nostdin',
+        '-loglevel', 'error',
         '-i', str(input_audio_path),
         '-filter:a', atempo_chain,
         '-y',
@@ -232,6 +234,8 @@ def mux_video_and_audio(
             # as the audio.
             cmd = [
                 str(ffmpeg_path),
+                '-nostdin',
+                '-loglevel', 'error',
                 '-i', str(input_video_path),      # Input video
                 '-i', str(dubbed_audio_path),     # Input dubbed audio
                 '-filter:v', f'tpad=stop_mode=clone:stop_duration={pad_seconds:.3f}',
@@ -254,6 +258,8 @@ def mux_video_and_audio(
             # safe and avoids an unnecessary re-encode.
             cmd = [
                 str(ffmpeg_path),
+                '-nostdin',
+                '-loglevel', 'error',
                 '-i', str(input_video_path),      # Input video
                 '-i', str(dubbed_audio_path),     # Input dubbed audio
                 '-c:v', 'copy',                   # Copy video stream (don't re-encode)
@@ -304,5 +310,10 @@ def verify_output_media(path: Path) -> MediaInfo:
 
 def atomic_replace(src: Path, dst: Path) -> None:
     """Atomically replace destination file with source file."""
-    # Use shutil.move for atomic replacement on most systems
-    shutil.move(str(src), str(dst))
+    # os.replace is atomic on the same filesystem (POSIX + Windows).
+    import os
+    try:
+        os.replace(src, dst)
+    except OSError:
+        # Cross-filesystem fallback (e.g. temp dir on another drive).
+        shutil.move(str(src), str(dst))

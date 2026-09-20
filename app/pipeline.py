@@ -31,8 +31,15 @@ class AudioJobResult:
 
 
 class PipelineDependencies:
-    def __init__(self, ffmpeg_path: Optional[Path] = None):
+    def __init__(
+        self,
+        ffmpeg_path: Optional[Path] = None,
+        gemini_model: str = "gemini-3.5-live-translate-preview",
+        target_language: str = "fa",
+    ):
         self.ffmpeg_path = ffmpeg_path or find_ffmpeg()
+        self.gemini_model = gemini_model
+        self.target_language = target_language
     
     def probe_media(self, path: Path) -> MediaInfo:
         return probe_media(path)
@@ -50,7 +57,11 @@ class PipelineDependencies:
         return WavWriter(path)
     
     def create_translator(self, api_key: str):
-        return GeminiTranslator(api_key)
+        return GeminiTranslator(
+            api_key,
+            model_name=self.gemini_model,
+            target_language=self.target_language,
+        )
 
 
 async def run_audio_translation_job(request: AudioJobRequest, deps: Optional[PipelineDependencies] = None) -> AudioJobResult:
