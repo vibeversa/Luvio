@@ -4,7 +4,7 @@ import sys
 import asyncio
 from app.config import load_config
 from app.logging import setup_logging
-from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio, mux_video_and_audio
+from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio, mux_video_and_audio, stretch_audio_to_duration
 from app.pipeline import AudioJobRequest, run_audio_translation_job, PipelineDependencies
 from app.progress import ExitCode, format_progress
 from app.metrics import summarize_job, calculate_rtf
@@ -45,13 +45,14 @@ def main():
         
         temp_audio_path = args.output.with_suffix('.dub.wav.tmp')
         final_audio_path = args.output.with_suffix('.dub.wav')
+        stretched_audio_path = args.output.with_suffix('.dub.stretched.wav')
         
         try:
             print(format_progress(3, 5, "Translating with Gemini"))
             request = AudioJobRequest(
                 input_path=args.input,
                 output_wav_path=temp_audio_path,
-                api_key=config.api_key,
+                api_key=config.google_api_key,
                 max_duration_seconds=config.max_duration_seconds,
                 chunk_ms=config.chunk_ms
             )
@@ -62,18 +63,30 @@ def main():
             temp_audio_path.rename(final_audio_path)
             
             print(format_progress(4, 5, "Finalizing Persian audio"))
+
+            # Time-stretch the dubbed audio to match the original video's
+            # duration exactly (global sync fix — corrects overall length
+            # drift; does not correct mid-video sentence-level drift).
+            stretch_audio_to_duration(
+                ffmpeg_path=ffmpeg_path,
+                input_audio_path=final_audio_path,
+                target_duration_seconds=media_info.duration_seconds,
+                output_audio_path=stretched_audio_path,
+            )
             
             print(format_progress(5, 5, "Muxing video"))
             mux_video_and_audio(
                 ffmpeg_path=ffmpeg_path,
                 input_video_path=args.input,
-                dubbed_audio_path=final_audio_path,
+                dubbed_audio_path=stretched_audio_path,
                 output_path=args.output,
                 audio_bitrate=config.output_audio_bitrate
             )
             
             if final_audio_path.exists():
                 final_audio_path.unlink()
+            if stretched_audio_path.exists():
+                stretched_audio_path.unlink()
             
             print("Done.")
             sys.exit(ExitCode.SUCCESS)
@@ -83,6 +96,8 @@ def main():
                 temp_audio_path.unlink()
             if final_audio_path.exists():
                 final_audio_path.unlink()
+            if stretched_audio_path.exists():
+                stretched_audio_path.unlink()
             
             from app.errors import (
                 ConfigurationError, InputMediaError, DurationExceededError,

@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import os
 from pathlib import Path
 from typing import Optional
 from app.models import MediaInfo, PipelineStage, TranslationStats
@@ -59,7 +60,8 @@ async def run_audio_translation_job(request: AudioJobRequest, deps: Optional[Pip
     
     stage_history = [PipelineStage.INIT]
     temp_files = []
-    
+    wav_writer = None  # Tracked at function scope so except/finally can close it first
+
     try:
         # Validate input path
         stage_history.append(PipelineStage.VALIDATING)
@@ -93,9 +95,11 @@ async def run_audio_translation_job(request: AudioJobRequest, deps: Optional[Pip
         )
         
         # Create temporary file for intermediate output
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.wav') as temp_wav:
-            temp_path = Path(temp_wav.name)
-            temp_files.append(temp_path)
+        fd, temp_path_str = tempfile.mkstemp(suffix='.wav')
+        temp_path = Path(temp_path_str)
+        temp_files.append(temp_path)
+        # Explicitly close the file descriptor immediately to avoid Windows lock
+        os.close(fd)
         
         # Create WAV writer for output
         wav_writer = deps.create_wav_writer(temp_path)
@@ -138,7 +142,22 @@ async def run_audio_translation_job(request: AudioJobRequest, deps: Optional[Pip
         
     except Exception as e:
         stage_history.append(PipelineStage.FAILED)
+
+        # Close wav_writer BEFORE unlinking its backing file. If translate_stream
+        # raised, wav_writer.file is still open — on Windows unlink() on an open
+        # file raises WinError 32 and masks the real error `e`. Closing here is
+        # best-effort (a failure to close must never replace the original exception).
+        if wav_writer is not None:
+            try:
+                wav_writer.close()
+            except Exception:
+                pass
+
         for temp_file in temp_files:
-            if temp_file.exists():
-                temp_file.unlink()
+            try:
+                if temp_file.exists():
+                    temp_file.unlink()
+            except OSError:
+                pass  # Best-effort cleanup; don't shadow `e`
+
         raise e

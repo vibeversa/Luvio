@@ -9,18 +9,18 @@ from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError, FFmpegE
 
 def find_ffmpeg() -> Path:
     """Find ffmpeg executable in PATH."""
-    result = subprocess.run(['which', 'ffmpeg'], capture_output=True, text=True)
-    if result.returncode != 0:
+    result = shutil.which('ffmpeg')
+    if result is None:
         raise FFmpegNotFoundError("FFmpeg not found in PATH")
-    return Path(result.stdout.strip())
+    return Path(result)
 
 
 def find_ffprobe() -> Path:
     """Find ffprobe executable in PATH."""
-    result = subprocess.run(['which', 'ffprobe'], capture_output=True, text=True)
-    if result.returncode != 0:
+    result = shutil.which('ffprobe')
+    if result is None:
         raise FFmpegNotFoundError("FFprobe not found in PATH")
-    return Path(result.stdout.strip())
+    return Path(result)
 
 
 def probe_media(path: Path) -> MediaInfo:
@@ -102,6 +102,86 @@ def require_audio(media: MediaInfo) -> None:
         raise InputMediaError("Input media has no audio stream")
 
 
+def _build_atempo_chain(tempo: float) -> str:
+    """Build an ffmpeg 'atempo' filter chain for an arbitrary speed ratio.
+
+    ffmpeg's atempo filter only accepts values in [0.5, 2.0] per instance,
+    so ratios outside that range need to be split across multiple chained
+    atempo filters (e.g. 3.0x -> atempo=2.0,atempo=1.5).
+    """
+    if tempo <= 0:
+        raise ValueError("tempo must be positive")
+
+    factors = []
+    remaining = tempo
+    # Chain down towards 1.0 using steps within [0.5, 2.0].
+    while remaining > 2.0:
+        factors.append(2.0)
+        remaining /= 2.0
+    while remaining < 0.5:
+        factors.append(0.5)
+        remaining /= 0.5
+    factors.append(remaining)
+
+    return ",".join(f"atempo={f:.6f}" for f in factors)
+
+
+def stretch_audio_to_duration(
+    ffmpeg_path: Path,
+    input_audio_path: Path,
+    target_duration_seconds: float,
+    output_audio_path: Path,
+) -> None:
+    """Time-stretch an audio file to match a target duration.
+
+    Uses ffmpeg's atempo filter (pitch-preserving tempo change) so the
+    dubbed audio track's total length matches the original video's
+    duration. This is a global stretch only — it corrects the overall
+    end-to-end length but does not correct mid-track drift between
+    individual sentences/segments (that would require segment-level
+    alignment, a separate, larger change).
+    """
+    if not input_audio_path.exists():
+        raise InputMediaError(f"Input audio file does not exist: {input_audio_path}")
+
+    if target_duration_seconds <= 0:
+        raise MuxError(f"Invalid target duration for audio stretch: {target_duration_seconds}")
+
+    source_info = probe_media(input_audio_path)
+    source_duration = source_info.duration_seconds
+    if source_duration <= 0:
+        raise MuxError(f"Could not determine duration of {input_audio_path} for stretching")
+
+    # tempo > 1.0 speeds up (shortens) audio; tempo < 1.0 slows down
+    # (lengthens) audio. We want source_duration / tempo == target_duration.
+    tempo = source_duration / target_duration_seconds
+
+    # Guard against degenerate ratios that would need an excessive filter
+    # chain or produce unusable audio (e.g. near-silent/zero-length input).
+    if tempo <= 0 or tempo > 20.0 or tempo < 0.05:
+        raise MuxError(
+            f"Refusing to stretch audio by an extreme ratio ({tempo:.3f}x) — "
+            f"source={source_duration:.2f}s, target={target_duration_seconds:.2f}s. "
+            f"This usually means the translated audio is far shorter/longer than "
+            f"expected; check the translation step rather than forcing a stretch."
+        )
+
+    atempo_chain = _build_atempo_chain(tempo)
+
+    cmd = [
+        str(ffmpeg_path),
+        '-i', str(input_audio_path),
+        '-filter:a', atempo_chain,
+        '-y',
+        '-f', 'wav',
+        str(output_audio_path),
+    ]
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise MuxError(f"FFmpeg audio stretch failed: {result.stderr}")
+
+
 def mux_video_and_audio(
     ffmpeg_path: Path, 
     input_video_path: Path, 
@@ -109,7 +189,20 @@ def mux_video_and_audio(
     output_path: Path,
     audio_bitrate: str = "128k"
 ) -> None:
-    """Mux original video with dubbed audio into final MP4."""
+    """Mux original video with dubbed audio into final MP4.
+
+    The dubbed audio (after stretch_audio_to_duration) is expected to be
+    close to the original video's duration but may be very slightly
+    longer due to atempo rounding. With '-c:v copy' the video stream has
+    a fixed frame count and cannot be extended, so if audio ends up even
+    slightly longer than video, playback truncates the audio at the
+    video's last frame. To guarantee the full dubbed audio is always
+    audible, the video is padded (by freezing its last frame) to at
+    least the audio's duration using the 'tpad' filter. This requires
+    re-encoding the video (a filter can't be combined with '-c:v copy'),
+    which is a deliberate trade-off: slightly larger output / longer
+    encode time, in exchange for never truncating dubbed speech.
+    """
     if input_video_path == output_path:
         raise InputMediaError("Input and output paths cannot be the same")
     
@@ -118,24 +211,60 @@ def mux_video_and_audio(
     
     if not dubbed_audio_path.exists():
         raise InputMediaError(f"Dubbed audio file does not exist: {dubbed_audio_path}")
+
+    video_info = probe_media(input_video_path)
+    audio_info = probe_media(dubbed_audio_path)
+
+    # How much longer the audio is than the video (0 or negative if the
+    # video is already long enough — no padding needed in that case).
+    pad_seconds = max(0.0, audio_info.duration_seconds - video_info.duration_seconds)
+    # Small safety margin so rounding at the container/encoder level can
+    # never shave the last fraction of a second of audio off.
+    pad_seconds += 0.25
     
     # Create temporary output file
     temp_output = output_path.with_suffix(output_path.suffix + '.tmp')
     
     try:
-        # Build mux command
-        cmd = [
-            str(ffmpeg_path),
-            '-i', str(input_video_path),      # Input video
-            '-i', str(dubbed_audio_path),     # Input dubbed audio
-            '-c:v', 'copy',                   # Copy video stream (don't re-encode)
-            '-c:a', 'aac',                    # Encode audio as AAC
-            '-b:a', audio_bitrate,            # Set audio bitrate
-            '-map', '0:v:0',                  # Map first video stream from first input
-            '-map', '1:a:0',                  # Map first audio stream from second input
-            '-y',                             # Overwrite output file without asking
-            str(temp_output)                  # Temporary output path
-        ]
+        if pad_seconds > 0.25:
+            # Video needs padding: re-encode with the last frame frozen
+            # for `pad_seconds` extra, so the video is at least as long
+            # as the audio.
+            cmd = [
+                str(ffmpeg_path),
+                '-i', str(input_video_path),      # Input video
+                '-i', str(dubbed_audio_path),     # Input dubbed audio
+                '-filter:v', f'tpad=stop_mode=clone:stop_duration={pad_seconds:.3f}',
+                '-c:v', 'libx264',                # Must re-encode to apply a video filter
+                '-preset', 'medium',
+                '-crf', '18',                     # Visually near-lossless
+                '-c:a', 'aac',                    # Encode audio as AAC
+                '-b:a', audio_bitrate,            # Set audio bitrate
+                '-map', '0:v:0',                  # Map first video stream from first input
+                '-map', '1:a:0',                  # Map first audio stream from second input
+                '-y',                             # Overwrite output file without asking
+                '-f', 'mp4',                      # Force MP4 container explicitly — the
+                                                   # temp path ends in '.tmp' (not '.mp4'),
+                                                   # so ffmpeg can't infer the format from
+                                                   # the filename extension alone.
+                str(temp_output)                  # Temporary output path
+            ]
+        else:
+            # Video is already at least as long as audio — stream-copy is
+            # safe and avoids an unnecessary re-encode.
+            cmd = [
+                str(ffmpeg_path),
+                '-i', str(input_video_path),      # Input video
+                '-i', str(dubbed_audio_path),     # Input dubbed audio
+                '-c:v', 'copy',                   # Copy video stream (don't re-encode)
+                '-c:a', 'aac',                    # Encode audio as AAC
+                '-b:a', audio_bitrate,            # Set audio bitrate
+                '-map', '0:v:0',                  # Map first video stream from first input
+                '-map', '1:a:0',                  # Map first audio stream from second input
+                '-y',                             # Overwrite output file without asking
+                '-f', 'mp4',
+                str(temp_output)
+            ]
         
         # Execute FFmpeg command
         result = subprocess.run(cmd, capture_output=True, text=True)
