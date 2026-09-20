@@ -55,6 +55,21 @@ class AppConfig:
     log_level: str = "INFO"
     gemini_model: str = "gemini-3.5-live-translate-preview"
     target_language: str = "fa"
+    translation_model: str = "gemini-3.8-flash"
+    translation_fallbacks: tuple[str, ...] = ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite")
+    transcribe_model: str = "gemini-3.5-transcribe"
+    transcribe_fallbacks: tuple[str, ...] = ("gemini-2.5-flash",)
+    tts_model: str = "gemini-3.1-flash-tts-preview"
+    tts_fallbacks: tuple[str, ...] = ("gemini-2.5-flash-preview-tts",)
+    repair_model: str = "gemini-3.5-flash-lite"
+    repair_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
+
+
+def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    if not val or not val.strip():
+        return default
+    parsed = tuple(item.strip() for item in val.split(",") if item.strip())
+    return parsed if parsed else default
 
 
 def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
@@ -84,6 +99,30 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     log_level = env.get("DUB_LOG_LEVEL", "INFO").strip().upper()
     gemini_model = env.get("DUB_GEMINI_MODEL", "gemini-3.5-live-translate-preview").strip()
     target_language = env.get("DUB_TARGET_LANGUAGE", "fa").strip().lower()
+
+    translation_model = env.get("DUB_TRANSLATION_MODEL", "gemini-3.8-flash").strip()
+    translation_fallbacks = _parse_list(
+        env.get("DUB_TRANSLATION_FALLBACKS", ""),
+        ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"),
+    )
+
+    transcribe_model = env.get("DUB_TRANSCRIBE_MODEL", "gemini-3.5-transcribe").strip()
+    transcribe_fallbacks = _parse_list(
+        env.get("DUB_TRANSCRIBE_FALLBACKS", ""),
+        ("gemini-2.5-flash",),
+    )
+
+    tts_model = env.get("DUB_TTS_MODEL", "gemini-3.1-flash-tts-preview").strip()
+    tts_fallbacks = _parse_list(
+        env.get("DUB_TTS_FALLBACKS", ""),
+        ("gemini-2.5-flash-preview-tts",),
+    )
+
+    repair_model = env.get("DUB_REPAIR_MODEL", "gemini-3.5-flash-lite").strip()
+    repair_fallbacks = _parse_list(
+        env.get("DUB_REPAIR_FALLBACKS", ""),
+        ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"),
+    )
 
     # Validate max_duration_seconds
     try:
@@ -120,6 +159,18 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     if not target_language:
         raise ConfigurationError("DUB_TARGET_LANGUAGE cannot be empty")
 
+    if not translation_model:
+        raise ConfigurationError("DUB_TRANSLATION_MODEL cannot be empty")
+
+    if not transcribe_model:
+        raise ConfigurationError("DUB_TRANSCRIBE_MODEL cannot be empty")
+
+    if not tts_model:
+        raise ConfigurationError("DUB_TTS_MODEL cannot be empty")
+
+    if not repair_model:
+        raise ConfigurationError("DUB_REPAIR_MODEL cannot be empty")
+
     return AppConfig(
         google_api_key=api_key,
         max_duration_seconds=max_duration,
@@ -128,4 +179,12 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         log_level=log_level,
         gemini_model=gemini_model,
         target_language=target_language,
+        translation_model=translation_model,
+        translation_fallbacks=translation_fallbacks,
+        transcribe_model=transcribe_model,
+        transcribe_fallbacks=transcribe_fallbacks,
+        tts_model=tts_model,
+        tts_fallbacks=tts_fallbacks,
+        repair_model=repair_model,
+        repair_fallbacks=repair_fallbacks,
     )

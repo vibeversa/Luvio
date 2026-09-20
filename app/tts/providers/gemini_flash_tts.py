@@ -21,6 +21,7 @@ from app.tts.prompts import build_tts_prompt
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 
 MODEL_ID = "gemini-3.1-flash-tts-preview"
+DEFAULT_FALLBACK_MODELS = ["gemini-2.5-flash-preview-tts"]
 TTS_SAMPLE_RATE = 24000
 
 
@@ -43,14 +44,15 @@ def extract_audio_parts(response: object) -> tuple[bytes, int]:
         content = getattr(cand, "content", None)
         for part in getattr(content, "parts", []) or []:
             inline = getattr(part, "inline_data", None)
-            data = getattr(inline, "data", None)
-            if data:
-                chunks.append(bytes(data))
+            if inline and getattr(inline, "data", None):
+                chunks.append(inline.data)
                 rate = _response_rate(getattr(inline, "mime_type", None))
     return b"".join(chunks), rate
 
 
-def write_pcm_wav(pcm: bytes, path: Path, sample_rate: int) -> Path:
+def write_pcm_wav(
+    pcm: bytes, path: Path, sample_rate: int = TTS_SAMPLE_RATE
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
@@ -63,13 +65,24 @@ def write_pcm_wav(pcm: bytes, path: Path, sample_rate: int) -> Path:
 class GeminiFlashTTSProvider:
     """Primary quality TTS path: one batched request per chunk."""
 
-    def __init__(self, api_key: str, model: str = MODEL_ID) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = MODEL_ID,
+        fallback_models: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         if not api_key or not api_key.strip():
             from app.errors import AuthenticationError
 
             raise AuthenticationError("GOOGLE_API_KEY is required but not set")
         self.api_key = api_key
         self.model = model or MODEL_ID
+        self.fallback_models = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(DEFAULT_FALLBACK_MODELS)
+        )
+        self.model_used = self.model
         self.requests_made = 0
 
     def _call(
@@ -91,20 +104,39 @@ class GeminiFlashTTSProvider:
                     )
                 ),
             ),
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=[build_tts_prompt(segments, voice)],
-                config=config,
-            )
-        except Exception as e:
-            raise GeminiError(str(e)) from e
-        self.requests_made += 1
-        pcm, rate = extract_audio_parts(response)
-        if not pcm:
-            raise GeminiError("TTS returned no audio")
-        return write_pcm_wav(pcm, out_path, rate)
+        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        errors: list[tuple[str, str]] = []
+        last_exc: Exception | None = None
+        prompt_content = build_tts_prompt(segments, voice)
+
+        for candidate_model in candidates:
+            try:
+                response = client.models.generate_content(
+                    model=candidate_model,
+                    contents=[prompt_content],
+                    config=config,
+                )
+                pcm, rate = extract_audio_parts(response)
+                if not pcm:
+                    raise GeminiError(f"TTS returned no audio from {candidate_model}")
+                self.model_used = candidate_model
+                if candidate_model != self.model:
+                    logger.info("Successfully used alternative model %s for TTS", candidate_model)
+                self.requests_made += 1
+                return write_pcm_wav(pcm, out_path, rate)
+            except Exception as e:
+                last_exc = e
+                errors.append((candidate_model, str(e)))
+                logger.warning(
+                    "TTS with model %s failed: %s. Trying alternative...",
+                    candidate_model,
+                    e,
+                )
+
+        error_details = "; ".join(f"{m}: {err}" for m, err in errors)
+        raise GeminiError(f"All TTS models failed: {error_details}") from last_exc
 
     async def synthesize_chunk(
         self,

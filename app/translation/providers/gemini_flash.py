@@ -16,6 +16,7 @@ from app.translation.prompts import SYSTEM_INSTRUCTIONS, TRANSLATION_RESPONSE_SC
 logger = logging.getLogger("app.translation.gemini_flash")
 
 MODEL_ID = "gemini-3.8-flash"
+DEFAULT_FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -53,13 +54,24 @@ def response_text(response: object) -> str:
 class GeminiFlashTranslator:
     """Raw whole-script translation call. Service owns validation/apply."""
 
-    def __init__(self, api_key: str, model: str = MODEL_ID) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = MODEL_ID,
+        fallback_models: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         if not api_key or not api_key.strip():
             from app.errors import AuthenticationError
 
             raise AuthenticationError("GOOGLE_API_KEY is required but not set")
         self.api_key = api_key
         self.model = model or MODEL_ID
+        self.fallback_models = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(DEFAULT_FALLBACK_MODELS)
+        )
+        self.model_used = self.model
         self.requests_made = 0
 
     def _call(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -72,20 +84,39 @@ class GeminiFlashTranslator:
             response_mime_type="application/json",
             response_json_schema=TRANSLATION_RESPONSE_SCHEMA,
             temperature=0.2,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=[json.dumps(payload, ensure_ascii=False)],
-                config=config,
-            )
-        except Exception as e:
-            raise GeminiError(str(e)) from e
-        self.requests_made += 1
-        text = response_text(response)
-        if not text.strip():
-            raise GeminiError("Translation returned empty response")
-        return extract_json(text)
+        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        errors: list[tuple[str, str]] = []
+        last_exc: Exception | None = None
+
+        for candidate_model in candidates:
+            try:
+                response = client.models.generate_content(
+                    model=candidate_model,
+                    contents=[json.dumps(payload, ensure_ascii=False)],
+                    config=config,
+                )
+                text = response_text(response)
+                if not text.strip():
+                    raise GeminiError(f"Translation returned empty response from {candidate_model}")
+                result = extract_json(text)
+                self.model_used = candidate_model
+                if candidate_model != self.model:
+                    logger.info("Successfully used alternative model %s for translation", candidate_model)
+                self.requests_made += 1
+                return result
+            except Exception as e:
+                last_exc = e
+                errors.append((candidate_model, str(e)))
+                logger.warning(
+                    "Translation with model %s failed: %s. Trying alternative...",
+                    candidate_model,
+                    e,
+                )
+
+        error_details = "; ".join(f"{m}: {err}" for m, err in errors)
+        raise GeminiError(f"All translation models failed: {error_details}") from last_exc
 
     async def translate_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """One API request for the whole payload."""

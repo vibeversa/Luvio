@@ -37,6 +37,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help='Override source language (studio mode)')
     parser.add_argument('--target-lang', '--target-language', dest='target_lang', default=None,
                         help='Override target language (studio mode)')
+    parser.add_argument('--translation-model', default=None,
+                        help='Override primary translation model (default: gemini-3.8-flash)')
+    parser.add_argument('--transcribe-model', default=None,
+                        help='Override primary transcription model (default: gemini-3.5-transcribe)')
+    parser.add_argument('--tts-model', default=None,
+                        help='Override primary TTS model (default: gemini-3.1-flash-tts-preview)')
+    parser.add_argument('--repair-model', default=None,
+                        help='Override primary repair model (default: gemini-3.5-flash-lite)')
     return parser
 
 
@@ -210,6 +218,14 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         bed_db=args.bed_db,
         final_destination=args.output,
         force_stage=args.force_stage.upper() if args.force_stage else None,
+        translation_model=args.translation_model or config.translation_model,
+        translation_fallbacks=config.translation_fallbacks,
+        transcribe_model=args.transcribe_model or config.transcribe_model,
+        transcribe_fallbacks=config.transcribe_fallbacks,
+        tts_model=args.tts_model or config.tts_model,
+        tts_fallbacks=config.tts_fallbacks,
+        repair_model=args.repair_model or config.repair_model,
+        repair_fallbacks=config.repair_fallbacks,
     )
     if args.resume:
         print(f"Resuming job {job_id} (completed stages reuse cached artifacts)")

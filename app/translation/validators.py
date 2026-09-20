@@ -6,6 +6,15 @@ from typing import Any
 
 from app.domain.models import DubbingSegment, ensure_timeline_immutable
 
+QUALITY_SYNONYMS: dict[str, str] = {
+    "perfect": "good",
+    "excellent": "good",
+    "great": "good",
+    "high": "good",
+    "fine": "ok",
+    "acceptable": "ok",
+    "poor": "bad",
+}
 GLOBAL_QUALITY_VALUES = frozenset({"good", "ok", "needs_review", "bad"})
 # Any flag at/above this severity routes the segment to the Flash-Lite
 # single-batch repair path. "low" is advisory only.
@@ -63,8 +72,12 @@ def validate_translation_output(
                         f"{flag['severity']!r}"
                     )
     quality = output.get("global_quality")
-    if quality is not None and str(quality).lower() not in GLOBAL_QUALITY_VALUES:
-        raise ValueError(f"translation output: unknown global_quality {quality!r}")
+    if quality is not None:
+        q_str = str(quality).lower().strip()
+        q_norm = QUALITY_SYNONYMS.get(q_str, q_str)
+        if q_norm not in GLOBAL_QUALITY_VALUES:
+            raise ValueError(f"translation output: unknown global_quality {quality!r}")
+        output["global_quality"] = q_norm
     return items
 
 

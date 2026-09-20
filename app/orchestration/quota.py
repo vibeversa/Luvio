@@ -46,8 +46,13 @@ class ModelRegistry:
     quotas: dict[str, ModelQuota] = field(
         default_factory=lambda: {
             "gemini-3.8-flash": ModelQuota("gemini-3.8-flash", rpm=5, tpm=250_000, rpd=20),
+            "gemini-3.5-flash": ModelQuota("gemini-3.5-flash", rpm=15, tpm=1_000_000, rpd=1500),
+            "gemini-2.5-flash": ModelQuota("gemini-2.5-flash", rpm=15, tpm=1_000_000, rpd=1500),
             "gemini-3.5-flash-lite": ModelQuota(
                 "gemini-3.5-flash-lite", rpm=15, tpm=250_000, rpd=500
+            ),
+            "gemini-3.1-flash-lite": ModelQuota(
+                "gemini-3.1-flash-lite", rpm=15, tpm=250_000, rpd=500
             ),
             "gemini-3.5-transcribe": ModelQuota(
                 "gemini-3.5-transcribe", rpm=3, tpm=10_000, rpd=25
@@ -55,8 +60,14 @@ class ModelRegistry:
             "gemini-3.1-flash-tts-preview": ModelQuota(
                 "gemini-3.1-flash-tts-preview", rpm=3, tpm=10_000, rpd=10
             ),
+            "gemini-2.5-flash-preview-tts": ModelQuota(
+                "gemini-2.5-flash-preview-tts", rpm=3, tpm=10_000, rpd=10
+            ),
             "gemini-3.8-live": ModelQuota(
                 "gemini-3.8-live", rpm=0, tpm=0, rpd=10**9
+            ),
+            "gemini-3.1-flash-live-preview": ModelQuota(
+                "gemini-3.1-flash-live-preview", rpm=0, tpm=0, rpd=10**9
             ),
         }
     )

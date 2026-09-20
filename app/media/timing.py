@@ -141,24 +141,44 @@ def fit_segments_atempo(
         dst = work_dir / f"{seg_id}.fitted.wav"
         if not src.exists():
             raise InputMediaError(f"segment {seg_id}: missing {src}")
+        tmp_src: Path | None = None
+        try:
+            if src.resolve() == dst.resolve():
+                tmp_src = dst.with_name(f"{seg_id}.in.tmp.wav")
+                tmp_src.write_bytes(src.read_bytes())
+                src = tmp_src
+        except OSError:
+            pass
+
         timing = timings_by_id.get(seg_id)
         ratio = timing.stretch_ratio if timing else 1.0
-        if ratio == 1.0:
-            dst.write_bytes(src.read_bytes())
+        try:
+            if ratio == 1.0:
+                if tmp_src is not None:
+                    # dst already has the bytes
+                    pass
+                else:
+                    dst.write_bytes(src.read_bytes())
+                out[seg_id] = dst
+                continue
+            if ffmpeg_path is None or not Path(ffmpeg_path).exists():
+                if shutil.which(str(ffmpeg_path)) is None:
+                    raise OutputError(f"segment {seg_id}: ffmpeg not found for atempo fit")
+            chain = _build_atempo_chain(ratio)
+            cmd = [
+                str(ffmpeg_path),
+                "-nostdin", "-loglevel", "error",
+                "-i", str(src), "-filter:a", chain,
+                "-y", "-f", "wav", str(dst),
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise OutputError(f"segment {seg_id}: atempo failed: {result.stderr}")
             out[seg_id] = dst
-            continue
-        if ffmpeg_path is None or not Path(ffmpeg_path).exists():
-            if shutil.which(str(ffmpeg_path)) is None:
-                raise OutputError(f"segment {seg_id}: ffmpeg not found for atempo fit")
-        chain = _build_atempo_chain(ratio)
-        cmd = [
-            str(ffmpeg_path),
-            "-nostdin", "-loglevel", "error",
-            "-i", str(src), "-filter:a", chain,
-            "-y", "-f", "wav", str(dst),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise OutputError(f"segment {seg_id}: atempo failed: {result.stderr}")
-        out[seg_id] = dst
+        finally:
+            if tmp_src is not None and tmp_src.exists():
+                try:
+                    tmp_src.unlink()
+                except OSError:
+                    pass
     return out

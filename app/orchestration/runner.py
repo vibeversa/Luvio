@@ -139,6 +139,14 @@ def default_studio_context(
     bed_db: float = -20.0,
     final_destination: Path | None = None,
     force_stage: str | None = None,
+    translation_model: str | None = None,
+    translation_fallbacks: list[str] | tuple[str, ...] | None = None,
+    transcribe_model: str | None = None,
+    transcribe_fallbacks: list[str] | tuple[str, ...] | None = None,
+    tts_model: str | None = None,
+    tts_fallbacks: list[str] | tuple[str, ...] | None = None,
+    repair_model: str | None = None,
+    repair_fallbacks: list[str] | tuple[str, ...] | None = None,
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
     from app.transcription.providers.gemini_transcribe import GeminiTranscribeProvider
@@ -149,7 +157,34 @@ def default_studio_context(
     from app.tts.providers.gemini_live import GeminiLiveTTSProvider
     from app.tts.service import TTSService
 
-    stt = GeminiTranscribeProvider(api_key)
+    stt_kwargs: dict[str, Any] = {}
+    if transcribe_model:
+        stt_kwargs["model"] = transcribe_model
+    if transcribe_fallbacks is not None:
+        stt_kwargs["fallback_models"] = transcribe_fallbacks
+    stt = GeminiTranscribeProvider(api_key, **stt_kwargs)
+
+    tr_kwargs: dict[str, Any] = {}
+    if translation_model:
+        tr_kwargs["model"] = translation_model
+    if translation_fallbacks is not None:
+        tr_kwargs["fallback_models"] = translation_fallbacks
+    flash_tr = GeminiFlashTranslator(api_key, **tr_kwargs)
+
+    rep_kwargs: dict[str, Any] = {}
+    if repair_model:
+        rep_kwargs["model"] = repair_model
+    if repair_fallbacks is not None:
+        rep_kwargs["fallback_models"] = repair_fallbacks
+    flash_rep = GeminiFlashLiteRepair(api_key, **rep_kwargs)
+
+    tts_kwargs: dict[str, Any] = {}
+    if tts_model:
+        tts_kwargs["model"] = tts_model
+    if tts_fallbacks is not None:
+        tts_kwargs["fallback_models"] = tts_fallbacks
+    flash_tts = GeminiFlashTTSProvider(api_key, **tts_kwargs)
+
     return StudioContext(
         api_key=api_key,
         source_language=source_language,
@@ -163,8 +198,8 @@ def default_studio_context(
         final_destination=final_destination,
         force_stage=force_stage,
         source_transcriber=stt,
-        translator=TranslationService(GeminiFlashTranslator(api_key), GeminiFlashLiteRepair(api_key)),
-        tts_primary=TTSService(GeminiFlashTTSProvider(api_key), GeminiLiveTTSProvider(api_key), strategy=tts_strategy),
+        translator=TranslationService(flash_tr, flash_rep),
+        tts_primary=TTSService(flash_tts, GeminiLiveTTSProvider(api_key), strategy=tts_strategy),
         target_transcriber=stt,
     )
 
@@ -277,6 +312,10 @@ async def run_studio_job(
             job_dir / "source" / "audio.wav", language=ctx.source_language
         )
         save_transcript(words, job_dir / "transcript" / "words.json")
+        if hasattr(ctx.source_transcriber, "model_used") and ctx.source_transcriber.model_used:
+            manifest_now = v2manifest.load_manifest(job_dir)
+            manifest_now.models["transcribe"] = ctx.source_transcriber.model_used
+            v2manifest.save_manifest(job_dir, manifest_now)
         v2manifest.mark_stage_complete(job_dir, "TRANSCRIBED", {"transcript": "transcript/words.json"})
 
     async def h_segmented(_: Path) -> None:
@@ -296,6 +335,18 @@ async def run_studio_job(
     async def h_translated(_: Path) -> None:
         assert ctx.project is not None
         await ctx.translator.translate_project(ctx.project)
+        actual_tr_model = None
+        if hasattr(ctx.translator, "primary") and hasattr(ctx.translator.primary, "model_used"):
+            actual_tr_model = ctx.translator.primary.model_used
+        elif hasattr(ctx.translator, "model_used"):
+            actual_tr_model = ctx.translator.model_used
+
+        if actual_tr_model:
+            ctx.project.translation_model = actual_tr_model
+            manifest_now = v2manifest.load_manifest(job_dir)
+            manifest_now.models["translation"] = actual_tr_model
+            v2manifest.save_manifest(job_dir, manifest_now)
+
         save_project(job_dir, ctx.project)
         save_translation(
             {"segments": [{"id": s.id, "target": s.target_text} for s in ctx.project.segments]},
@@ -365,17 +416,26 @@ async def run_studio_job(
         assert ctx.project is not None
         timings = plan_project(ctx.project)
         save_timings(timings, job_dir / "mix" / "segment-timing.json")
+        aligned_dir = job_dir / "alignment" / "segments"
+        src_by_id = {
+            s.id: (aligned_dir / f"{s.id}.wav")
+            if (aligned_dir / f"{s.id}.wav").exists()
+            else Path(s.generated_audio_path or "")
+            for s in ctx.project.segments
+        }
         fitted = fit_segments_atempo(
             ctx.ffmpeg_path,
             {t.segment_id: t for t in timings},
-            {s.id: Path(s.generated_audio_path or "") for s in ctx.project.segments},
+            src_by_id,
             job_dir / "mix" / "fitted",
         )
         for seg in ctx.project.segments:
             seg.generated_audio_path = str(fitted[seg.id])
         apply_timings(ctx.project, timings)
         save_project(job_dir, ctx.project)
-        if (rw := rewrite_ids(timings)) or (rg := regenerate_ids(timings)):
+        rw = rewrite_ids(timings)
+        rg = regenerate_ids(timings)
+        if rw or rg:
             logger.warning("timing flags rewrite=%s regenerate=%s", rw, rg)
         v2manifest.mark_stage_complete(
             job_dir, "TIMED",

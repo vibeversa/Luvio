@@ -52,10 +52,12 @@ def _flush(
 ) -> DubbingSegment | None:
     if not partial.words:
         return None
+    start = partial.start_ms
+    end = max(partial.end_ms, start + 100)
     return DubbingSegment(
         id=f"S{seg_id:04d}",
-        start_ms=partial.start_ms,
-        end_ms=partial.end_ms,
+        start_ms=start,
+        end_ms=end,
         speaker_id=partial.speaker,
         source_text=partial.text(),
         status=status,
@@ -105,7 +107,7 @@ def build_segments(
             cur.start_ms = w.start_ms
             cur.speaker = w.speaker
         cur.words.append(w)
-        cur.end_ms = w.end_ms
+        cur.end_ms = max(cur.end_ms, w.end_ms)
 
     def emit() -> None:
         nonlocal seg_id, cur
@@ -165,7 +167,7 @@ def build_segments(
         if dur < MIN_MERGE_MS and len(raw) > 1 and nxt_same:
             nxt = raw[i + 1]
             seg = DubbingSegment(
-                id=seg.id, start_ms=seg.start_ms, end_ms=nxt.end_ms,
+                id=seg.id, start_ms=seg.start_ms, end_ms=max(nxt.end_ms, seg.start_ms + 100),
                 speaker_id=seg.speaker_id,
                 source_text=(seg.source_text + " " + nxt.source_text).strip(),
                 status=SegmentStatus.TRANSCRIBED,
@@ -174,7 +176,7 @@ def build_segments(
         elif dur < MIN_MERGE_MS and merged and merged[-1].speaker_id == seg.speaker_id:
             prev = merged.pop()
             seg = DubbingSegment(
-                id=prev.id, start_ms=prev.start_ms, end_ms=seg.end_ms,
+                id=prev.id, start_ms=prev.start_ms, end_ms=max(seg.end_ms, prev.start_ms + 100),
                 speaker_id=prev.speaker_id,
                 source_text=(prev.source_text + " " + seg.source_text).strip(),
                 status=SegmentStatus.TRANSCRIBED,

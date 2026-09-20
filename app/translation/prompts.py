@@ -134,7 +134,10 @@ TRANSLATION_RESPONSE_SCHEMA: dict[str, Any] = {
                 },
             },
         },
-        "global_quality": {"type": "string"},
+        "global_quality": {
+            "type": "string",
+            "enum": ["good", "ok", "needs_review", "bad"],
+        },
         "flags": {"type": "array"},
     },
 }

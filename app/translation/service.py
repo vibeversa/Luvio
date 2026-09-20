@@ -194,9 +194,10 @@ class TranslationService:
             )
             repaired = await self.repair.repair_payload(repair_payload)
             self.repair_requests += 1
+            repair_batch = [s for s in project.segments if s.id in set(repair_ids)]
             fixed = validate_translation_output(
-                [s for s in project.segments if s.id in set(repair_ids)],
-                repaired,
+                repair_batch,
+                _scope(repaired, repair_batch),
             )
             for item in fixed:
                 merged[str(item["id"])] = item
@@ -213,11 +214,28 @@ def _scope(
     """Narrow a batch response to its batch for validation.
 
     Overlap context means a provider may echo context segments; accept
-    any superset but require all batch IDs present.
+    any superset but require all batch IDs present. Enforces timeline
+    immutability from the source segments.
     """
-    ids = {s.id for s in batch}
-    items = [i for i in output.get("segments", []) if str(i.get("id")) in ids]
-    missing = ids - {str(i.get("id")) for i in items}
+    by_id = {s.id: s for s in batch}
+    ids = set(by_id.keys())
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for i in output.get("segments", []) or []:
+        if not isinstance(i, dict):
+            continue
+        sid = str(i.get("id"))
+        if sid in ids and sid not in seen:
+            seen.add(sid)
+            seg = by_id[sid]
+            item_copy = dict(i)
+            # Enforce immutable timeline from source segment
+            item_copy["start_ms"] = seg.start_ms
+            item_copy["end_ms"] = seg.end_ms
+            item_copy["speaker"] = seg.speaker_id
+            item_copy["speaker_id"] = seg.speaker_id
+            items.append(item_copy)
+    missing = ids - seen
     if missing:
         raise ValueError(f"translation output missing segments {sorted(missing)}")
     return {**output, "segments": items}

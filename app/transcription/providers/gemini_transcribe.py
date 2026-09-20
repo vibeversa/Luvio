@@ -21,12 +21,17 @@ INLINE_BYTE_THRESHOLD = 20 * 1024 * 1024
 
 
 def _parse_offset(value: object) -> int:
-    """Accept '1.242s', 1242, '1242ms' -> ms int."""
+    """Accept '1.242s', 1242, '1242ms', timedelta -> ms int."""
     if value is None:
         return 0
-    if isinstance(value, (int, float)):
-        v = float(value)
-        return int(v * 1000) if v < 10_000 else int(v)
+    if hasattr(value, "total_seconds"):
+        return int(value.total_seconds() * 1000)
+    if hasattr(value, "nanos") or hasattr(value, "seconds"):
+        return int(getattr(value, "seconds", 0) * 1000 + getattr(value, "nanos", 0) // 1_000_000)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value * 1000)
     s = str(value).strip().lower()
     m = re.fullmatch(r"([\d.]+)\s*s", s)
     if m:
@@ -35,7 +40,10 @@ def _parse_offset(value: object) -> int:
     if m:
         return int(float(m.group(1)))
     try:
-        return int(float(s) * 1000)
+        f = float(s)
+        if "." in s or f < 100:
+            return int(f * 1000)
+        return int(f)
     except ValueError:
         return 0
 
@@ -46,52 +54,162 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
 
     def _take(w: object, speaker: str = "spk_1") -> None:
         if isinstance(w, dict):
-            word = str(w.get("word") or w.get("text") or "")
-            start = _parse_offset(w.get("start_offset", w.get("start_ms", 0)))
-            end = _parse_offset(w.get("end_offset", w.get("end_ms", start)))
-            spk = str(w.get("speaker") or w.get("speaker_label") or speaker)
+            word = str(w.get("word") or w.get("text") or "").strip()
+            start = _parse_offset(w.get("start_offset") or w.get("startOffset") or w.get("start_ms", 0))
+            end = _parse_offset(w.get("end_offset") or w.get("endOffset") or w.get("end_ms", start))
+            spk = str(w.get("speaker") or w.get("speaker_label") or w.get("speakerLabel") or speaker)
         else:
-            word = str(getattr(w, "word", "") or "")
-            start = _parse_offset(getattr(w, "start_offset", 0))
-            end = _parse_offset(getattr(w, "end_offset", start))
-            spk = str(getattr(w, "speaker_label", speaker) or speaker)
+            word = str(getattr(w, "word", "") or getattr(w, "text", "") or "").strip()
+            start = _parse_offset(
+                getattr(w, "start_offset", None)
+                or getattr(w, "startOffset", None)
+                or getattr(w, "start_ms", 0)
+            )
+            end = _parse_offset(
+                getattr(w, "end_offset", None)
+                or getattr(w, "endOffset", None)
+                or getattr(w, "end_ms", start)
+            )
+            spk = str(
+                getattr(w, "speaker", None)
+                or getattr(w, "speaker_label", None)
+                or getattr(w, "speakerLabel", None)
+                or speaker
+            )
         if word:
+            if end <= start:
+                end = start + 50
             out.append(WordTimestamp(word=word, start_ms=start, end_ms=end, speaker=spk))
 
     if isinstance(payload, list):
         for item in payload:
             _take(item)
         return out
-    # SDK response: candidates -> content -> parts, or transcriptions.
-    for cand in getattr(payload, "candidates", []) or []:
-        content = getattr(cand, "content", None)
-        for part in getattr(content, "parts", []) or []:
-            for w in getattr(part, "words", None) or []:
-                _take(w)
-        for t in getattr(cand, "transcriptions", None) or []:
+
+    def _extract_from_transcription(t: object, default_spk: str = "spk_1") -> None:
+        if not t:
+            return
+        if isinstance(t, dict):
+            spk = str(t.get("speaker_label") or t.get("speakerLabel") or t.get("speaker") or default_spk)
+            for w in t.get("words") or []:
+                _take(w, spk)
+        else:
+            spk = str(
+                getattr(t, "speaker_label", None)
+                or getattr(t, "speakerLabel", None)
+                or getattr(t, "speaker", None)
+                or default_spk
+            )
             for w in getattr(t, "words", None) or []:
-                _take(w, str(getattr(t, "speaker_label", "spk_1") or "spk_1"))
-    text = ""
-    try:
-        text = str(getattr(payload, "text", "") or "")
-    except Exception:
-        text = ""
-    if not out and text.strip():
-        # Fallback: no word timings returned; single pseudo-word span.
-        out.append(WordTimestamp(word=text.strip(), start_ms=0, end_ms=0))
+                _take(w, spk)
+
+    candidates = getattr(payload, "candidates", None)
+    if candidates is None and isinstance(payload, dict):
+        candidates = payload.get("candidates")
+
+    for cand in candidates or []:
+        if isinstance(cand, dict):
+            at = cand.get("audio_transcription") or cand.get("audioTranscription")
+            if at:
+                _extract_from_transcription(at)
+            for t in cand.get("transcriptions") or []:
+                _extract_from_transcription(t)
+            content = cand.get("content")
+        else:
+            at = getattr(cand, "audio_transcription", None)
+            if at:
+                _extract_from_transcription(at)
+            for t in getattr(cand, "transcriptions", None) or []:
+                _extract_from_transcription(t)
+            content = getattr(cand, "content", None)
+
+        if content is not None:
+            parts = content.get("parts") if isinstance(content, dict) else getattr(content, "parts", None)
+            for part in parts or []:
+                if isinstance(part, dict):
+                    at = part.get("audio_transcription") or part.get("audioTranscription")
+                    if at:
+                        _extract_from_transcription(at)
+                    for t in part.get("transcriptions") or []:
+                        _extract_from_transcription(t)
+                    for w in part.get("words") or []:
+                        _take(w)
+                else:
+                    at = getattr(part, "audio_transcription", None)
+                    if at:
+                        _extract_from_transcription(at)
+                    for t in getattr(part, "transcriptions", None) or []:
+                        _extract_from_transcription(t)
+                    for w in getattr(part, "words", None) or []:
+                        _take(w)
+
+    if not out:
+        if isinstance(payload, dict):
+            at = payload.get("audio_transcription") or payload.get("audioTranscription")
+            if at:
+                _extract_from_transcription(at)
+            for t in payload.get("transcriptions") or []:
+                _extract_from_transcription(t)
+            for w in payload.get("words") or []:
+                _take(w)
+        else:
+            at = getattr(payload, "audio_transcription", None)
+            if at:
+                _extract_from_transcription(at)
+            for t in getattr(payload, "transcriptions", None) or []:
+                _extract_from_transcription(t)
+            for w in getattr(payload, "words", None) or []:
+                _take(w)
+
+    if not out:
+        # Fallback: extract text directly from parts without triggering SDK non-text warning
+        text_parts: list[str] = []
+        for cand in candidates or []:
+            content = cand.get("content") if isinstance(cand, dict) else getattr(cand, "content", None)
+            if content is not None:
+                parts = content.get("parts") if isinstance(content, dict) else getattr(content, "parts", None)
+                for part in parts or []:
+                    t_val = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+                    if t_val:
+                        text_parts.append(str(t_val))
+        text = " ".join(text_parts).strip()
+        if not text:
+            try:
+                text = str(getattr(payload, "text", "") or "").strip()
+            except Exception:
+                text = ""
+        if text:
+            cur_ms = 0
+            for w_text in text.split():
+                out.append(WordTimestamp(word=w_text, start_ms=cur_ms, end_ms=cur_ms + 300, speaker="spk_1"))
+                cur_ms += 300
     return out
+
+
+DEFAULT_FALLBACK_MODELS = ["gemini-2.5-flash"]
 
 
 class GeminiTranscribeProvider:
     """Source STT via gemini-3.5-transcribe (single batched request)."""
 
-    def __init__(self, api_key: str, model: str = MODEL_ID) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = MODEL_ID,
+        fallback_models: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         if not api_key or not api_key.strip():
             from app.errors import AuthenticationError
 
             raise AuthenticationError("GOOGLE_API_KEY is required but not set")
         self.api_key = api_key
         self.model = model or MODEL_ID
+        self.fallback_models = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(DEFAULT_FALLBACK_MODELS)
+        )
+        self.model_used = self.model
 
     def _should_upload(self, audio_path: Path) -> bool:
         return audio_path.stat().st_size > INLINE_BYTE_THRESHOLD
@@ -124,15 +242,33 @@ class GeminiTranscribeProvider:
                 word_timestamp=True,
                 mode="VERBATIM",
                 language_codes=[language] if language else None,
-            )
+            ),
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        try:
-            response = client.models.generate_content(
-                model=self.model, contents=contents, config=config
-            )
-        except Exception as e:
-            raise GeminiError(str(e)) from e
-        words = words_from_response(response)
-        if not words:
-            raise GeminiError("Transcription returned no words")
-        return words
+        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        errors: list[tuple[str, str]] = []
+        last_exc: Exception | None = None
+
+        for candidate_model in candidates:
+            try:
+                response = client.models.generate_content(
+                    model=candidate_model, contents=contents, config=config
+                )
+                words = words_from_response(response)
+                if not words:
+                    raise GeminiError(f"Transcription returned no words from {candidate_model}")
+                self.model_used = candidate_model
+                if candidate_model != self.model:
+                    logger.info("Successfully used alternative model %s for transcription", candidate_model)
+                return words
+            except Exception as e:
+                last_exc = e
+                errors.append((candidate_model, str(e)))
+                logger.warning(
+                    "Transcription with model %s failed: %s. Trying alternative...",
+                    candidate_model,
+                    e,
+                )
+
+        error_details = "; ".join(f"{m}: {err}" for m, err in errors)
+        raise GeminiError(f"All transcription models failed: {error_details}") from last_exc

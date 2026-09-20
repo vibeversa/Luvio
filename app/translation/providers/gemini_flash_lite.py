@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 from app.errors import GeminiError
 from app.translation.providers.gemini_flash import extract_json, response_text
 
+logger = logging.getLogger("app.translation.gemini_flash_lite")
+
 MODEL_ID = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
 
 REPAIR_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -39,13 +43,24 @@ REPAIR_SCHEMA: dict[str, Any] = {
 class GeminiFlashLiteRepair:
     """Single-batch repair for flagged segments."""
 
-    def __init__(self, api_key: str, model: str = MODEL_ID) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = MODEL_ID,
+        fallback_models: list[str] | tuple[str, ...] | None = None,
+    ) -> None:
         if not api_key or not api_key.strip():
             from app.errors import AuthenticationError
 
             raise AuthenticationError("GOOGLE_API_KEY is required but not set")
         self.api_key = api_key
         self.model = model or MODEL_ID
+        self.fallback_models = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(DEFAULT_FALLBACK_MODELS)
+        )
+        self.model_used = self.model
         self.requests_made = 0
 
     def _call(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -57,20 +72,39 @@ class GeminiFlashLiteRepair:
             response_mime_type="application/json",
             response_json_schema=REPAIR_SCHEMA,
             temperature=0.2,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=[json.dumps(payload, ensure_ascii=False)],
-                config=config,
-            )
-        except Exception as e:
-            raise GeminiError(str(e)) from e
-        self.requests_made += 1
-        text = response_text(response)
-        if not text.strip():
-            raise GeminiError("Repair returned empty response")
-        return extract_json(text)
+        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        errors: list[tuple[str, str]] = []
+        last_exc: Exception | None = None
+
+        for candidate_model in candidates:
+            try:
+                response = client.models.generate_content(
+                    model=candidate_model,
+                    contents=[json.dumps(payload, ensure_ascii=False)],
+                    config=config,
+                )
+                text = response_text(response)
+                if not text.strip():
+                    raise GeminiError(f"Repair returned empty response from {candidate_model}")
+                result = extract_json(text)
+                self.model_used = candidate_model
+                if candidate_model != self.model:
+                    logger.info("Successfully used alternative model %s for repair", candidate_model)
+                self.requests_made += 1
+                return result
+            except Exception as e:
+                last_exc = e
+                errors.append((candidate_model, str(e)))
+                logger.warning(
+                    "Repair with model %s failed: %s. Trying alternative...",
+                    candidate_model,
+                    e,
+                )
+
+        error_details = "; ".join(f"{m}: {err}" for m, err in errors)
+        raise GeminiError(f"All repair models failed: {error_details}") from last_exc
 
     async def repair_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """One API request for all flagged segments."""
