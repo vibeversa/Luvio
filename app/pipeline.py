@@ -2,7 +2,8 @@ import asyncio
 import tempfile
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
+from app.keys import ApiKeyPool
 from app.models import MediaInfo, PipelineStage, TranslationStats
 from app.ffmpeg import probe_media, require_audio, find_ffmpeg
 from app.audio import calculate_chunk_bytes, iter_pcm_chunks
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 class AudioJobRequest:
     input_path: Path
     output_wav_path: Path
-    api_key: str
+    api_key: str | Sequence[str] | ApiKeyPool
     max_duration_seconds: int = 1800
     chunk_ms: int = 100
 
@@ -56,7 +57,7 @@ class PipelineDependencies:
     def create_wav_writer(self, path: Path):
         return WavWriter(path)
     
-    def create_translator(self, api_key: str):
+    def create_translator(self, api_key: str | Sequence[str] | ApiKeyPool):
         return GeminiTranslator(
             api_key,
             model_name=self.gemini_model,

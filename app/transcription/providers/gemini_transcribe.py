@@ -10,9 +10,11 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import Sequence
 
 from app.domain.models import WordTimestamp
 from app.errors import GeminiError, is_429_or_quota_error
+from app.keys import ApiKeyPool
 
 logger = logging.getLogger("app.transcription.gemini_transcribe")
 
@@ -144,24 +146,6 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
                         _take(w)
 
     if not out:
-        if isinstance(payload, dict):
-            at = payload.get("audio_transcription") or payload.get("audioTranscription")
-            if at:
-                _extract_from_transcription(at)
-            for t in payload.get("transcriptions") or []:
-                _extract_from_transcription(t)
-            for w in payload.get("words") or []:
-                _take(w)
-        else:
-            at = getattr(payload, "audio_transcription", None)
-            if at:
-                _extract_from_transcription(at)
-            for t in getattr(payload, "transcriptions", None) or []:
-                _extract_from_transcription(t)
-            for w in getattr(payload, "words", None) or []:
-                _take(w)
-
-    if not out:
         # Fallback: extract text directly from parts without triggering SDK non-text warning
         text_parts: list[str] = []
         for cand in candidates or []:
@@ -194,15 +178,11 @@ class GeminiTranscribeProvider:
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | Sequence[str] | ApiKeyPool,
         model: str = MODEL_ID,
         fallback_models: list[str] | tuple[str, ...] | None = None,
     ) -> None:
-        if not api_key or not api_key.strip():
-            from app.errors import AuthenticationError
-
-            raise AuthenticationError("GOOGLE_API_KEY is required but not set")
-        self.api_key = api_key
+        self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
         self.fallback_models = (
             list(fallback_models)
@@ -211,6 +191,10 @@ class GeminiTranscribeProvider:
         )
         self.model_used = self.model
         self.exhausted_models: set[str] = set()
+
+    @property
+    def api_key(self) -> str:
+        return self.key_pool.current_key
 
     def _should_upload(self, audio_path: Path) -> bool:
         return audio_path.stat().st_size > INLINE_BYTE_THRESHOLD
@@ -221,22 +205,10 @@ class GeminiTranscribeProvider:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.api_key)
         mime = "audio/wav"
-        contents: list = []
-        if self._should_upload(audio_path):
-            logger.info("uploading %s via Files API", audio_path)
-            uploaded = client.files.upload(file=str(audio_path))
-            contents.append(uploaded)
-        else:
-            contents.append(
-                types.Part.from_bytes(
-                    data=audio_path.read_bytes(), mime_type=mime
-                )
-            )
-        contents.append(
-            "Transcribe verbatim with word-level timestamps and speaker diarization."
-        )
+        should_upload = self._should_upload(audio_path)
+        audio_bytes = None if should_upload else audio_path.read_bytes()
+
         config = types.GenerateContentConfig(
             audio_transcription_config=types.AudioTranscriptionConfig(
                 diarization=True,
@@ -256,33 +228,64 @@ class GeminiTranscribeProvider:
         last_exc: Exception | None = None
 
         for candidate_model in candidates:
-            try:
-                response = client.models.generate_content(
-                    model=candidate_model, contents=contents, config=config
-                )
-                words = words_from_response(response)
-                if not words:
-                    raise GeminiError(f"Transcription returned no words from {candidate_model}")
-                self.model_used = candidate_model
-                if candidate_model != self.model:
-                    logger.info("Successfully used alternative model %s for transcription", candidate_model)
-                    self.model = candidate_model
-                return words
-            except Exception as e:
-                last_exc = e
-                errors.append((candidate_model, str(e)))
-                if is_429_or_quota_error(e):
-                    self.exhausted_models.add(candidate_model)
-                    logger.warning(
-                        "Transcription with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Marking model exhausted for session. Trying alternative...",
-                        candidate_model,
+            keys_to_try = self.key_pool.keys_starting_from_current()
+            for key_idx, key in enumerate(keys_to_try):
+                try:
+                    client = genai.Client(api_key=key)
+                    contents: list = []
+                    if should_upload:
+                        logger.info("uploading %s via Files API", audio_path)
+                        uploaded = client.files.upload(file=str(audio_path))
+                        contents.append(uploaded)
+                    else:
+                        contents.append(
+                            types.Part.from_bytes(data=audio_bytes, mime_type=mime)
+                        )
+                    contents.append(
+                        "Transcribe verbatim with word-level timestamps and speaker diarization."
                     )
-                else:
-                    logger.warning(
-                        "Transcription with model %s failed: %s. Trying alternative...",
-                        candidate_model,
-                        e,
+                    response = client.models.generate_content(
+                        model=candidate_model, contents=contents, config=config
                     )
+                    words = words_from_response(response)
+                    if not words:
+                        raise GeminiError(f"Transcription returned no words from {candidate_model}")
+                    self.key_pool.set_current_key(key)
+                    self.model_used = candidate_model
+                    if candidate_model != self.model:
+                        logger.info("Successfully used alternative model %s for transcription", candidate_model)
+                        self.model = candidate_model
+                    return words
+                except Exception as e:
+                    last_exc = e
+                    masked_key = self.key_pool.mask_key(key)
+                    errors.append((f"{candidate_model}[{masked_key}]", str(e)))
+                    if is_429_or_quota_error(e):
+                        if key_idx < len(keys_to_try) - 1:
+                            next_key = keys_to_try[key_idx + 1]
+                            self.key_pool.set_current_key(next_key)
+                            logger.warning(
+                                "Transcription with model %s and API key %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Switching to next API key (%s)...",
+                                candidate_model,
+                                masked_key,
+                                self.key_pool.mask_key(next_key),
+                            )
+                            continue
+                        else:
+                            self.exhausted_models.add(candidate_model)
+                            logger.warning(
+                                "Transcription with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded on all %d API key(s). Marking model exhausted for session. Trying alternative model...",
+                                candidate_model,
+                                len(keys_to_try),
+                            )
+                            break
+                    else:
+                        logger.warning(
+                            "Transcription with model %s failed: %s. Trying alternative model...",
+                            candidate_model,
+                            e,
+                        )
+                        break
 
         error_details = "; ".join(f"{m}: {err}" for m, err in errors)
         raise GeminiError(f"All transcription models failed: {error_details}") from last_exc

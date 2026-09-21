@@ -12,10 +12,11 @@ import logging
 import re
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from app.domain.models import DubbingSegment, VoiceProfile
 from app.errors import GeminiError, OutputError, is_429_or_quota_error
+from app.keys import ApiKeyPool
 from app.tts.prompts import build_tts_prompt
 
 logger = logging.getLogger("app.tts.gemini_flash_tts")
@@ -44,22 +45,28 @@ def extract_audio_parts(response: object) -> tuple[bytes, int]:
         content = getattr(cand, "content", None)
         for part in getattr(content, "parts", []) or []:
             inline = getattr(part, "inline_data", None)
-            if inline and getattr(inline, "data", None):
-                chunks.append(inline.data)
-                rate = _response_rate(getattr(inline, "mime_type", None))
+            if inline is None or not getattr(inline, "data", None):
+                continue
+            data = bytes(inline.data)
+            mime = getattr(inline, "mime_type", "") or ""
+            # Strip 44-byte WAV header if the SDK wrapped PCM in a container
+            if data.startswith(b"RIFF") and len(data) > 44:
+                m = re.search(r"rate=(\d+)", mime)
+                if m:
+                    rate = int(m.group(1))
+                data = data[44:]
+            chunks.append(data)
     return b"".join(chunks), rate
 
 
-def write_pcm_wav(
-    pcm: bytes, path: Path, sample_rate: int = TTS_SAMPLE_RATE
-) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sample_rate)
-        w.writeframes(pcm)
-    return path
+def write_pcm_wav(pcm: bytes, out_path: Path, rate: int = TTS_SAMPLE_RATE) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(pcm)
+    return out_path
 
 
 class GeminiFlashTTSProvider:
@@ -67,15 +74,11 @@ class GeminiFlashTTSProvider:
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | Sequence[str] | ApiKeyPool,
         model: str = MODEL_ID,
         fallback_models: list[str] | tuple[str, ...] | None = None,
     ) -> None:
-        if not api_key or not api_key.strip():
-            from app.errors import AuthenticationError
-
-            raise AuthenticationError("GOOGLE_API_KEY is required but not set")
-        self.api_key = api_key
+        self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
         self.fallback_models = (
             list(fallback_models)
@@ -86,6 +89,10 @@ class GeminiFlashTTSProvider:
         self.requests_made = 0
         self.exhausted_models: set[str] = set()
 
+    @property
+    def api_key(self) -> str:
+        return self.key_pool.current_key
+
     def _call(
         self, segments: list[DubbingSegment], voice: VoiceProfile, out_path: Path
     ) -> Path:
@@ -95,7 +102,6 @@ class GeminiFlashTTSProvider:
         missing = [s.id for s in segments if not (s.target_text or "").strip()]
         if missing:
             raise OutputError(f"TTS chunk missing translations for {missing}")
-        client = genai.Client(api_key=self.api_key)
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
@@ -118,36 +124,55 @@ class GeminiFlashTTSProvider:
         prompt_content = build_tts_prompt(segments, voice)
 
         for candidate_model in candidates:
-            try:
-                response = client.models.generate_content(
-                    model=candidate_model,
-                    contents=[prompt_content],
-                    config=config,
-                )
-                pcm, rate = extract_audio_parts(response)
-                if not pcm:
-                    raise GeminiError(f"TTS returned no audio from {candidate_model}")
-                self.model_used = candidate_model
-                if candidate_model != self.model:
-                    logger.info("Successfully used alternative model %s for TTS", candidate_model)
-                    self.model = candidate_model
-                self.requests_made += 1
-                return write_pcm_wav(pcm, out_path, rate)
-            except Exception as e:
-                last_exc = e
-                errors.append((candidate_model, str(e)))
-                if is_429_or_quota_error(e):
-                    self.exhausted_models.add(candidate_model)
-                    logger.warning(
-                        "TTS with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Marking model exhausted for session. Trying alternative...",
-                        candidate_model,
+            keys_to_try = self.key_pool.keys_starting_from_current()
+            for key_idx, key in enumerate(keys_to_try):
+                try:
+                    client = genai.Client(api_key=key)
+                    response = client.models.generate_content(
+                        model=candidate_model,
+                        contents=[prompt_content],
+                        config=config,
                     )
-                else:
-                    logger.warning(
-                        "TTS with model %s failed: %s. Trying alternative...",
-                        candidate_model,
-                        e,
-                    )
+                    pcm, rate = extract_audio_parts(response)
+                    if not pcm:
+                        raise GeminiError(f"TTS returned no audio from {candidate_model}")
+                    self.key_pool.set_current_key(key)
+                    self.model_used = candidate_model
+                    if candidate_model != self.model:
+                        logger.info("Successfully used alternative model %s for TTS", candidate_model)
+                        self.model = candidate_model
+                    self.requests_made += 1
+                    return write_pcm_wav(pcm, out_path, rate)
+                except Exception as e:
+                    last_exc = e
+                    masked_key = self.key_pool.mask_key(key)
+                    errors.append((f"{candidate_model}[{masked_key}]", str(e)))
+                    if is_429_or_quota_error(e):
+                        if key_idx < len(keys_to_try) - 1:
+                            next_key = keys_to_try[key_idx + 1]
+                            self.key_pool.set_current_key(next_key)
+                            logger.warning(
+                                "TTS with model %s and API key %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Switching to next API key (%s)...",
+                                candidate_model,
+                                masked_key,
+                                self.key_pool.mask_key(next_key),
+                            )
+                            continue
+                        else:
+                            self.exhausted_models.add(candidate_model)
+                            logger.warning(
+                                "TTS with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded on all %d API key(s). Marking model exhausted for session. Trying alternative model...",
+                                candidate_model,
+                                len(keys_to_try),
+                            )
+                            break
+                    else:
+                        logger.warning(
+                            "TTS with model %s failed: %s. Trying alternative model...",
+                            candidate_model,
+                            e,
+                        )
+                        break
 
         error_details = "; ".join(f"{m}: {err}" for m, err in errors)
         raise GeminiError(f"All TTS models failed: {error_details}") from last_exc

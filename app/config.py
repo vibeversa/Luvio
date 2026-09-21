@@ -49,6 +49,7 @@ class AppConfig:
     """Application configuration."""
 
     google_api_key: str
+    google_api_keys: tuple[str, ...] = ()
     max_duration_seconds: int = 1800
     chunk_ms: int = 100
     output_audio_bitrate: str = "128k"
@@ -91,10 +92,23 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     if env is None:
         env = os.environ
 
-    # Get API key (required)
-    api_key = env.get("GOOGLE_API_KEY", "").strip()
-    if not api_key:
+    # Get API keys (required): checks GOOGLE_API_KEYS and GOOGLE_API_KEY
+    raw_pool = env.get("GOOGLE_API_KEYS", "").strip()
+    raw_single = env.get("GOOGLE_API_KEY", "").strip()
+
+    parsed_keys: list[str] = []
+    for raw in (raw_pool, raw_single):
+        if raw:
+            for k in raw.split(","):
+                k = k.strip()
+                if k and k not in parsed_keys:
+                    parsed_keys.append(k)
+
+    if not parsed_keys:
         raise ConfigurationError("GOOGLE_API_KEY is required but not set")
+
+    api_key = parsed_keys[0]
+    api_keys = tuple(parsed_keys)
 
     # Get optional values with defaults
     max_duration_str = env.get("DUB_MAX_DURATION", "1800")
@@ -185,6 +199,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
 
     return AppConfig(
         google_api_key=api_key,
+        google_api_keys=api_keys,
         max_duration_seconds=max_duration,
         chunk_ms=chunk_ms,
         output_audio_bitrate=bitrate,

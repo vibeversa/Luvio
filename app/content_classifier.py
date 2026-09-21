@@ -288,19 +288,22 @@ def classify_content_heuristic(transcript_text: str, gender: str = "male") -> Vi
 
 def classify_content_gemini(
     transcript_text: str,
-    api_key: str,
+    api_key: str | Sequence[str] | ApiKeyPool,
     gender: str = "male",
     model: str = "gemini-3.5-flash",
 ) -> VideoContext:
     """Classify video content and generate persona via Gemini Flash."""
     from google import genai
     from google.genai import types
+    from app.errors import is_429_or_quota_error
+    from app.keys import ApiKeyPool
+
+    key_pool = ApiKeyPool.ensure(api_key)
 
     # Take first ~800 words to keep request lean and fast
     words = transcript_text.split()
     snippet = " ".join(words[:800])
 
-    client = genai.Client(api_key=api_key)
     prompt = (
         "Analyze the following video transcript and classify its content genre for a Persian dubbing pipeline.\n"
         f"Detected speaker gender is: {gender}.\n"
@@ -332,15 +335,34 @@ def classify_content_gemini(
         f"TRANSCRIPT SNIPPET:\n{snippet}"
     )
 
-    response = client.models.generate_content(
-        model=model,
-        contents=[prompt],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.1,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        ),
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=0.1,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+
+    keys_to_try = key_pool.keys_starting_from_current()
+    response = None
+    for key_idx, key in enumerate(keys_to_try):
+        try:
+            client = genai.Client(api_key=key)
+            response = client.models.generate_content(
+                model=model,
+                contents=[prompt],
+                config=config,
+            )
+            key_pool.set_current_key(key)
+            break
+        except Exception as e:
+            if is_429_or_quota_error(e) and key_idx < len(keys_to_try) - 1:
+                next_key = keys_to_try[key_idx + 1]
+                key_pool.set_current_key(next_key)
+                logger.warning(
+                    "Content classification with model %s failed: 429 rate limit. Switching to next API key (%s)...",
+                    model, key_pool.mask_key(next_key)
+                )
+                continue
+            raise
 
     from app.translation.providers.gemini_flash import extract_json, response_text
     data = extract_json(response_text(response))
@@ -370,7 +392,7 @@ def classify_content_gemini(
 
 def classify_video_content(
     transcript_text: str,
-    api_key: str | None = None,
+    api_key: str | Sequence[str] | ApiKeyPool | None = None,
     gender: str = "male",
     manual_category: str | None = None,
     model: str = "gemini-3.5-flash",
@@ -380,7 +402,8 @@ def classify_video_content(
         logger.info("Using manually specified video category: %s", manual_category)
         return context_from_category(manual_category, gender=gender)
 
-    if api_key and api_key.strip():
+    has_key = bool(api_key.strip()) if isinstance(api_key, str) else bool(api_key)
+    if has_key:
         try:
             ctx = classify_content_gemini(transcript_text, api_key=api_key, gender=gender, model=model)
             logger.info(

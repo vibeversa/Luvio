@@ -103,6 +103,18 @@ class TestLoadConfig:
         with pytest.raises(AttributeError):
             config.google_api_key = "new-key"  # type: ignore[misc]
 
+    def test_comma_separated_google_api_key_loads_pool(self) -> None:
+        """Comma-separated GOOGLE_API_KEY populates google_api_keys pool."""
+        config = load_config({"GOOGLE_API_KEY": "key1, key2, key3"})
+        assert config.google_api_key == "key1"
+        assert config.google_api_keys == ("key1", "key2", "key3")
+
+    def test_google_api_keys_env_var_populates_pool(self) -> None:
+        """GOOGLE_API_KEYS environment variable populates google_api_keys pool."""
+        config = load_config({"GOOGLE_API_KEYS": "pool1, pool2", "GOOGLE_API_KEY": "single1"})
+        assert config.google_api_key == "pool1"
+        assert config.google_api_keys == ("pool1", "pool2", "single1")
+
 
 class TestAppConfigDefaults:
     """Tests for AppConfig default values."""

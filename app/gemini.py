@@ -4,7 +4,8 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import AsyncIterator, BinaryIO, Optional
+from typing import AsyncIterator, BinaryIO, Optional, Sequence
+from app.keys import ApiKeyPool
 from app.models import TranslationStats
 from app.errors import (
     AuthenticationError, InvalidModelError, RateLimitError,
@@ -33,16 +34,18 @@ DEFAULT_TARGET_LANGUAGE = "fa"
 class GeminiTranslator:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | Sequence[str] | ApiKeyPool,
         model_name: str = DEFAULT_MODEL,
         target_language: str = DEFAULT_TARGET_LANGUAGE,
     ):
         """Initialize the translator with API key."""
-        if not api_key or not api_key.strip():
-            raise AuthenticationError("GOOGLE_API_KEY is required but not set")
-        self.api_key = api_key
+        self.key_pool = ApiKeyPool.ensure(api_key)
         self.model_name = model_name or DEFAULT_MODEL
         self.target_language = target_language or DEFAULT_TARGET_LANGUAGE
+
+    @property
+    def api_key(self) -> str:
+        return self.key_pool.current_key
 
     async def translate_stream(
         self,

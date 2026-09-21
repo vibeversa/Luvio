@@ -143,6 +143,12 @@ Examples:
         help="Override primary repair model (default: gemini-3.5-flash-lite)"
     )
 
+    key_group = parser.add_argument_group("API Key Options")
+    key_group.add_argument(
+        "--api-key", "--api-keys", dest="api_keys", default=None,
+        help="Google API Key or comma-separated pool of keys (overrides GOOGLE_API_KEY / GOOGLE_API_KEYS in .env)"
+    )
+
     return parser
 
 
@@ -216,11 +222,12 @@ def main():
         stretched_audio_path = args.output.with_suffix('.dub.stretched.wav')
         
         try:
+            active_keys = args.api_keys if args.api_keys else config.google_api_keys
             print(format_progress(3, 5, "Translating with Gemini"))
             request = AudioJobRequest(
                 input_path=args.input,
                 output_wav_path=temp_audio_path,
-                api_key=config.google_api_key,
+                api_key=active_keys,
                 max_duration_seconds=config.max_duration_seconds,
                 chunk_ms=config.chunk_ms
             )
@@ -303,9 +310,10 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     voice = resolve_voice(args.voice, gender=args.gender)
     base = args.job_dir or args.output.with_suffix(".job")
     job_id = re.sub(r'[<>:"/\\|?*]', "_", args.input.stem).strip() or "job"
+    active_keys = args.api_keys if args.api_keys else config.google_api_keys
 
     ctx = default_studio_context(
-        api_key=config.google_api_key,
+        api_key=active_keys,
         input_path=args.input,
         source_language=args.source_lang or "en",
         target_language=args.target_lang or config.target_language,

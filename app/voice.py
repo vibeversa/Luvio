@@ -265,7 +265,7 @@ def estimate_pitch_f0(audio_path: Path, max_duration_s: float = 30.0) -> tuple[f
 
 def detect_speaker_voice_gemini(
     audio_path: Path,
-    api_key: str,
+    api_key: str | Sequence[str] | ApiKeyPool,
     model: str = "gemini-3.5-flash",
     target_language: str = "fa",
     max_duration_s: float = 30.0,
@@ -273,6 +273,10 @@ def detect_speaker_voice_gemini(
     """Detect voice characteristics using Gemini multimodal audio analysis."""
     from google import genai
     from google.genai import types
+    from app.errors import is_429_or_quota_error
+    from app.keys import ApiKeyPool
+
+    key_pool = ApiKeyPool.ensure(api_key)
 
     # Read a snippet of the audio to keep the request lightweight
     with wave.open(str(audio_path), "rb") as w:
@@ -292,8 +296,6 @@ def detect_speaker_voice_gemini(
         out_w.setframerate(rate)
         out_w.writeframes(raw_pcm)
     wav_bytes = bio.getvalue()
-
-    client = genai.Client(api_key=api_key)
 
     prompt = (
         f"Analyze the speaker's voice in this audio clip for a Persian ({target_language}) dubbing system. "
@@ -316,18 +318,37 @@ def detect_speaker_voice_gemini(
         f'"director_notes": "Speak naturally as an articulate native Iranian Persian speaker. Conversational, calm, articulate, grounded [male/female] voice. CRITICAL: Strictly avoid exaggerated, theatrical, cartoonish, or overly dramatic intonations. Maintain smooth conversational pacing."}}'
     )
 
-    response = client.models.generate_content(
-        model=model,
-        contents=[
-            types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
-            prompt,
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.1,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        ),
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=0.1,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+
+    keys_to_try = key_pool.keys_starting_from_current()
+    response = None
+    for key_idx, key in enumerate(keys_to_try):
+        try:
+            client = genai.Client(api_key=key)
+            response = client.models.generate_content(
+                model=model,
+                contents=[
+                    types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                    prompt,
+                ],
+                config=config,
+            )
+            key_pool.set_current_key(key)
+            break
+        except Exception as e:
+            if is_429_or_quota_error(e) and key_idx < len(keys_to_try) - 1:
+                next_key = keys_to_try[key_idx + 1]
+                key_pool.set_current_key(next_key)
+                logger.warning(
+                    "Voice detection with model %s failed: 429 rate limit. Switching to next API key (%s)...",
+                    model, key_pool.mask_key(next_key)
+                )
+                continue
+            raise
 
     from app.translation.providers.gemini_flash import extract_json, response_text
     data = extract_json(response_text(response))
@@ -363,6 +384,9 @@ def detect_speaker_voice_gemini(
     return VoiceCharacteristics(
         gender=gender,
         pitch=str(data.get("pitch", "medium")),
+        tone=str(data.get("tone", "calm")),
+        vibe=vibe,
+        energy_level=energy_level,
         recommended_voice=rec_voice,
         audio_profile=str(
             data.get(
@@ -372,14 +396,12 @@ def detect_speaker_voice_gemini(
         ),
         director_notes=director_notes,
         confidence=0.95,
-        vibe=vibe,
-        energy_level=energy_level,
     )
 
 
 def detect_speaker_voice(
     audio_path: Path,
-    api_key: str | None = None,
+    api_key: str | Sequence[str] | ApiKeyPool | None = None,
     model: str = "gemini-3.5-flash",
     target_language: str = "fa",
 ) -> VoiceProfile:
@@ -387,7 +409,8 @@ def detect_speaker_voice(
 
     Uses Gemini API if api_key is available; falls back to local pitch F0 estimation.
     """
-    if api_key and api_key.strip():
+    has_key = bool(api_key.strip()) if isinstance(api_key, str) else bool(api_key)
+    if has_key:
         try:
             chars = detect_speaker_voice_gemini(
                 audio_path, api_key=api_key, model=model, target_language=target_language

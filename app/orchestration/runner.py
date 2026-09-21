@@ -102,6 +102,7 @@ class StudioContext:
     """Wiring for a Studio run. Providers are protocols (fakes in tests)."""
 
     api_key: str = ""
+    key_pool: Any = None
     source_language: str = "en"
     target_language: str = "fa"
     voice: VoiceProfile = field(default_factory=lambda: DEFAULT_VOICE_PROFILE)
@@ -128,7 +129,7 @@ class StudioContext:
 
 
 def default_studio_context(
-    api_key: str,
+    api_key: str | Sequence[str] | Any,
     input_path: Path,
     *,
     source_language: str = "en",
@@ -154,6 +155,7 @@ def default_studio_context(
     repair_fallbacks: list[str] | tuple[str, ...] | None = None,
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
+    from app.keys import ApiKeyPool
     from app.transcription.providers.gemini_transcribe import GeminiTranscribeProvider
     from app.translation.providers.gemini_flash import GeminiFlashTranslator
     from app.translation.providers.gemini_flash_lite import GeminiFlashLiteRepair
@@ -162,36 +164,40 @@ def default_studio_context(
     from app.tts.providers.gemini_live import GeminiLiveTTSProvider
     from app.tts.service import TTSService
 
+    key_pool = ApiKeyPool.ensure(api_key)
+
     stt_kwargs: dict[str, Any] = {}
     if transcribe_model:
         stt_kwargs["model"] = transcribe_model
     if transcribe_fallbacks is not None:
         stt_kwargs["fallback_models"] = transcribe_fallbacks
-    stt = GeminiTranscribeProvider(api_key, **stt_kwargs)
+    stt = GeminiTranscribeProvider(key_pool, **stt_kwargs)
 
     tr_kwargs: dict[str, Any] = {}
     if translation_model:
         tr_kwargs["model"] = translation_model
     if translation_fallbacks is not None:
         tr_kwargs["fallback_models"] = translation_fallbacks
-    flash_tr = GeminiFlashTranslator(api_key, **tr_kwargs)
+    flash_tr = GeminiFlashTranslator(key_pool, **tr_kwargs)
 
     rep_kwargs: dict[str, Any] = {}
     if repair_model:
         rep_kwargs["model"] = repair_model
     if repair_fallbacks is not None:
         rep_kwargs["fallback_models"] = repair_fallbacks
-    flash_rep = GeminiFlashLiteRepair(api_key, **rep_kwargs)
+    flash_rep = GeminiFlashLiteRepair(key_pool, **rep_kwargs)
 
     tts_kwargs: dict[str, Any] = {}
     if tts_model:
         tts_kwargs["model"] = tts_model
     if tts_fallbacks is not None:
         tts_kwargs["fallback_models"] = tts_fallbacks
-    flash_tts = GeminiFlashTTSProvider(api_key, **tts_kwargs)
+    flash_tts = GeminiFlashTTSProvider(key_pool, **tts_kwargs)
+    live_tts = GeminiLiveTTSProvider(key_pool)
 
     return StudioContext(
-        api_key=api_key,
+        api_key=key_pool.current_key,
+        key_pool=key_pool,
         source_language=source_language,
         target_language=target_language,
         voice=voice,
@@ -209,7 +215,7 @@ def default_studio_context(
         source_transcriber=stt,
         translator=TranslationService(flash_tr, flash_rep),
         repair_translator=flash_rep,
-        tts_primary=TTSService(flash_tts, GeminiLiveTTSProvider(api_key), strategy=tts_strategy),
+        tts_primary=TTSService(flash_tts, live_tts, strategy=tts_strategy),
         target_transcriber=stt,
     )
 
@@ -316,7 +322,7 @@ async def run_studio_job(
                 try:
                     matched_voice = detect_speaker_voice(
                         audio_path,
-                        api_key=ctx.api_key,
+                        api_key=ctx.key_pool or ctx.api_key,
                         target_language=ctx.target_language,
                     )
                     logger.info("Speaker voice auto-detected: %s (name=%s)", matched_voice.id, matched_voice.voice_name)
@@ -372,7 +378,7 @@ async def run_studio_job(
         full_text = " ".join(s.source_text for s in segments)
         vcontext = classify_video_content(
             full_text,
-            api_key=ctx.api_key,
+            api_key=ctx.key_pool or ctx.api_key,
             gender=ctx.gender if ctx.gender in ("male", "female") else "male",
             manual_category=ctx.context,
         )
