@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.models import DubbingSegment, VoiceProfile
-from app.errors import GeminiError, OutputError
+from app.errors import GeminiError, OutputError, is_429_or_quota_error
 from app.tts.prompts import build_tts_prompt
 
 logger = logging.getLogger("app.tts.gemini_flash_tts")
@@ -84,6 +84,7 @@ class GeminiFlashTTSProvider:
         )
         self.model_used = self.model
         self.requests_made = 0
+        self.exhausted_models: set[str] = set()
 
     def _call(
         self, segments: list[DubbingSegment], voice: VoiceProfile, out_path: Path
@@ -106,7 +107,12 @@ class GeminiFlashTTSProvider:
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        all_models = [self.model] + [m for m in self.fallback_models if m != self.model]
+        candidates = [m for m in all_models if m not in self.exhausted_models]
+        if not candidates:
+            raise GeminiError(
+                f"All TTS models have exhausted quota for this session: {', '.join(sorted(self.exhausted_models))}"
+            )
         errors: list[tuple[str, str]] = []
         last_exc: Exception | None = None
         prompt_content = build_tts_prompt(segments, voice)
@@ -124,16 +130,24 @@ class GeminiFlashTTSProvider:
                 self.model_used = candidate_model
                 if candidate_model != self.model:
                     logger.info("Successfully used alternative model %s for TTS", candidate_model)
+                    self.model = candidate_model
                 self.requests_made += 1
                 return write_pcm_wav(pcm, out_path, rate)
             except Exception as e:
                 last_exc = e
                 errors.append((candidate_model, str(e)))
-                logger.warning(
-                    "TTS with model %s failed: %s. Trying alternative...",
-                    candidate_model,
-                    e,
-                )
+                if is_429_or_quota_error(e):
+                    self.exhausted_models.add(candidate_model)
+                    logger.warning(
+                        "TTS with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Marking model exhausted for session. Trying alternative...",
+                        candidate_model,
+                    )
+                else:
+                    logger.warning(
+                        "TTS with model %s failed: %s. Trying alternative...",
+                        candidate_model,
+                        e,
+                    )
 
         error_details = "; ".join(f"{m}: {err}" for m, err in errors)
         raise GeminiError(f"All TTS models failed: {error_details}") from last_exc

@@ -143,6 +143,7 @@ class TranslationService:
         *,
         source_language: str | None = None,
         target_language: str | None = None,
+        context_instruction: str | None = None,
     ) -> DubbingProject:
         if not project.segments:
             raise ValueError("project has no segments to translate")
@@ -166,7 +167,10 @@ class TranslationService:
         for batch in batches:
             # Overlap segments are context only; dedupe on merge.
             payload = build_translation_payload(
-                batch, source_language=src, target_language=tgt
+                batch,
+                source_language=src,
+                target_language=tgt,
+                context_instruction=context_instruction,
             )
             output = await self.primary.translate_payload(payload)
             self.primary_requests += 1

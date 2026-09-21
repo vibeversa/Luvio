@@ -18,14 +18,14 @@ from pathlib import Path
 from app.domain.models import DubbingProject
 from app.errors import InputMediaError
 
-DEFAULT_BED_DB = -20.0
+DEFAULT_BED_DB = -24.0
 DEFAULT_ATTACK_MS = 150.0
 DEFAULT_RELEASE_MS = 300.0
 DEFAULT_TARGET_PEAK = 30000
 
 
 def mix_ducked(
-    dialogue_wav: Path, background_wav: Path, out_path: Path, *, bed_db: float = -20.0
+    dialogue_wav: Path, background_wav: Path, out_path: Path, *, bed_db: float = -24.0
 ) -> Path:
     """Legacy uniform-bed mix (kept for compatibility)."""
     from app.segment_pipeline import mix_with_background_bed
@@ -118,18 +118,40 @@ def render_dialogue_track(
 
 
 def speech_windows_ms(
-    project: DubbingProject, fitted_durations_ms: dict[str, int] | None = None
+    project: DubbingProject,
+    fitted_durations_ms: dict[str, int] | None = None,
+    *,
+    tail_padding_ms: int = 150,
+    merge_gap_ms: int = 350,
 ) -> list[tuple[int, int]]:
-    """Dubbed-speech windows driving the ducking envelope.
+    """Speech windows driving the ducking envelope.
 
-    Each window starts at the source start; its length is the fitted
-    audio duration when known, else the source window.
+    To prevent the original speaker's voice from surging back to full
+    volume when the dubbed audio finishes earlier than the original, each
+    window spans from the segment start to the MAXIMUM of the original
+    segment end and the fitted dubbed audio end, plus tail_padding_ms.
+    Adjacent windows separated by less than merge_gap_ms are merged to avoid
+    rapid volume pumping during short pauses.
     """
-    windows = []
+    raw_windows: list[tuple[int, int]] = []
     for seg in project.segments:
-        dur = (fitted_durations_ms or {}).get(seg.id, seg.source_duration_ms)
-        windows.append((seg.start_ms, seg.start_ms + max(0, dur)))
-    return windows
+        fitted_dur = (fitted_durations_ms or {}).get(seg.id, seg.source_duration_ms)
+        # Ducking must cover the full original speech span AND dubbed speech span
+        win_end = max(seg.end_ms, seg.start_ms + max(0, fitted_dur)) + tail_padding_ms
+        raw_windows.append((seg.start_ms, win_end))
+
+    if not raw_windows:
+        return []
+
+    raw_windows.sort(key=lambda w: w[0])
+    merged: list[tuple[int, int]] = [raw_windows[0]]
+    for start, end in raw_windows[1:]:
+        prev_s, prev_e = merged[-1]
+        if start <= prev_e + merge_gap_ms:
+            merged[-1] = (prev_s, max(prev_e, end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def ducking_envelope(
@@ -144,9 +166,10 @@ def ducking_envelope(
 
     Linear attack ramp into speech, linear release ramp out. Later
     windows win on overlap; output length == total_samples.
+    Supports duck_gain == 0.0 for complete muting under speech.
     """
-    if not 0.0 < duck_gain <= 1.0:
-        raise ValueError("duck_gain must be in (0, 1]")
+    if not 0.0 <= duck_gain <= 1.0:
+        raise ValueError("duck_gain must be in [0, 1]")
     env = [1.0] * total_samples
     for start, end in speech_windows_samples:
         s = max(0, start)
@@ -204,6 +227,7 @@ def mix_final(
     attack_ms: float = DEFAULT_ATTACK_MS,
     release_ms: float = DEFAULT_RELEASE_MS,
     target_peak: int = DEFAULT_TARGET_PEAK,
+    mute_speech: bool = False,
 ) -> Path:
     """V2 mix: envelope-ducked original + dubbed speech, normalized/limited."""
     dialogue_pcm, rate = read_wav(dialogue_wav)
@@ -220,7 +244,7 @@ def mix_final(
     windows = [
         (to_samples(s), to_samples(e)) for s, e in speech_windows_ms_
     ]
-    duck_gain = 10.0 ** (bed_db / 20.0)
+    duck_gain = 0.0 if mute_speech or bed_db <= -60.0 else 10.0 ** (bed_db / 20.0)
     env = ducking_envelope(
         total,
         windows,

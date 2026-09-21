@@ -64,6 +64,9 @@ class AppConfig:
     repair_model: str = "gemini-3.5-flash-lite"
     repair_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
     gender: str = "auto"
+    context: str = "auto"
+    vocal_removal: str = "auto"
+    mute_speech: bool = False
 
 
 def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -176,6 +179,10 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     if gender not in ("auto", "male", "female"):
         gender = "auto"
 
+    context = env.get("DUB_CONTEXT", "auto").strip().lower()
+    vocal_removal = env.get("DUB_VOCAL_REMOVAL", "auto").strip().lower()
+    mute_speech = env.get("DUB_MUTE_SPEECH", "false").strip().lower() in ("true", "1", "yes")
+
     return AppConfig(
         google_api_key=api_key,
         max_duration_seconds=max_duration,
@@ -193,4 +200,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         repair_model=repair_model,
         repair_fallbacks=repair_fallbacks,
         gender=gender,
+        context=context,
+        vocal_removal=vocal_removal,
+        mute_speech=mute_speech,
     )

@@ -37,14 +37,17 @@ def test_resolve_voice_profiles():
     male_voice = resolve_voice("fa-male-01")
     assert male_voice.voice_name == "Charon"
     assert "male" in male_voice.director_notes.lower()
+    assert "strictly avoid exaggerated" in male_voice.director_notes.lower()
 
     puck_voice = resolve_voice("puck")
     assert puck_voice.voice_name == "Puck"
+    assert "strictly avoid exaggerated" in puck_voice.director_notes.lower()
 
     # Female profiles
     female_voice = resolve_voice("fa-female-01")
     assert female_voice.voice_name == "Kore"
     assert "female" in female_voice.director_notes.lower()
+    assert "strictly avoid exaggerated" in female_voice.director_notes.lower()
 
     aoede_voice = resolve_voice("aoede")
     assert aoede_voice.voice_name == "Aoede"

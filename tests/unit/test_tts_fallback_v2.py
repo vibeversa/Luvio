@@ -160,3 +160,22 @@ async def test_missing_translation_rejected(tmp_path: Path):
 async def test_unknown_strategy_rejected():
     with pytest.raises(ConfigurationError, match="unknown TTS strategy"):
         TTSService(FakeSynth(TTS_MODEL), strategy="turbo")
+
+
+async def test_sidecar_key_reflects_actual_model_used(tmp_path: Path):
+    class SwitchingSynth(FakeSynth):
+        async def synthesize_chunk(self, segments, voice, out_path):
+            self.model_used = "gemini-2.5-flash-preview-tts"
+            self.model = "gemini-2.5-flash-preview-tts"
+            return await super().synthesize_chunk(segments, voice, out_path)
+
+    p = _project(22)
+    primary = SwitchingSynth(TTS_MODEL)
+    svc = TTSService(primary, None, strategy="quality")
+    tts_dir = tmp_path / "tts"
+    await svc.synthesize_project(p, VOICE, tts_dir)
+    sidecar = tts_dir / "chunk-001.key"
+    first_chunk_segs = [s.target_text or "" for s in p.segments if s.id in primary.calls[0]]
+    expected_key = tts_cache_key(first_chunk_segs, VOICE, model="gemini-2.5-flash-preview-tts")
+    assert sidecar.read_text(encoding="utf-8").strip() == expected_key
+

@@ -40,44 +40,50 @@ VOICE_PROFILES: dict[str, VoiceProfile] = {
         id="fa-male-puck",
         model=MODEL_ID,
         voice_name="Puck",
-        audio_profile="Engaging Iranian Persian male narrator, 25-35, conversational and energetic.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Engaging Iranian Persian male speaker, 25-35, friendly, lively and conversational.",
+        scene="Spoken Persian video explainer.",
         director_notes=(
-            "Conversational, upbeat, friendly, clear male voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Conversational, friendly, articulate male voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+            "Do not sound like a television advertisement or cartoon. "
+            "Maintain smooth, grounded conversational pacing and consistent speaker identity."
         ),
     ),
     "puck": VoiceProfile(
         id="fa-male-puck",
         model=MODEL_ID,
         voice_name="Puck",
-        audio_profile="Engaging Iranian Persian male narrator, 25-35, conversational and energetic.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Engaging Iranian Persian male speaker, 25-35, friendly, lively and conversational.",
+        scene="Spoken Persian video explainer.",
         director_notes=(
-            "Conversational, upbeat, friendly, clear male voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Conversational, friendly, articulate male voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+            "Do not sound like a television advertisement or cartoon. "
+            "Maintain smooth, grounded conversational pacing and consistent speaker identity."
         ),
     ),
     "fa-male-fenrir": VoiceProfile(
         id="fa-male-fenrir",
         model=MODEL_ID,
         voice_name="Fenrir",
-        audio_profile="Authoritative Iranian Persian male narrator, deep, mature and steady.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Authoritative Iranian Persian male narrator, deep, mature, steady and grounded.",
+        scene="Spoken Persian video narration.",
         director_notes=(
-            "Deep, steady, authoritative, calm male voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Deep, steady, authoritative, articulate male voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or dramatic radio-announcer intonations. "
+            "Keep delivery calm, grounded, and clear. Maintain consistent speaker identity."
         ),
     ),
     "fenrir": VoiceProfile(
         id="fa-male-fenrir",
         model=MODEL_ID,
         voice_name="Fenrir",
-        audio_profile="Authoritative Iranian Persian male narrator, deep, mature and steady.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Authoritative Iranian Persian male narrator, deep, mature, steady and grounded.",
+        scene="Spoken Persian video narration.",
         director_notes=(
-            "Deep, steady, authoritative, calm male voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Deep, steady, authoritative, articulate male voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or dramatic radio-announcer intonations. "
+            "Keep delivery calm, grounded, and clear. Maintain consistent speaker identity."
         ),
     ),
     "fa-female-01": DEFAULT_FEMALE_VOICE_PROFILE,
@@ -90,22 +96,26 @@ VOICE_PROFILES: dict[str, VoiceProfile] = {
         id="fa-female-aoede",
         model=MODEL_ID,
         voice_name="Aoede",
-        audio_profile="Clear and bright Iranian Persian female narrator, articulate and confident.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Clear and bright Iranian Persian female speaker, articulate, confident and grounded.",
+        scene="Spoken Persian video explainer.",
         director_notes=(
-            "Bright, articulate, confident, clear female voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Bright, articulate, confident, clear female voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+            "Do not sound like a television advertisement or cartoon. "
+            "Maintain smooth, grounded conversational pacing and consistent speaker identity."
         ),
     ),
     "aoede": VoiceProfile(
         id="fa-female-aoede",
         model=MODEL_ID,
         voice_name="Aoede",
-        audio_profile="Clear and bright Iranian Persian female narrator, articulate and confident.",
-        scene="Technical educational YouTube video.",
+        audio_profile="Clear and bright Iranian Persian female speaker, articulate, confident and grounded.",
+        scene="Spoken Persian video explainer.",
         director_notes=(
-            "Bright, articulate, confident, clear female voice. "
-            "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+            "Bright, articulate, confident, clear female voice. Natural native Iranian Persian delivery. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+            "Do not sound like a television advertisement or cartoon. "
+            "Maintain smooth, grounded conversational pacing and consistent speaker identity."
         ),
     ),
 }
@@ -283,18 +293,21 @@ def detect_speaker_voice_gemini(
     client = genai.Client(api_key=api_key)
 
     prompt = (
-        f"Analyze the speaker's voice in this audio clip for a dubbing system dubbing into {target_language}. "
-        "Determine the speaker's biological gender (male or female), pitch, speaking style, "
-        "and select the best matching Google Gemini TTS voice name from: "
+        f"Analyze the speaker's voice in this audio clip for a Persian ({target_language}) dubbing system. "
+        "Determine the speaker's biological gender (male or female), pitch, and natural speaking style. "
+        "Select the best matching Google Gemini TTS voice name from: "
         "['Charon', 'Puck', 'Fenrir', 'Kore', 'Aoede']. "
-        "For a male voice, choose 'Charon' (calm/deep/educational) or 'Puck' (youthful/energetic) "
-        "or 'Fenrir' (authoritative). "
-        "For a female voice, choose 'Kore' (calm/warm) or 'Aoede' (bright/clear). "
+        "IMPORTANT GUIDELINES FOR PERSIAN DUBBING:\n"
+        "- For male voices: Prefer 'Charon' (calm, warm, articulate, grounded educational/explainer) for most content; "
+        "use 'Puck' for youthful/comedy/entertainment; use 'Fenrir' for authoritative/deep documentary.\n"
+        "- For female voices: Prefer 'Kore' (calm, soothing, warm) or 'Aoede' (bright, clear).\n"
+        "- The delivery must sound like an authentic native Persian speaker. Avoid words like 'hyper-enthusiastic' "
+        "or 'dramatic' which cause exaggerated, cartoonish TTS delivery.\n"
         "Return ONLY a JSON object matching this schema: "
         '{"gender": "male"|"female", "pitch": "low"|"medium"|"high", "tone": "...", '
         '"recommended_voice": "Charon"|"Puck"|"Fenrir"|"Kore"|"Aoede", '
-        f'"audio_profile": "Natural {target_language} [male/female] narrator matching the original speaker\'s style and energy...", '
-        f'"director_notes": "Conversational, clear, confident [male/female] voice. Natural {target_language} pronunciation. Match original pacing."}}'
+        f'"audio_profile": "Authentic Iranian Persian [male/female] speaker matching original speaker\'s warmth, clarity and grounded personality...", '
+        f'"director_notes": "Speak naturally as an articulate native Iranian Persian speaker. Conversational, calm, articulate, grounded [male/female] voice. CRITICAL: Strictly avoid exaggerated, theatrical, cartoonish, or overly dramatic intonations. Maintain smooth conversational pacing."}}'
     )
 
     response = client.models.generate_content(
@@ -328,13 +341,16 @@ def detect_speaker_voice_gemini(
         audio_profile=str(
             data.get(
                 "audio_profile",
-                f"Natural Iranian Persian {gender} narrator, clear, articulate and warm.",
+                f"Authentic Iranian Persian {gender} speaker, clear, articulate, warm and grounded.",
             )
         ),
         director_notes=str(
             data.get(
                 "director_notes",
-                f"Conversational, calm, clear, confident {gender} voice. Natural Iranian Persian pronunciation.",
+                f"Speak naturally as an articulate native Iranian Persian speaker. "
+                f"Conversational, calm, clear, confident {gender} voice. "
+                "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+                "Maintain natural Iranian Persian pacing.",
             )
         ),
         confidence=0.95,
@@ -370,16 +386,18 @@ def detect_speaker_voice(
     median_f0, gender = estimate_pitch_f0(audio_path)
     logger.info("Local F0 pitch detection: median_f0=%.1f Hz -> gender=%s", median_f0, gender)
     if gender == "male":
-        rec_voice = "Charon" if median_f0 < 135 else "Puck"
+        rec_voice = "Charon" if median_f0 < 145 else "Puck"
         return VoiceProfile(
             id=f"auto-male-{rec_voice.lower()}",
             model=MODEL_ID,
             voice_name=rec_voice,
-            audio_profile="Natural Iranian Persian male narrator, 30-40, clear, warm and articulate.",
-            scene="Technical educational YouTube video.",
+            audio_profile="Authentic Iranian Persian male speaker, 30-40, clear, warm, articulate and grounded.",
+            scene="Spoken Persian video explainer.",
             director_notes=(
+                "Speak naturally as an articulate native Iranian Persian speaker. "
                 "Conversational, calm, clear, confident male voice. "
-                "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+                "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonation. "
+                "Maintain consistent speaker identity."
             ),
         )
     else:
@@ -387,10 +405,12 @@ def detect_speaker_voice(
             id="auto-female-kore",
             model=MODEL_ID,
             voice_name="Kore",
-            audio_profile="Natural Iranian Persian female narrator, 30-40, calm and soothing.",
-            scene="Technical educational YouTube video.",
+            audio_profile="Authentic Iranian Persian female speaker, 30-40, calm, soothing, articulate and grounded.",
+            scene="Spoken Persian video explainer.",
             director_notes=(
+                "Speak naturally as an articulate native Iranian Persian speaker. "
                 "Conversational, calm, clear, confident female voice. "
-                "Natural Iranian Persian pronunciation. Maintain consistent speaker identity."
+                "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonation. "
+                "Maintain consistent speaker identity."
             ),
         )

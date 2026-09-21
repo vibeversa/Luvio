@@ -207,3 +207,57 @@ def test_normalize_and_limit():
     assert max(abs(s) for s in m.normalize_and_limit([30000, 30000])) <= 32767
     with pytest.raises(ValueError):
         m.normalize_and_limit([1], target_peak=0)
+
+
+def test_speech_windows_covers_source_when_dubbed_is_shorter():
+    # Segment 1: source 0 to 4000ms. Dubbed audio finishes at 2000ms.
+    # The ducking window must NOT end at 2000ms; it must cover at least 4000ms + tail buffer!
+    seg = DubbingSegment(
+        id="S0001",
+        start_ms=1000,
+        end_ms=5000,
+        speaker_id="spk_1",
+        source_text="source long sentence",
+        target_text="dubbed short",
+    )
+    p = DubbingProject(project_id="p1", source_media="in.mp4", segments=[seg])
+    windows = m.speech_windows_ms(p, fitted_durations_ms={"S0001": 2000}, tail_padding_ms=150)
+    assert len(windows) == 1
+    start, end = windows[0]
+    assert start == 1000
+    # Must cover at least source end_ms (5000) + 150 = 5150, not start + 2000 (3000)
+    assert end == 5150
+
+
+def test_speech_windows_merges_close_gaps():
+    # Segments with a short 200ms gap (< default 350ms merge_gap_ms)
+    seg1 = DubbingSegment(id="S1", start_ms=0, end_ms=2000, speaker_id="spk_1", source_text="s1")
+    seg2 = DubbingSegment(id="S2", start_ms=2200, end_ms=4000, speaker_id="spk_1", source_text="s2")
+    p = DubbingProject(project_id="p1", source_media="in.mp4", segments=[seg1, seg2])
+    windows = m.speech_windows_ms(p, tail_padding_ms=100, merge_gap_ms=350)
+    # They should be merged into one single continuous window
+    assert len(windows) == 1
+    assert windows[0][0] == 0
+    assert windows[0][1] == 4100
+
+
+def test_ducking_envelope_allows_zero_gain_mute():
+    env = m.ducking_envelope(100, [(20, 80)], duck_gain=0.0, attack_samples=0, release_samples=0)
+    assert env[0] == 1.0
+    assert env[19] == 1.0
+    assert all(env[i] == 0.0 for i in range(20, 80))
+    assert env[80] == 1.0
+
+
+def test_mix_final_with_mute_speech(tmp_path: Path):
+    rate = 24000
+    dialogue = _const(tmp_path / "d.wav", 1.0, 5000, rate)
+    bed = _const(tmp_path / "b.wav", 1.0, 5000, rate)
+    out = m.mix_final(
+        dialogue, bed, tmp_path / "mx.wav", [(0, 1000)],
+        mute_speech=True, attack_ms=0, release_ms=0, target_peak=5000
+    )
+    pcm, _ = m.read_wav(out)
+    # Inside speech (duck_gain == 0.0), bed is 0 and only dialogue (5000) contributes
+    samples = m._unpack(pcm)
+    assert all(abs(s - 5000) < 10 for s in samples[:100])

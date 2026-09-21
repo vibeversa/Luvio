@@ -39,6 +39,7 @@ def build_translation_payload(
     *,
     source_language: str = "en",
     target_language: str = "fa-IR",
+    context_instruction: str | None = None,
 ) -> dict[str, Any]:
     """Build the single whole-script request payload (PLAN section 9)."""
     items: list[dict[str, Any]] = []
@@ -58,19 +59,22 @@ def build_translation_payload(
                     "source": str(s.get("source", s.get("source_text", ""))),
                 }
             )
+    rules: dict[str, Any] = {
+        "preserve_segment_ids": True,
+        "preserve_timestamps": True,
+        "one_to_one_segments": True,
+        "natural_spoken_language": True,
+        "do_not_add_information": True,
+        "preserve_names_and_numbers": True,
+        "optimize_for_voice_delivery": True,
+    }
+    if context_instruction and context_instruction.strip():
+        rules["context_style_instruction"] = context_instruction.strip()
     return {
         "task": "create_dubbing_script",
         "source_language": source_language,
         "target_language": target_language,
-        "rules": {
-            "preserve_segment_ids": True,
-            "preserve_timestamps": True,
-            "one_to_one_segments": True,
-            "natural_spoken_language": True,
-            "do_not_add_information": True,
-            "preserve_names_and_numbers": True,
-            "optimize_for_voice_delivery": True,
-        },
+        "rules": rules,
         "segments": items,
     }
 

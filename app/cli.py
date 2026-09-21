@@ -13,40 +13,136 @@ from app.metrics import summarize_job, calculate_rtf
 
 
 def build_parser() -> argparse.ArgumentParser:
+    epilog_text = """
+Examples:
+  Standard studio dubbing:
+    python -m app.cli --input video.mp4 --output dubbed.mp4
+
+  Dubbing with male voice and tech context:
+    python -m app.cli --input video.mp4 --output dubbed.mp4 --gender male --context tech
+
+  Dubbing with Demucs vocal removal and custom ducking bed:
+    python -m app.cli --input video.mp4 --output dubbed.mp4 --vocal-removal demucs --bed-db -28.0
+
+  Resuming an interrupted studio job:
+    python -m app.cli --input video.mp4 --output dubbed.mp4 --resume
+
+  Re-running starting from translation stage (discarding TTS, mix, render):
+    python -m app.cli --input video.mp4 --output dubbed.mp4 --resume --force-stage TRANSLATED
+
+  Fast live-translate preview:
+    python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
+"""
+
     parser = argparse.ArgumentParser(
-        description="Dub MP4 videos (Studio quality pipeline; fast Live preview available)"
+        description="YouTube Video Dubbing Studio (V2 Pipeline & Fast Live Preview)\n"
+                    "Automated speech-to-speech dubbing into Persian (Farsi) and other languages.",
+        epilog=epilog_text,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument('--input', type=Path, required=True, help='Input MP4 file')
-    parser.add_argument('--output', type=Path, required=True, help='Output MP4 file')
-    parser.add_argument('--mode', choices=('fast', 'studio'), default='studio',
-                        help='studio: segmented quality pipeline (default); '
-                             'fast: Live-translate preview + global stretch')
-    parser.add_argument('--job-dir', type=Path, default=None,
-                        help='Durable job dir for manifest/cache (default: <output>.job)')
-    parser.add_argument('--bed-db', type=float, default=-20.0,
-                        help='Background bed attenuation in dB (studio mode)')
-    parser.add_argument('--tts-strategy', choices=('quality', 'balanced', 'throughput'),
-                        default='balanced', help='TTS quota routing (studio mode)')
-    parser.add_argument('--voice', default='fa-narrator-01',
-                        help='TTS voice profile id or alias (studio mode)')
-    parser.add_argument('--gender', choices=('auto', 'male', 'female'), default='auto',
-                        help='Speaker gender for dubbing voice: auto (detect from source audio), male, female')
-    parser.add_argument('--resume', action='store_true',
-                        help='Resume the existing job dir for this input (default: resume on same input)')
-    parser.add_argument('--force-stage', default=None,
-                        help='Re-run from this stage (e.g. TRANSLATED); drops it and later stages')
-    parser.add_argument('--source-lang', '--source-language', dest='source_lang', default=None,
-                        help='Override source language (studio mode)')
-    parser.add_argument('--target-lang', '--target-language', dest='target_lang', default=None,
-                        help='Override target language (studio mode)')
-    parser.add_argument('--translation-model', default=None,
-                        help='Override primary translation model (default: gemini-3.8-flash)')
-    parser.add_argument('--transcribe-model', default=None,
-                        help='Override primary transcription model (default: gemini-3.5-transcribe)')
-    parser.add_argument('--tts-model', default=None,
-                        help='Override primary TTS model (default: gemini-3.1-flash-tts-preview)')
-    parser.add_argument('--repair-model', default=None,
-                        help='Override primary repair model (default: gemini-3.5-flash-lite)')
+
+    req_group = parser.add_argument_group("Required Arguments")
+    req_group.add_argument(
+        "--input", "-i", type=Path, required=True,
+        help="Path to input MP4 video file"
+    )
+    req_group.add_argument(
+        "--output", "-o", type=Path, required=True,
+        help="Path to output dubbed MP4 video file"
+    )
+
+    pipe_group = parser.add_argument_group("Pipeline & Execution Options")
+    pipe_group.add_argument(
+        "--mode", choices=("fast", "studio"), default="studio",
+        help="Pipeline execution mode (default: studio):\n"
+             "  studio: Segmented quality pipeline (STT -> Translate -> TTS -> Align -> Mix -> Mux)\n"
+             "  fast:   Live-translate streaming preview + global stretch"
+    )
+    pipe_group.add_argument(
+        "--job-dir", type=Path, default=None,
+        help="Durable job directory for manifest and cached stage artifacts (default: <output>.job)"
+    )
+    pipe_group.add_argument(
+        "--resume", action="store_true",
+        help="Resume an existing job from its last completed stage (reuses cached artifacts)"
+    )
+    pipe_group.add_argument(
+        "--force-stage", default=None,
+        help="Re-run from this stage onwards (e.g. TRANSLATED, TTS_PARTIAL, MIXED);\n"
+             "drops this stage and all subsequent stages from the manifest cache"
+    )
+
+    lang_group = parser.add_argument_group("Language & Content Context")
+    lang_group.add_argument(
+        "--source-lang", "--source-language", dest="source_lang", default=None,
+        help="Override source language (default: en / detected)"
+    )
+    lang_group.add_argument(
+        "--target-lang", "--target-language", dest="target_lang", default=None,
+        help="Override target language (default: fa / from config)"
+    )
+    lang_group.add_argument(
+        "--context", choices=("auto", "course", "comedy", "tech", "documentary", "story", "vlog"),
+        default="auto",
+        help="Video content context genre (default: auto):\n"
+             "  auto (detect from transcript), course, comedy, tech, documentary, story, vlog"
+    )
+
+    voice_group = parser.add_argument_group("Voice & TTS Options")
+    voice_group.add_argument(
+        "--voice", default="fa-narrator-01",
+        help="TTS voice profile ID, alias, or Gemini voice name (default: fa-narrator-01).\n"
+             "Options: fa-narrator-01, narrator, fa-male-01, fa-female-01, male, female,\n"
+             "puck, charon, fenrir, kore, aoede"
+    )
+    voice_group.add_argument(
+        "--gender", choices=("auto", "male", "female"), default="auto",
+        help="Speaker gender for dubbing voice (default: auto):\n"
+             "  auto:   detect from source audio (Gemini / pitch F0 analysis)\n"
+             "  male:   force male voice profile (e.g. Charon / Puck / Fenrir)\n"
+             "  female: force female voice profile (e.g. Kore / Aoede)"
+    )
+    voice_group.add_argument(
+        "--tts-strategy", choices=("quality", "balanced", "throughput"),
+        default="balanced",
+        help="TTS quota routing and generation strategy (studio mode, default: balanced)"
+    )
+
+    audio_group = parser.add_argument_group("Audio Processing & Mixing")
+    audio_group.add_argument(
+        "--bed-db", type=float, default=-24.0,
+        help="Background bed attenuation in dB under dubbed speech (studio mode, default: -24.0)"
+    )
+    audio_group.add_argument(
+        "--vocal-removal", choices=("auto", "demucs", "none"), default="auto",
+        help="Vocal isolation strategy for background music retention (default: auto):\n"
+             "  auto:   use Demucs if installed, otherwise skip vocal separation\n"
+             "  demucs: isolate vocals using Demucs (preserves background music and SFX)\n"
+             "  none:   keep original audio mixed with ducking"
+    )
+    audio_group.add_argument(
+        "--mute-speech", action="store_true",
+        help="Mute original audio under speech windows completely instead of ducking"
+    )
+
+    model_group = parser.add_argument_group("Model Overrides")
+    model_group.add_argument(
+        "--translation-model", default=None,
+        help="Override primary translation model (default: gemini-3.8-flash)"
+    )
+    model_group.add_argument(
+        "--transcribe-model", default=None,
+        help="Override primary transcription model (default: gemini-3.5-transcribe)"
+    )
+    model_group.add_argument(
+        "--tts-model", default=None,
+        help="Override primary TTS model (default: gemini-3.1-flash-tts-preview)"
+    )
+    model_group.add_argument(
+        "--repair-model", default=None,
+        help="Override primary repair model (default: gemini-3.5-flash-lite)"
+    )
+
     return parser
 
 
@@ -215,6 +311,9 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         target_language=args.target_lang or config.target_language,
         voice=voice,
         gender=args.gender,
+        context=args.context or config.context,
+        vocal_removal=args.vocal_removal or config.vocal_removal,
+        mute_speech=args.mute_speech or config.mute_speech,
         tts_strategy=args.tts_strategy,
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=config.output_audio_bitrate,

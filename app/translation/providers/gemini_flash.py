@@ -10,7 +10,7 @@ import json
 import logging
 from typing import Any
 
-from app.errors import GeminiError
+from app.errors import GeminiError, is_429_or_quota_error
 from app.translation.prompts import SYSTEM_INSTRUCTIONS, TRANSLATION_RESPONSE_SCHEMA
 
 logger = logging.getLogger("app.translation.gemini_flash")
@@ -73,6 +73,7 @@ class GeminiFlashTranslator:
         )
         self.model_used = self.model
         self.requests_made = 0
+        self.exhausted_models: set[str] = set()
 
     def _call(self, payload: dict[str, Any]) -> dict[str, Any]:
         from google import genai
@@ -86,7 +87,12 @@ class GeminiFlashTranslator:
             temperature=0.2,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        all_models = [self.model] + [m for m in self.fallback_models if m != self.model]
+        candidates = [m for m in all_models if m not in self.exhausted_models]
+        if not candidates:
+            raise GeminiError(
+                f"All translation models have exhausted quota for this session: {', '.join(sorted(self.exhausted_models))}"
+            )
         errors: list[tuple[str, str]] = []
         last_exc: Exception | None = None
 
@@ -104,16 +110,24 @@ class GeminiFlashTranslator:
                 self.model_used = candidate_model
                 if candidate_model != self.model:
                     logger.info("Successfully used alternative model %s for translation", candidate_model)
+                    self.model = candidate_model
                 self.requests_made += 1
                 return result
             except Exception as e:
                 last_exc = e
                 errors.append((candidate_model, str(e)))
-                logger.warning(
-                    "Translation with model %s failed: %s. Trying alternative...",
-                    candidate_model,
-                    e,
-                )
+                if is_429_or_quota_error(e):
+                    self.exhausted_models.add(candidate_model)
+                    logger.warning(
+                        "Translation with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Marking model exhausted for session. Trying alternative...",
+                        candidate_model,
+                    )
+                else:
+                    logger.warning(
+                        "Translation with model %s failed: %s. Trying alternative...",
+                        candidate_model,
+                        e,
+                    )
 
         error_details = "; ".join(f"{m}: {err}" for m, err in errors)
         raise GeminiError(f"All translation models failed: {error_details}") from last_exc

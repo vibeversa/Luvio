@@ -145,11 +145,14 @@ DEFAULT_MALE_VOICE_PROFILE = VoiceProfile(
     id="fa-male-01",
     model="gemini-3.1-flash-tts-preview",
     voice_name="Charon",
-    audio_profile="Natural Iranian Persian male narrator, 30-40, clear, warm and articulate.",
-    scene="Technical educational YouTube video.",
+    audio_profile="Authentic Iranian Persian male speaker, 30-40, clear, warm, articulate and grounded.",
+    scene="Natural spoken Persian narration and video explainer.",
     director_notes=(
+        "Speak naturally as an articulate native Iranian Persian speaker. "
         "Conversational, calm, clear, confident male voice. "
-        "Natural Iranian Persian pronunciation. Do not sound like a news reader. "
+        "CRITICAL: Strictly avoid exaggerated, theatrical, cartoonish, or overly dramatic intonation. "
+        "Do not sound like a television advertisement, cartoon character, or news reader. "
+        "Keep pitch variations smooth and grounded, with natural conversational Iranian Persian pacing. "
         "Maintain consistent speaker identity."
     ),
 )
@@ -158,11 +161,14 @@ DEFAULT_FEMALE_VOICE_PROFILE = VoiceProfile(
     id="fa-female-01",
     model="gemini-3.1-flash-tts-preview",
     voice_name="Kore",
-    audio_profile="Natural Iranian Persian female narrator, 30-40, calm and soothing.",
-    scene="Technical educational YouTube video.",
+    audio_profile="Authentic Iranian Persian female speaker, 30-40, calm, soothing, articulate and grounded.",
+    scene="Natural spoken Persian narration and video explainer.",
     director_notes=(
+        "Speak naturally as an articulate native Iranian Persian speaker. "
         "Conversational, calm, clear, confident female voice. "
-        "Natural Iranian Persian pronunciation. Do not sound like a news reader. "
+        "CRITICAL: Strictly avoid exaggerated, theatrical, cartoonish, or overly dramatic intonation. "
+        "Do not sound like a television advertisement, cartoon character, or news reader. "
+        "Keep pitch variations smooth and grounded, with natural conversational Iranian Persian pacing. "
         "Maintain consistent speaker identity."
     ),
 )

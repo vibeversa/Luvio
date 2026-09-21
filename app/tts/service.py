@@ -204,7 +204,13 @@ class TTSService:
                 self.primary_requests += 1
             else:
                 self.overflow_requests += 1
-            sidecar.write_text(key, encoding="utf-8")
+            actual_model = getattr(provider, "model_used", getattr(provider, "model", None))
+            sidecar_key = (
+                tts_cache_key([s.target_text or "" for s in segs], voice, model=actual_model)
+                if actual_model
+                else key
+            )
+            sidecar.write_text(sidecar_key, encoding="utf-8")
             paths.append(out)
             for s in segs:
                 if s.status != SegmentStatus.FAILED:

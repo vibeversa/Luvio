@@ -110,7 +110,11 @@ class StudioContext:
     live_benchmark_passed: bool = False
     ffmpeg_path: Path = Path("ffmpeg")
     audio_bitrate: str = "128k"
-    bed_db: float = -20.0
+    bed_db: float = -24.0
+    context: str = "auto"
+    vocal_removal: str = "auto"
+    mute_speech: bool = False
+    video_context: Any = None
     input_path: Path = Path("")
     final_destination: Path | None = None
     force_stage: str | None = None
@@ -131,10 +135,13 @@ def default_studio_context(
     target_language: str = "fa",
     voice: VoiceProfile = DEFAULT_VOICE_PROFILE,
     gender: str = "auto",
+    context: str = "auto",
+    vocal_removal: str = "auto",
+    mute_speech: bool = False,
     tts_strategy: str = "balanced",
     ffmpeg_path: Path = Path("ffmpeg"),
     audio_bitrate: str = "128k",
-    bed_db: float = -20.0,
+    bed_db: float = -24.0,
     final_destination: Path | None = None,
     force_stage: str | None = None,
     translation_model: str | None = None,
@@ -189,6 +196,9 @@ def default_studio_context(
         target_language=target_language,
         voice=voice,
         gender=gender,
+        context=context,
+        vocal_removal=vocal_removal,
+        mute_speech=mute_speech,
         tts_strategy=tts_strategy,
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=audio_bitrate,
@@ -356,11 +366,41 @@ async def run_studio_job(
         )
         save_segments(segments, job_dir / "transcript" / "segments.json")
         save_project(job_dir, ctx.project)
+
+        # Content & context classification
+        from app.content_classifier import classify_video_content
+        full_text = " ".join(s.source_text for s in segments)
+        vcontext = classify_video_content(
+            full_text,
+            api_key=ctx.api_key,
+            gender=ctx.gender if ctx.gender in ("male", "female") else "male",
+            manual_category=ctx.context,
+        )
+        ctx.video_context = vcontext
+        logger.info(
+            "Video content classified: category=%s (tone=%s, voice=%s)",
+            vcontext.category, vcontext.tone_and_style, vcontext.recommended_voice,
+        )
+
+        # If voice is auto-detected or generic narrator, adopt context-matched profile
+        if ctx.voice.id in ("fa-narrator-01", "narrator", "default", "auto-detected") or ctx.voice.id.startswith("auto-"):
+            ctx.voice = vcontext.to_voice_profile(profile_id=f"ctx-{vcontext.category}")
+            logger.info("Context-tailored voice adopted: %s (name=%s)", ctx.voice.id, ctx.voice.voice_name)
+
+        manifest_now = v2manifest.load_manifest(job_dir)
+        manifest_now.models["voice"] = ctx.voice.voice_name
+        manifest_now.models["context"] = vcontext.category
+        v2manifest.save_manifest(job_dir, manifest_now)
+
         v2manifest.mark_stage_complete(job_dir, "SEGMENTED", {"project": "project.json"})
 
     async def h_translated(_: Path) -> None:
         assert ctx.project is not None
-        await ctx.translator.translate_project(ctx.project)
+        context_instr = ctx.video_context.translation_instruction if ctx.video_context else None
+        try:
+            await ctx.translator.translate_project(ctx.project, context_instruction=context_instr)
+        except TypeError:
+            await ctx.translator.translate_project(ctx.project)
         actual_tr_model = None
         if hasattr(ctx.translator, "primary") and hasattr(ctx.translator.primary, "model_used"):
             actual_tr_model = ctx.translator.primary.model_used
@@ -580,14 +620,27 @@ async def run_studio_job(
             ctx.project, fitted, job_dir / "mix" / "dialogue.wav",
             total_duration_ms=total_ms,
         )
-        bed = extract_source_audio(
+        raw_bed = extract_source_audio(
             ctx.input_path, job_dir / "mix" / "background.wav",
             sample_rate=_dialogue_rate(dialogue), channels=1,
         )
+        bed = raw_bed
+
+        # Check vocal separation (if requested / available)
+        from app.media.separation import get_vocal_separator
+        separator = get_vocal_separator(ctx.vocal_removal)
+        if separator.is_available():
+            sep_res = separator.separate(raw_bed, job_dir / "mix" / "separation")
+            if sep_res.success and sep_res.background_path and sep_res.background_path.exists():
+                bed = sep_res.background_path
+                logger.info("Using vocal-separated background track: %s", bed)
+
         durations = {sid: wav_duration_ms(p) for sid, p in fitted.items()}
         mixed = mix_final(
             dialogue, bed, job_dir / "mix" / "mixed.wav",
-            speech_windows_ms(ctx.project, durations), bed_db=ctx.bed_db,
+            speech_windows_ms(ctx.project, durations),
+            bed_db=ctx.bed_db,
+            mute_speech=ctx.mute_speech,
         )
         v2manifest.mark_stage_complete(job_dir, "MIXED", {"mixed": "mix/mixed.wav"})
 

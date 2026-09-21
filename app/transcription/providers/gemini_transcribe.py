@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from app.domain.models import WordTimestamp
-from app.errors import GeminiError
+from app.errors import GeminiError, is_429_or_quota_error
 
 logger = logging.getLogger("app.transcription.gemini_transcribe")
 
@@ -210,6 +210,7 @@ class GeminiTranscribeProvider:
             else list(DEFAULT_FALLBACK_MODELS)
         )
         self.model_used = self.model
+        self.exhausted_models: set[str] = set()
 
     def _should_upload(self, audio_path: Path) -> bool:
         return audio_path.stat().st_size > INLINE_BYTE_THRESHOLD
@@ -245,7 +246,12 @@ class GeminiTranscribeProvider:
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        candidates = [self.model] + [m for m in self.fallback_models if m != self.model]
+        all_models = [self.model] + [m for m in self.fallback_models if m != self.model]
+        candidates = [m for m in all_models if m not in self.exhausted_models]
+        if not candidates:
+            raise GeminiError(
+                f"All transcription models have exhausted quota for this session: {', '.join(sorted(self.exhausted_models))}"
+            )
         errors: list[tuple[str, str]] = []
         last_exc: Exception | None = None
 
@@ -260,15 +266,23 @@ class GeminiTranscribeProvider:
                 self.model_used = candidate_model
                 if candidate_model != self.model:
                     logger.info("Successfully used alternative model %s for transcription", candidate_model)
+                    self.model = candidate_model
                 return words
             except Exception as e:
                 last_exc = e
                 errors.append((candidate_model, str(e)))
-                logger.warning(
-                    "Transcription with model %s failed: %s. Trying alternative...",
-                    candidate_model,
-                    e,
-                )
+                if is_429_or_quota_error(e):
+                    self.exhausted_models.add(candidate_model)
+                    logger.warning(
+                        "Transcription with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded. Marking model exhausted for session. Trying alternative...",
+                        candidate_model,
+                    )
+                else:
+                    logger.warning(
+                        "Transcription with model %s failed: %s. Trying alternative...",
+                        candidate_model,
+                        e,
+                    )
 
         error_details = "; ".join(f"{m}: {err}" for m, err in errors)
         raise GeminiError(f"All transcription models failed: {error_details}") from last_exc
