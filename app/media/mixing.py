@@ -87,11 +87,12 @@ def render_dialogue_track(
     *,
     sample_rate: int | None = None,
     total_duration_ms: int | None = None,
+    placements_ms: dict[str, int] | None = None,
 ) -> Path:
-    """Place per-segment fitted WAVs at their source starts over silence.
+    """Place per-segment fitted WAVs at their planned starts over silence.
 
-    Placement is the immutable source timeline (Case A: place + pad);
-    fitted audio already carries any local atempo correction.
+    Placement defaults to source start timestamps unless explicit
+    voice onset placements are provided via placements_ms.
     """
     from app.mixing import assemble_dialogue_track
 
@@ -106,7 +107,8 @@ def render_dialogue_track(
             rate = seg_rate
         if seg_rate != rate:
             pcm = resample_mono_s16(pcm, seg_rate, rate)
-        placed.append((seg.start_ms / 1000.0, pcm))
+        placed_ms = (placements_ms or {}).get(seg.id, seg.start_ms)
+        placed.append((placed_ms / 1000.0, pcm))
     assert rate is not None
     total_s = (
         (total_duration_ms / 1000.0)
@@ -120,6 +122,7 @@ def render_dialogue_track(
 def speech_windows_ms(
     project: DubbingProject,
     fitted_durations_ms: dict[str, int] | None = None,
+    placements_ms: dict[str, int] | None = None,
     *,
     tail_padding_ms: int = 150,
     merge_gap_ms: int = 350,
@@ -128,17 +131,20 @@ def speech_windows_ms(
 
     To prevent the original speaker's voice from surging back to full
     volume when the dubbed audio finishes earlier than the original, each
-    window spans from the segment start to the MAXIMUM of the original
-    segment end and the fitted dubbed audio end, plus tail_padding_ms.
+    window spans from the minimum of the segment start and placed start
+    to the MAXIMUM of the original segment end and the placed dubbed audio end,
+    plus tail_padding_ms.
     Adjacent windows separated by less than merge_gap_ms are merged to avoid
     rapid volume pumping during short pauses.
     """
     raw_windows: list[tuple[int, int]] = []
     for seg in project.segments:
         fitted_dur = (fitted_durations_ms or {}).get(seg.id, seg.source_duration_ms)
+        placed_start = (placements_ms or {}).get(seg.id, seg.start_ms)
+        win_start = min(seg.start_ms, placed_start)
         # Ducking must cover the full original speech span AND dubbed speech span
-        win_end = max(seg.end_ms, seg.start_ms + max(0, fitted_dur)) + tail_padding_ms
-        raw_windows.append((seg.start_ms, win_end))
+        win_end = max(seg.end_ms, placed_start + max(0, fitted_dur)) + tail_padding_ms
+        raw_windows.append((win_start, win_end))
 
     if not raw_windows:
         return []

@@ -144,6 +144,8 @@ def build_segments(
             nxt = ordered[i + 1]
             if nxt.speaker != w.speaker:
                 boundary = True  # handled next iter, but flush here if long enough
+            elif gap >= max(silence_threshold_ms * 2, 1000):
+                boundary = True  # large silence gap is a natural boundary
             elif gap > silence_threshold_ms and cur.duration_ms >= min_ms:
                 boundary = True
             elif _is_sentence_end(w.word) and cur.duration_ms >= min_ms:
@@ -164,7 +166,9 @@ def build_segments(
         seg = raw[i]
         dur = seg.end_ms - seg.start_ms
         nxt_same = (i + 1 < len(raw) and raw[i + 1].speaker_id == seg.speaker_id)
-        if dur < MIN_MERGE_MS and len(raw) > 1 and nxt_same:
+        gap_to_nxt = (raw[i + 1].start_ms - seg.end_ms) if i + 1 < len(raw) else 999999
+        gap_from_prev = (seg.start_ms - merged[-1].end_ms) if merged else 999999
+        if dur < MIN_MERGE_MS and len(raw) > 1 and nxt_same and gap_to_nxt <= silence_threshold_ms:
             nxt = raw[i + 1]
             seg = DubbingSegment(
                 id=seg.id, start_ms=seg.start_ms, end_ms=max(nxt.end_ms, seg.start_ms + 100),
@@ -173,7 +177,7 @@ def build_segments(
                 status=SegmentStatus.TRANSCRIBED,
             )
             i += 2
-        elif dur < MIN_MERGE_MS and merged and merged[-1].speaker_id == seg.speaker_id:
+        elif dur < MIN_MERGE_MS and merged and merged[-1].speaker_id == seg.speaker_id and gap_from_prev <= silence_threshold_ms:
             prev = merged.pop()
             seg = DubbingSegment(
                 id=prev.id, start_ms=prev.start_ms, end_ms=max(seg.end_ms, prev.start_ms + 100),

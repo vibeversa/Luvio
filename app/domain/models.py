@@ -125,6 +125,7 @@ class VoiceProfile:
     audio_profile: str
     scene: str
     director_notes: str
+    vibe: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -138,6 +139,7 @@ class VoiceProfile:
             audio_profile=str(data.get("audio_profile", "")),
             scene=str(data.get("scene", "")),
             director_notes=str(data.get("director_notes", "")),
+            vibe=str(data["vibe"]) if data.get("vibe") is not None else None,
         )
 
 

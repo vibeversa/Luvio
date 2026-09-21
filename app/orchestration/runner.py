@@ -383,13 +383,19 @@ async def run_studio_job(
         )
 
         # If voice is auto-detected or generic narrator, adopt context-matched profile
+        detected_vibe = getattr(ctx.voice, "vibe", None)
         if ctx.voice.id in ("fa-narrator-01", "narrator", "default", "auto-detected") or ctx.voice.id.startswith("auto-"):
-            ctx.voice = vcontext.to_voice_profile(profile_id=f"ctx-{vcontext.category}")
-            logger.info("Context-tailored voice adopted: %s (name=%s)", ctx.voice.id, ctx.voice.voice_name)
+            ctx.voice = vcontext.to_voice_profile(
+                profile_id=f"ctx-{vcontext.category}",
+                speaker_vibe=detected_vibe,
+            )
+            logger.info("Context-tailored voice adopted: %s (name=%s, vibe=%s)", ctx.voice.id, ctx.voice.voice_name, ctx.voice.vibe)
 
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.models["voice"] = ctx.voice.voice_name
         manifest_now.models["context"] = vcontext.category
+        if ctx.voice.vibe:
+            manifest_now.models["speaker_vibe"] = ctx.voice.vibe
         v2manifest.save_manifest(job_dir, manifest_now)
 
         v2manifest.mark_stage_complete(job_dir, "SEGMENTED", {"project": "project.json"})
@@ -397,6 +403,9 @@ async def run_studio_job(
     async def h_translated(_: Path) -> None:
         assert ctx.project is not None
         context_instr = ctx.video_context.translation_instruction if ctx.video_context else None
+        if ctx.voice and ctx.voice.vibe:
+            vibe_note = f"Reflect original speaker's emotional vibe and demeanor: {ctx.voice.vibe}."
+            context_instr = f"{context_instr}\n{vibe_note}".strip() if context_instr else vibe_note
         try:
             await ctx.translator.translate_project(ctx.project, context_instruction=context_instr)
         except TypeError:
@@ -615,10 +624,23 @@ async def run_studio_job(
             s.id: Path(job_dir) / "mix" / "fitted" / f"{s.id}.fitted.wav"
             for s in ctx.project.segments
         }
+        durations = {sid: wav_duration_ms(p) for sid, p in fitted.items()}
+
+        from app.media.onset import calculate_segment_placements
+        source_audio = job_dir / "source" / "audio.wav"
+        transcript_words = job_dir / "transcript" / "words.json"
+        placements_ms = calculate_segment_placements(
+            ctx.project,
+            durations,
+            source_audio_path=source_audio if source_audio.exists() else None,
+            transcript_path=transcript_words if transcript_words.exists() else None,
+        )
+
         total_ms = v2manifest.load_manifest(job_dir).source_duration_ms or None
         dialogue = render_dialogue_track(
             ctx.project, fitted, job_dir / "mix" / "dialogue.wav",
             total_duration_ms=total_ms,
+            placements_ms=placements_ms,
         )
         raw_bed = extract_source_audio(
             ctx.input_path, job_dir / "mix" / "background.wav",
@@ -635,10 +657,9 @@ async def run_studio_job(
                 bed = sep_res.background_path
                 logger.info("Using vocal-separated background track: %s", bed)
 
-        durations = {sid: wav_duration_ms(p) for sid, p in fitted.items()}
         mixed = mix_final(
             dialogue, bed, job_dir / "mix" / "mixed.wav",
-            speech_windows_ms(ctx.project, durations),
+            speech_windows_ms(ctx.project, durations, placements_ms=placements_ms),
             bed_db=ctx.bed_db,
             mute_speech=ctx.mute_speech,
         )

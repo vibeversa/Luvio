@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment
 from app.orchestration.planner import plan_translation
+from app.translation.diacritics import apply_persian_diacritics
 from app.translation.prompts import (
     PROMPT_VERSION,
     build_repair_payload,
@@ -78,9 +79,11 @@ def apply_translation(
 ) -> DubbingProject:
     """Fill target_text on the project. Timeline already validated."""
     by_id = {str(i["id"]): i for i in items}
+    is_persian = project.target_language.lower().startswith("fa")
     for seg in project.segments:
         item = by_id[seg.id]
-        seg.target_text = str(item["target"]).strip()
+        raw_target = str(item["target"]).strip()
+        seg.target_text = apply_persian_diacritics(raw_target) if is_persian else raw_target
         seg.status = SegmentStatus.TRANSLATED
     return project
 

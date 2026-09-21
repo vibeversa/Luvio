@@ -171,6 +171,8 @@ class VoiceCharacteristics:
     audio_profile: str
     director_notes: str
     confidence: float = 1.0
+    vibe: str = ""
+    energy_level: str = "moderate"
 
     def to_voice_profile(self, profile_id: str = "auto-detected") -> VoiceProfile:
         return VoiceProfile(
@@ -180,6 +182,7 @@ class VoiceCharacteristics:
             audio_profile=self.audio_profile,
             scene="Technical educational YouTube video.",
             director_notes=self.director_notes,
+            vibe=self.vibe,
         )
 
 
@@ -295,6 +298,7 @@ def detect_speaker_voice_gemini(
     prompt = (
         f"Analyze the speaker's voice in this audio clip for a Persian ({target_language}) dubbing system. "
         "Determine the speaker's biological gender (male or female), pitch, and natural speaking style. "
+        "Also capture the speaker's emotional vibe and energy level for emotional synchronization. "
         "Select the best matching Google Gemini TTS voice name from: "
         "['Charon', 'Puck', 'Fenrir', 'Kore', 'Aoede']. "
         "IMPORTANT GUIDELINES FOR PERSIAN DUBBING:\n"
@@ -305,6 +309,8 @@ def detect_speaker_voice_gemini(
         "or 'dramatic' which cause exaggerated, cartoonish TTS delivery.\n"
         "Return ONLY a JSON object matching this schema: "
         '{"gender": "male"|"female", "pitch": "low"|"medium"|"high", "tone": "...", '
+        '"vibe": "3-5 word description of speaker\'s emotional vibe and demeanor (e.g. calm and analytical, witty and playful, warm and reassuring)", '
+        '"energy_level": "calm"|"moderate"|"high", '
         '"recommended_voice": "Charon"|"Puck"|"Fenrir"|"Kore"|"Aoede", '
         f'"audio_profile": "Authentic Iranian Persian [male/female] speaker matching original speaker\'s warmth, clarity and grounded personality...", '
         f'"director_notes": "Speak naturally as an articulate native Iranian Persian speaker. Conversational, calm, articulate, grounded [male/female] voice. CRITICAL: Strictly avoid exaggerated, theatrical, cartoonish, or overly dramatic intonations. Maintain smooth conversational pacing."}}'
@@ -334,6 +340,26 @@ def detect_speaker_voice_gemini(
     if rec_voice.lower() not in GEMINI_PREBUILT_VOICES:
         rec_voice = "Charon" if gender == "male" else "Kore"
 
+    vibe = str(data.get("vibe", "calm and articulate")).strip()
+    energy_level = str(data.get("energy_level", "moderate")).strip()
+
+    base_notes = str(
+        data.get(
+            "director_notes",
+            f"Speak naturally as an articulate native Iranian Persian speaker. "
+            f"Conversational, calm, clear, confident {gender} voice. "
+            "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
+            "Maintain natural Iranian Persian pacing.",
+        )
+    )
+    if vibe and "EMOTIONAL SYNC" not in base_notes:
+        director_notes = (
+            f"EMOTIONAL SYNC & VIBE: Inherit the original speaker's vibe ({vibe}) "
+            f"with {energy_level} energy level. {base_notes}"
+        )
+    else:
+        director_notes = base_notes
+
     return VoiceCharacteristics(
         gender=gender,
         pitch=str(data.get("pitch", "medium")),
@@ -341,19 +367,13 @@ def detect_speaker_voice_gemini(
         audio_profile=str(
             data.get(
                 "audio_profile",
-                f"Authentic Iranian Persian {gender} speaker, clear, articulate, warm and grounded.",
+                f"Authentic Iranian Persian {gender} speaker, clear, articulate, warm and grounded ({vibe}).",
             )
         ),
-        director_notes=str(
-            data.get(
-                "director_notes",
-                f"Speak naturally as an articulate native Iranian Persian speaker. "
-                f"Conversational, calm, clear, confident {gender} voice. "
-                "CRITICAL: Strictly avoid exaggerated, theatrical, or cartoonish intonations. "
-                "Maintain natural Iranian Persian pacing.",
-            )
-        ),
+        director_notes=director_notes,
         confidence=0.95,
+        vibe=vibe,
+        energy_level=energy_level,
     )
 
 

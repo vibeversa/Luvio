@@ -57,18 +57,36 @@ class VideoContext:
     audio_profile: str
     director_notes: str
     translation_instruction: str
+    speaker_vibe: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
-    def to_voice_profile(self, profile_id: str = "context-matched") -> VoiceProfile:
+    def to_voice_profile(
+        self,
+        profile_id: str = "context-matched",
+        speaker_vibe: str | None = None,
+        voice_override: str | None = None,
+    ) -> VoiceProfile:
+        vibe = speaker_vibe or self.speaker_vibe
+        notes = self.director_notes
+        if vibe and "EMOTIONAL SYNC" not in notes:
+            notes = (
+                f"EMOTIONAL SYNC & VIBE: Inherit the original speaker's emotional vibe ({vibe}). "
+                f"{notes}"
+            )
+        audio_prof = self.audio_profile
+        if vibe and vibe not in audio_prof:
+            audio_prof = f"{audio_prof} Inheriting speaker vibe: {vibe}."
+        rec_voice = voice_override or self.recommended_voice
         return VoiceProfile(
             id=profile_id,
             model=MODEL_ID,
-            voice_name=self.recommended_voice,
-            audio_profile=self.audio_profile,
+            voice_name=rec_voice,
+            audio_profile=audio_prof,
             scene=f"{self.category.replace('_', ' ').title()} Persian dubbing.",
-            director_notes=self.director_notes,
+            director_notes=notes,
+            vibe=vibe,
         )
 
 

@@ -15,10 +15,13 @@ Spoken Persian rate is approximately 2.3 to 2.5 words per second.
 Keep sentences concise, punchy, conversational, and direct (محاوره‌ای روان و کاملاً موجز).
 Avoid unnecessary filler words, verbose explanations, and long formal phrasing that take too long to speak.
 Do not exceed roughly (duration_ms / 1000) * 2.5 words per segment so the voice-over never overruns.
+CRITICAL PRONUNCIATION & DIACRITICS RULES (اعراب‌گذاری و حرکت‌گذاری):
+Persian TTS engines can mispronounce phonetically ambiguous words or homographs (e.g. reading 'یکدست' as 'یکدِست' instead of 'یکدَست').
+Add explicit Persian vowel diacritics (َ ِ ُ ّ) to any words that could be ambiguous or misread by TTS (e.g., یکدَست, پُشت, مُهِمّ, دَرصَد, سِفارِش, تَوَجُّه, مُدِل).
 Preserve the essential meaning, segment IDs, and timestamps exactly.
 Return ONLY valid JSON matching the requested schema: one entry per input
 segment with id, start_ms, end_ms, speaker unchanged, plus target
-(natural concise spoken Persian), duration_target_ms (estimated spoken duration
+(natural concise spoken Persian with diacritics on ambiguous words), duration_target_ms (estimated spoken duration
 in ms), pronunciation (usually []), and flags (usually []). Also return
 global_quality and flags summary for consistency checking."""
 
@@ -67,6 +70,7 @@ def build_translation_payload(
         "do_not_add_information": True,
         "preserve_names_and_numbers": True,
         "optimize_for_voice_delivery": True,
+        "persian_diacritics_for_ambiguous_words": True,
     }
     if context_instruction and context_instruction.strip():
         rules["context_style_instruction"] = context_instruction.strip()
