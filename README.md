@@ -17,8 +17,9 @@ A Python CLI tool that dubs MP4 videos by translating the audio to Persian using
 ## Installation
 
 1. Clone the repository
-2. Install dependencies: `pip install -r requirements.txt`
-3. Set up your Google API key (see below)
+2. Install the package in editable mode: `pip install -e .`
+3. Install dev dependencies: `pip install -e ".[dev]"` (this adds pytest and pytest-asyncio)
+4. Set up your Google API key (see below)
 
 ## Environment Configuration
 
@@ -37,44 +38,69 @@ export DUB_TARGET_LANGUAGE=fa
 
 ## Usage
 
-```bash
-# Fast path (legacy): continuous Live stream + one global stretch
-python dub.py --input input.mp4 --output output.mp4
-python dub.py --input input.mp4 --output output.mp4 --mode fast
-```
+See below for the complete command-line reference.
 
-### Segment mode (per-segment timing + background bed + resume)
+### Command-line reference (all flags)
 
 ```bash
-python dub.py --input input.mp4 --output output.mp4 --mode segment \
-  --segments segments.json --job-dir output.job [--bed-db -20]
+python dub.py --input video.mp4 --output dubbed.mp4 [options]
 ```
 
-`segments.json` (`{"segments": [...]}` or a bare list):
+**Required:**
+- `--input` / `-i` — input MP4 path
+- `--output` / `-o` — output MP4 path
 
-```json
-{"segments": [
-  {"id": "s1", "source_start": 0.0, "source_end": 2.4,
-   "speaker_id": "spk1", "source_text": "hello",
-   "translated_text": "سلام"},
-  {"id": "s2", "source_start": 2.4, "source_end": 5.0,
-   "source_text": "goodbye", "translated_text": "خداحافظ"}
-]}
+**Execution mode:**
+- `--mode studio` (default) — full segmented pipeline (STT → translate → TTS → align → mix → mux)
+- `--mode fast` — live-stream preview + global audio stretch
+
+**Job control:**
+- `--job-dir <dir>` — durable job directory (default: `<output>.job`)
+- `--resume` — resume from last completed stage using cached artifacts
+- `--force-stage <STAGE>` — re-run from stage (e.g., `TRANSLATED`, `TTS_PARTIAL`, `MIXED`)
+
+**Language & context:**
+- `--source-lang <lang>` — source language override (default: `en`)
+- `--target-lang <lang>` — target language override (default: `fa`)
+- `--context <genre>` — `auto`, `course`, `comedy`, `tech`, `documentary`, `story`, `vlog`
+
+**Voice & TTS:**
+- `--voice <id>` — voice profile (default: `fa-narrator-01`); options include `male`, `female`, `puck`, `charon`, `fenrir`, `kore`, `aoede`
+- `--gender <auto|male|female>` — force speaker gender (default: `auto`)
+- `--tts-strategy <quality|balanced|throughput>` — quota routing (default: `balanced`)
+
+**Audio processing:**
+- `--bed-db <dB>` — background bed attenuation (default: `-24.0`)
+- `--vocal-removal <auto|demucs|none>` — vocal isolation (default: `auto`)
+- `--mute-speech` — mute original audio under speech windows (instead of ducking)
+
+**Model overrides:**
+- `--translation-model <model>` — override translation model
+- `--transcribe-model <model>` — override transcription model
+- `--tts-model <model>` — override TTS model
+- `--repair-model <model>` — override repair model
+
+**API keys:**
+- `--api-key <key>` or `--api-keys <key1,key2>` — override `.env` keys
+
+**Example invocations:**
+```bash
+# Studio dubbing with male voice
+python dub.py --input video.mp4 --output dubbed.mp4 --gender male --context tech
+
+# Resume interrupted job
+python dub.py --input video.mp4 --output dubbed.mp4 --resume
+
+# Fast preview
+python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 ```
 
 Notes:
-
-- v1 requires `translated_text` up front (text-MT provider is a
-  `SegmentTranslator` slot, not yet wired to a live API).
-- `--tts tone` is a deterministic dev stand-in (sine tone fitted to each
-  window), useful for validating timing/mix/resume — not shippable speech.
-  A real voice implements `SegmentTTS.synthesize()` in
-  `app/segment_pipeline.py`.
-- The background bed is the attenuated original mix (`--bed-db`, default
-  −20 dB). True dialogue/background stem separation is future work.
-- The job dir holds `manifest.json` + `project.json` + `timing.json` +
-  `tts/` + `dialogue.wav`/`mixed.wav`; re-running resumes completed stages
-  (stage = complete only if its artifact exists on disk).
+- The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → mix → mux).
+- `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
+- The background bed is the attenuated original mix (`--bed-db`, default `-24.0`). True dialogue/background stem separation is future work.
+- The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running resumes completed stages (stage = complete only if its artifact exists on disk).
+- The real TTS voice is implemented via `SegmentTTS.synthesize()` in `app/segment_pipeline.py`; the old `--tts tone` stand-in is no longer available.
 
 ## Expected Output
 
