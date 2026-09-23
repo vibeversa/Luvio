@@ -80,6 +80,37 @@ def resample_mono_s16(pcm: bytes, from_rate: int, to_rate: int) -> bytes:
     return _pack(out)
 
 
+def assemble_dialogue_track(
+    total_duration_s: float,
+    segments: list[tuple[float, bytes]],
+    *,
+    sample_rate: int,
+) -> bytes:
+    """Place per-segment PCM chunks at absolute start times with O(1) memory overhead.
+
+    ``segments``: ``[(start_seconds, pcm_s16_mono)]``. Later segments win on
+    overlap; gaps stay silent. All chunks must share ``sample_rate``.
+    """
+    total_samples = int(total_duration_s * sample_rate)
+    if total_samples <= 0:
+        return b""
+    track = bytearray(total_samples * 2)
+    for start_s, pcm in segments:
+        if not pcm:
+            continue
+        offset_samples = int(start_s * sample_rate)
+        if offset_samples >= total_samples:
+            continue
+        sample_bytes = len(pcm) - (len(pcm) % 2)
+        pcm_valid = pcm[:sample_bytes]
+        start_byte = max(0, offset_samples * 2)
+        end_byte = min(total_samples * 2, start_byte + len(pcm_valid))
+        slice_len = end_byte - start_byte
+        if slice_len > 0:
+            track[start_byte:end_byte] = pcm_valid[:slice_len]
+    return bytes(track)
+
+
 def render_dialogue_track(
     project: DubbingProject,
     fitted_by_id: dict[str, Path],
@@ -94,8 +125,6 @@ def render_dialogue_track(
     Placement defaults to source start timestamps unless explicit
     voice onset placements are provided via placements_ms.
     """
-    from app.mixing import assemble_dialogue_track
-
     missing = [s.id for s in project.segments if s.id not in fitted_by_id]
     if missing:
         raise InputMediaError(f"dialogue render missing fitted audio for {missing}")
@@ -199,12 +228,13 @@ def apply_envelope(bed: list[int], envelope: list[float]) -> list[int]:
 
 
 def mix_pcm(dialogue: list[int], bed: list[int]) -> list[int]:
+    """Sum dialogue and bed in unclipped space to preserve headroom for normalization."""
     n = max(len(dialogue), len(bed))
     out = []
     for i in range(n):
         d = dialogue[i] if i < len(dialogue) else 0
         b = bed[i] if i < len(bed) else 0
-        out.append(max(-32768, min(32767, d + b)))
+        out.append(d + b)
     return out
 
 

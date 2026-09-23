@@ -53,25 +53,30 @@ def assemble_dialogue_track(
     *,
     sample_rate: int,
 ) -> bytes:
-    """Place per-segment PCM chunks at absolute start times (pure Python).
+    """Place per-segment PCM chunks at absolute start times.
 
     ``segments``: ``[(start_seconds, pcm_s16_mono)]``. Later segments win on
     overlap; gaps stay silent. All chunks must share ``sample_rate``.
+    Uses bytearray slice assignment for O(1) sample memory overhead and C-level speed.
     """
     total_samples = int(total_duration_s * sample_rate)
-    track = [0] * total_samples
+    if total_samples <= 0:
+        return b""
+    track = bytearray(total_samples * 2)
     for start_s, pcm in segments:
         if not pcm:
             continue
-        count = len(pcm) // 2
-        samples = struct.unpack(f"<{count}h", pcm[: count * 2])
-        offset = int(start_s * sample_rate)
-        for i, s in enumerate(samples):
-            idx = offset + i
-            if 0 <= idx < total_samples:
-                # Later segments overwrite overlap (deterministic, documented).
-                track[idx] = s
-    return struct.pack(f"<{len(track)}h", *track) if track else b""
+        offset_samples = int(start_s * sample_rate)
+        if offset_samples >= total_samples:
+            continue
+        sample_bytes = len(pcm) - (len(pcm) % 2)
+        pcm_valid = pcm[:sample_bytes]
+        start_byte = max(0, offset_samples * 2)
+        end_byte = min(total_samples * 2, start_byte + len(pcm_valid))
+        slice_len = end_byte - start_byte
+        if slice_len > 0:
+            track[start_byte:end_byte] = pcm_valid[:slice_len]
+    return bytes(track)
 
 
 def attenuate_pcm(pcm: bytes, db: float) -> bytes:

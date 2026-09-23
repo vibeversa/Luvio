@@ -19,6 +19,8 @@ from app.errors import GeminiError, OutputError, is_429_or_quota_error
 from app.keys import ApiKeyPool
 from app.tts.prompts import build_tts_prompt
 
+import threading
+
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 
 MODEL_ID = "gemini-3.1-flash-tts-preview"
@@ -88,6 +90,7 @@ class GeminiFlashTTSProvider:
         self.model_used = self.model
         self.requests_made = 0
         self.exhausted_models: set[str] = set()
+        self._state_lock = threading.Lock()
 
     @property
     def api_key(self) -> str:
@@ -113,11 +116,13 @@ class GeminiFlashTTSProvider:
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        all_models = [self.model] + [m for m in self.fallback_models if m != self.model]
-        candidates = [m for m in all_models if m not in self.exhausted_models]
+        with self._state_lock:
+            all_models = [self.model] + [m for m in self.fallback_models if m != self.model]
+            candidates = [m for m in all_models if m not in self.exhausted_models]
+            exhausted_copy = set(self.exhausted_models)
         if not candidates:
             raise GeminiError(
-                f"All TTS models have exhausted quota for this session: {', '.join(sorted(self.exhausted_models))}"
+                f"All TTS models have exhausted quota for this session: {', '.join(sorted(exhausted_copy))}"
             )
         errors: list[tuple[str, str]] = []
         last_exc: Exception | None = None
@@ -137,10 +142,11 @@ class GeminiFlashTTSProvider:
                     if not pcm:
                         raise GeminiError(f"TTS returned no audio from {candidate_model}")
                     self.key_pool.set_current_key(key)
-                    self.model_used = candidate_model
-                    if candidate_model != self.model:
-                        logger.info("Successfully used alternative model %s for TTS", candidate_model)
-                        self.model = candidate_model
+                    with self._state_lock:
+                        self.model_used = candidate_model
+                        if candidate_model != self.model:
+                            logger.info("Successfully used alternative model %s for TTS", candidate_model)
+                            self.model = candidate_model
                     self.requests_made += 1
                     return write_pcm_wav(pcm, out_path, rate)
                 except Exception as e:
@@ -159,7 +165,8 @@ class GeminiFlashTTSProvider:
                             )
                             continue
                         else:
-                            self.exhausted_models.add(candidate_model)
+                            with self._state_lock:
+                                self.exhausted_models.add(candidate_model)
                             logger.warning(
                                 "TTS with model %s failed: 429 RESOURCE_EXHAUSTED / quota exceeded on all %d API key(s). Marking model exhausted for session. Trying alternative model...",
                                 candidate_model,

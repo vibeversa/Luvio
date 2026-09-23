@@ -94,7 +94,9 @@ def test_words_from_response_dict_payload():
     assert words[1].end_ms > words[1].start_ms
 
 
-def test_words_from_response_fallback_text_parts():
+def test_words_from_response_rejects_text_without_timestamps():
+    from app.errors import TranscriptionTimingError
+
     payload = {
         "candidates": [
             {
@@ -106,10 +108,8 @@ def test_words_from_response_fallback_text_parts():
             }
         ]
     }
-    words = words_from_response(payload)
-    assert len(words) == 4
-    for w in words:
-        assert w.end_ms > w.start_ms
+    with pytest.raises(TranscriptionTimingError):
+        words_from_response(payload)
 
 
 def test_build_segments_guarantees_positive_duration():

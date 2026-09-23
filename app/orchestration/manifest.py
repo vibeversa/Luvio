@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import uuid
+import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,7 @@ class JobManifest:
     })
     completed_stages: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
+    stage_artifacts: dict[str, dict[str, str]] = field(default_factory=dict)
     failed_stage: str | None = None
     error: str | None = None
     created_at: float = field(default_factory=time.time)
@@ -64,6 +67,7 @@ class JobManifest:
             models=dict(data.get("models", {})),
             completed_stages=list(data.get("completed_stages", [])),
             artifacts=dict(data.get("artifacts", {})),
+            stage_artifacts=dict(data.get("stage_artifacts", {})),
             failed_stage=data.get("failed_stage"),
             error=data.get("error"),
             created_at=float(data.get("created_at", 0.0)),
@@ -115,11 +119,40 @@ def create_job(
     return job_dir, manifest
 
 
+def atomic_write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _validate_artifact(path: Path) -> bool:
+    """Validate that artifact exists, is non-empty, and structurally valid."""
+    if not path.exists():
+        return False
+    if path.is_file() and path.stat().st_size == 0:
+        return False
+    if path.suffix == ".json":
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+            return True
+        except (OSError, json.JSONDecodeError):
+            return False
+    if path.suffix == ".wav":
+        try:
+            with wave.open(str(path), "rb") as w:
+                return w.getnframes() > 0 and w.getframerate() > 0
+        except (OSError, wave.Error):
+            return False
+    return True
+
+
 def save_manifest(job_dir: Path, manifest: JobManifest) -> None:
     manifest.updated_at = time.time()
-    manifest_path(job_dir).write_text(
-        json.dumps(manifest.to_dict(), indent=2), encoding="utf-8"
-    )
+    atomic_write_json(manifest_path(job_dir), manifest.to_dict())
 
 
 def load_manifest(job_dir: Path) -> JobManifest:
@@ -133,14 +166,17 @@ def mark_stage_complete(
     stage: str | PipelineState,
     artifacts: dict[str, str] | None = None,
 ) -> JobManifest:
-    """Mark complete only if every listed artifact exists and is non-empty."""
+    """Mark complete only if every listed artifact exists and validates."""
     name = stage.value if isinstance(stage, PipelineState) else str(stage)
     manifest = load_manifest(job_dir)
+    stage_refs: dict[str, str] = {}
     for key, rel in (artifacts or {}).items():
         p = Path(job_dir) / rel
-        if not p.exists() or (p.is_file() and p.stat().st_size == 0):
+        if not _validate_artifact(p):
             raise ValueError(f"refusing to mark {name}: missing artifact {rel}")
         manifest.artifacts[key] = rel
+        stage_refs[key] = rel
+    manifest.stage_artifacts[name] = stage_refs
     if name not in manifest.completed_stages:
         manifest.completed_stages.append(name)
     manifest.status = name
@@ -165,8 +201,14 @@ def mark_failed(
 def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
     name = stage.value if isinstance(stage, PipelineState) else str(stage)
     try:
-        return name in load_manifest(job_dir).completed_stages
-    except FileNotFoundError:
+        manifest = load_manifest(job_dir)
+        if name not in manifest.completed_stages:
+            return False
+        refs = manifest.stage_artifacts.get(name)
+        if refs is not None:
+            return all(_validate_artifact(Path(job_dir) / rel) for rel in refs.values())
+        return True
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
         return False
 
 

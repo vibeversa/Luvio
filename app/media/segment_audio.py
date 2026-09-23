@@ -7,11 +7,41 @@ keeps the cut deterministic and sample-exact.
 
 from __future__ import annotations
 
+import struct
 import wave
 from pathlib import Path
 
 from app.alignment.matcher import SegmentAudioTiming
 from app.errors import InputMediaError, OutputError
+
+
+def _nearest_zero_crossing(frames: bytes, width: int, idx_samples: int, search_samples: int) -> int:
+    total_samples = len(frames) // width
+    lo = max(0, idx_samples - search_samples)
+    hi = min(total_samples, idx_samples + search_samples)
+    if hi <= lo + 1:
+        return idx_samples
+    window = struct.unpack(f"<{hi - lo}h", frames[lo * width : hi * width])
+    best, best_dist = idx_samples, search_samples + 1
+    for i in range(1, len(window)):
+        if (window[i - 1] < 0) != (window[i] < 0) or window[i] == 0:
+            dist = abs((lo + i) - idx_samples)
+            if dist < best_dist:
+                best, best_dist = lo + i, dist
+    return best
+
+
+def _apply_fade(samples: list[int], fade_samples: int) -> list[int]:
+    n = len(samples)
+    f = min(fade_samples, n // 2)
+    if f <= 0:
+        return samples
+    out = list(samples)
+    for i in range(f):
+        factor = i / f
+        out[i] = int(out[i] * factor)
+        out[n - 1 - i] = int(out[n - 1 - i] * factor)
+    return out
 
 
 def _params(path: Path) -> tuple:
@@ -57,6 +87,7 @@ def split_wav(
 
     Windows are clamped to the file; zero-length windows produce valid
     (empty) WAVs so downstream stages keep a 1:1 segment mapping.
+    Applies zero-crossing alignment and smooth edge fades to prevent boundary clicks.
     """
     if not src.exists():
         raise InputMediaError(f"chunk missing: {src}")
@@ -68,6 +99,11 @@ def split_wav(
     width = params.sampwidth
     total_frames = len(frames) // width
     duration_ms = int(total_frames * 1000 / rate) if rate else 0
+    ZC_SEARCH_MS = 10
+    FADE_MS = 8
+    search_samples = int(ZC_SEARCH_MS * rate / 1000) if rate else 0
+    fade_samples = int(FADE_MS * rate / 1000) if rate else 0
+
     out: dict[str, Path] = {}
     for seg_id, start_ms, end_ms in cuts:
         lo = max(0, min(duration_ms, start_ms))
@@ -76,7 +112,16 @@ def split_wav(
             hi = lo
         fs = int(lo * rate / 1000)
         fe = int(hi * rate / 1000)
+        if width == 2 and params.nchannels == 1 and fe > fs:
+            fs = _nearest_zero_crossing(frames, width, fs, search_samples)
+            fe = _nearest_zero_crossing(frames, width, fe, search_samples)
+            if fe < fs:
+                fe = fs
         chunk = frames[fs * width : fe * width]
+        if width == 2 and params.nchannels == 1 and chunk:
+            n_samples = len(chunk) // 2
+            samples = list(struct.unpack(f"<{n_samples}h", chunk))
+            chunk = struct.pack(f"<{n_samples}h", *_apply_fade(samples, fade_samples))
         dst = out_dir / f"{seg_id}.wav"
         with wave.open(str(dst), "wb") as w:
             w.setparams(params)

@@ -184,9 +184,12 @@ def stretch_audio_to_duration(
         raise MuxError(f"FFmpeg audio stretch failed: {result.stderr}")
 
 
+PAD_TOLERANCE_SECONDS: float = 0.5  # Normal atempo/TTS rounding noise (<500ms), not real desync
+
+
 def mux_video_and_audio(
-    ffmpeg_path: Path, 
-    input_video_path: Path, 
+    ffmpeg_path: Path,
+    input_video_path: Path,
     dubbed_audio_path: Path, 
     output_path: Path,
     audio_bitrate: str = "128k",
@@ -194,19 +197,12 @@ def mux_video_and_audio(
 ) -> None:
     """Mux original video with dubbed audio into final MP4.
 
-    The dubbed audio (after stretch_audio_to_duration) is expected to be
-    close to the original video's duration but may be very slightly
-    longer due to atempo rounding. With '-c:v copy' the video stream has
-    a fixed frame count and cannot be extended, so if audio ends up even
-    slightly longer than video, playback truncates the audio at the
-    video's last frame. To guarantee the full dubbed audio is always
-    audible, the video is padded (by freezing its last frame) to at
-    least the audio's duration using the 'tpad' filter. This requires
-    re-encoding the video (a filter can't be combined with '-c:v copy'),
-    which is a deliberate trade-off: slightly larger output / longer
-    encode time, in exchange for never truncating dubbed speech.
+    If the dubbed audio is slightly longer than the video due to atempo/TTS
+    rounding noise (<= PAD_TOLERANCE_SECONDS), stream-copy is preferred to avoid
+    an expensive full video re-encode. If audio is materially longer (> PAD_TOLERANCE_SECONDS),
+    the video stream is padded with frozen last frames.
     """
-    if input_video_path == output_path:
+    if input_video_path.resolve() == output_path.resolve():
         raise InputMediaError("Input and output paths cannot be the same")
     
     if not input_video_path.exists():
@@ -218,18 +214,16 @@ def mux_video_and_audio(
     video_info = probe_media(input_video_path)
     audio_info = probe_media(dubbed_audio_path)
 
-    # How much longer the audio is than the video (0 or negative if the
-    # video is already long enough — no padding needed in that case).
-    pad_seconds = max(0.0, audio_info.duration_seconds - video_info.duration_seconds)
-    # Small safety margin so rounding at the container/encoder level can
-    # never shave the last fraction of a second of audio off.
-    pad_seconds += 0.25
+    raw_gap = audio_info.duration_seconds - video_info.duration_seconds
+    pad_seconds = 0.0
+    if raw_gap > PAD_TOLERANCE_SECONDS:
+        pad_seconds = raw_gap + 0.25
     
     # Create temporary output file
     temp_output = output_path.with_suffix(output_path.suffix + '.tmp')
     
     try:
-        if pad_seconds > 0.25:
+        if pad_seconds > 0.0:
             # Video needs padding: re-encode with the last frame frozen
             # for `pad_seconds` extra, so the video is at least as long
             # as the audio.

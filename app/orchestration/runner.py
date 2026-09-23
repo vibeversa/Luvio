@@ -244,6 +244,8 @@ async def run_studio_job(
     base_dir: Path,
     job_id: str,
     ctx: StudioContext,
+    *,
+    resume: bool = True,
 ) -> Path:
     """Execute the full Studio pipeline with manifest resume.
 
@@ -273,7 +275,7 @@ async def run_studio_job(
         rewrite_ids,
         save_timings,
     )
-    from app.orchestration.quota import QuotaPlanner
+    from app.orchestration.quota import FALLBACK_TTS_MODEL, QuotaPlanner
     from app.transcription.service import (
         load_transcript,
         save_segments,
@@ -283,6 +285,7 @@ async def run_studio_job(
     from app.translation.service import save_translation
     from app.tts.chunking import plan_chunks
     from app.tts.service import chunk_filename
+    from app.util.async_subprocess import run_blocking
 
     if ctx.source_transcriber is None or ctx.translator is None:
         raise ConfigurationError("studio context missing transcription/translation providers")
@@ -291,6 +294,10 @@ async def run_studio_job(
 
     try:
         manifest = v2manifest.load_manifest(v2manifest.job_dir_for(Path(base_dir), job_id))
+        if not resume and manifest.completed_stages and not ctx.force_stage:
+            raise ConfigurationError(
+                f"job {job_id} already exists with completed stages; pass --resume or choose a new job id"
+            )
         if manifest.input_sha256 and manifest.input_sha256 != v2manifest.sha256_file(ctx.input_path):
             raise ConfigurationError("job dir belongs to a different input (hash mismatch)")
     except FileNotFoundError:
@@ -309,8 +316,8 @@ async def run_studio_job(
     logger.info("job %s (resume: %s)", job_id, manifest.completed_stages)
 
     async def h_source_ready(_: Path) -> None:
-        info = validate_source(ctx.input_path)
-        audio = extract_source_audio(ctx.input_path, job_dir / "source" / "audio.wav")
+        info = await run_blocking(validate_source, ctx.input_path)
+        audio = await run_blocking(extract_source_audio, ctx.input_path, job_dir / "source" / "audio.wav")
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.source_duration_ms = int(info.duration_seconds * 1000)
 
@@ -347,6 +354,15 @@ async def run_studio_job(
             qplan.primary_tts_chunks, qplan.fallback_tts_chunks,
             qplan.target_alignment_requests, qplan.estimated_api_calls,
         )
+        if qplan.fallback_tts_chunks > 0:
+            logger.warning(
+                "QUOTA: %d of %d TTS chunks will use fallback model %s — "
+                "expect an audible voice/prosody shift partway through the output. "
+                "Increase --api-key pool size or split the job to avoid this.",
+                qplan.fallback_tts_chunks,
+                qplan.primary_tts_chunks + qplan.fallback_tts_chunks,
+                FALLBACK_TTS_MODEL,
+            )
         v2manifest.mark_stage_complete(job_dir, "SOURCE_READY", {"audio": "source/audio.wav"})
 
     async def h_transcribed(_: Path) -> None:
@@ -440,11 +456,20 @@ async def run_studio_job(
 
     async def h_tts(_: Path) -> None:
         from app.domain.enums import SegmentStatus
+        from app.errors import OutputError
+        from app.orchestration.ledger import QuotaLedger
 
         assert ctx.project is not None
         tts_dir = job_dir / "tts"
+        ledger = QuotaLedger.load()
+        model_name = getattr(getattr(ctx.tts_primary, "primary", None), "model", "gemini-3.1-flash-tts-preview")
+        remaining_quota = ledger.remaining_for(model_name)
+
         if hasattr(ctx.tts_primary, "synthesize_project"):
-            await ctx.tts_primary.synthesize_project(ctx.project, ctx.voice, tts_dir)
+            try:
+                await ctx.tts_primary.synthesize_project(ctx.project, ctx.voice, tts_dir, remaining=remaining_quota)
+            except TypeError:
+                await ctx.tts_primary.synthesize_project(ctx.project, ctx.voice, tts_dir)
         else:  # provider-level (single synthesize_chunk interface)
             from app.tts.chunking import plan_chunks as _plan
 
@@ -458,16 +483,19 @@ async def run_studio_job(
                 for sid in chunk.segments:
                     by_id[sid].status = SegmentStatus.SYNTHESIZED
         save_project(job_dir, ctx.project)
-        first = next(iter(sorted(tts_dir.glob("*.wav"))), None)
-        if first is None:
-            from app.errors import OutputError
 
-            raise OutputError("TTS produced no audio")
-        v2manifest.mark_stage_complete(
-            job_dir, "TTS_PARTIAL", {"tts_sample": str(first.relative_to(job_dir))}
-        )
+        chunks = plan_chunks(ctx.project.segments)
+        expected = {c.chunk_id: tts_dir / chunk_filename(c.chunk_id) for c in chunks}
+        missing = [cid for cid, wav in expected.items() if not wav.is_file() or wav.stat().st_size <= 44]
+        if missing:
+            raise OutputError("TTS incomplete; missing chunks: " + ", ".join(sorted(missing)))
+        ledger.record_usage(model_name, count=len(expected))
+        artifacts = {f"tts:{cid}": str(p.relative_to(job_dir)) for cid, p in expected.items()}
+        v2manifest.mark_stage_complete(job_dir, "TTS_PARTIAL", artifacts)
 
     async def h_aligned(_: Path) -> None:
+        from app.errors import AlignmentQualityError
+
         assert ctx.project is not None
         chunks = plan_chunks(ctx.project.segments)
         chunk_paths = [job_dir / "tts" / chunk_filename(c.chunk_id) for c in chunks]
@@ -479,6 +507,13 @@ async def run_studio_job(
         timings = align_segments(
             [(s.id, s.target_text or "") for s in ctx.project.segments], words
         )
+        MIN_ALIGNMENT_CONFIDENCE = 0.50
+        bad = [t for t in timings if t.end_ms <= t.start_ms or t.confidence < MIN_ALIGNMENT_CONFIDENCE]
+        if bad:
+            raise AlignmentQualityError(
+                "Low-confidence target alignment for: "
+                + ", ".join(f"{t.segment_id}({t.confidence:.2f})" for t in bad)
+            )
         apply_alignment(ctx.project, timings)
         out = segment_audio.split_all_chunks(
             [(p, c.segments) for p, c in zip(chunk_paths, chunks)],
@@ -572,8 +607,11 @@ async def run_studio_job(
             except Exception as exc:
                 logger.warning("Concise re-translation batch failed: %s; falling back to atempo fit", exc)
 
+        MAX_SAFE_ATEMPO = 1.30
+
         # Step 3: Plan timings with exact collision-avoiding stretch ratios
         timings: list[SegmentTiming] = []
+        impossible: list[str] = []
         for i, seg in enumerate(ctx.project.segments):
             seg_src = src_by_id.get(seg.id)
             actual_dur = (
@@ -586,30 +624,49 @@ async def run_studio_job(
             budget_ms = max(500, min(seg.source_duration_ms, available_ms - 30))
 
             base_plan = plan_timing(seg.id, seg.source_duration_ms, actual_dur)
-            if actual_dur > budget_ms:
-                needed_ratio = min(actual_dur / budget_ms, 1.30)
-                timing = SegmentTiming(
-                    segment_id=seg.id,
-                    source_ms=seg.source_duration_ms,
-                    target_ms=actual_dur,
-                    deviation=base_plan.deviation,
-                    action="atempo",
-                    forced_ratio=needed_ratio,
-                )
-            else:
+            if actual_dur <= budget_ms:
                 timing = base_plan
+            else:
+                required_ratio = actual_dur / max(1, budget_ms)
+                if required_ratio <= MAX_SAFE_ATEMPO:
+                    timing = SegmentTiming(
+                        segment_id=seg.id,
+                        source_ms=seg.source_duration_ms,
+                        target_ms=actual_dur,
+                        deviation=base_plan.deviation,
+                        action="atempo",
+                        forced_ratio=required_ratio,
+                    )
+                else:
+                    timing = SegmentTiming(
+                        segment_id=seg.id,
+                        source_ms=seg.source_duration_ms,
+                        target_ms=actual_dur,
+                        deviation=base_plan.deviation,
+                        action="regenerate",
+                    )
+                    impossible.append(seg.id)
             timings.append(timing)
 
         save_timings(timings, job_dir / "mix" / "segment-timing.json")
 
+        if impossible:
+            from app.errors import TimingOverflowError
+
+            raise TimingOverflowError(
+                "Segments still exceed safe timing limits after repair: "
+                + ", ".join(impossible)
+            )
+
         # Step 4: Fit segments with atempo so they finish before next segment
-        fitted = fit_segments_atempo(
+        fitted = await run_blocking(
+            fit_segments_atempo,
             ctx.ffmpeg_path,
             {t.segment_id: t for t in timings},
             src_by_id,
             job_dir / "mix" / "fitted",
             enforce_fit=True,
-            max_safe_speedup=1.30,
+            max_safe_speedup=MAX_SAFE_ATEMPO,
         )
         for seg in ctx.project.segments:
             seg.generated_audio_path = str(fitted[seg.id])
@@ -643,12 +700,14 @@ async def run_studio_job(
         )
 
         total_ms = v2manifest.load_manifest(job_dir).source_duration_ms or None
-        dialogue = render_dialogue_track(
+        dialogue = await run_blocking(
+            render_dialogue_track,
             ctx.project, fitted, job_dir / "mix" / "dialogue.wav",
             total_duration_ms=total_ms,
             placements_ms=placements_ms,
         )
-        raw_bed = extract_source_audio(
+        raw_bed = await run_blocking(
+            extract_source_audio,
             ctx.input_path, job_dir / "mix" / "background.wav",
             sample_rate=_dialogue_rate(dialogue), channels=1,
         )
@@ -658,12 +717,13 @@ async def run_studio_job(
         from app.media.separation import get_vocal_separator
         separator = get_vocal_separator(ctx.vocal_removal)
         if separator.is_available():
-            sep_res = separator.separate(raw_bed, job_dir / "mix" / "separation")
+            sep_res = await run_blocking(separator.separate, raw_bed, job_dir / "mix" / "separation")
             if sep_res.success and sep_res.background_path and sep_res.background_path.exists():
                 bed = sep_res.background_path
                 logger.info("Using vocal-separated background track: %s", bed)
 
-        mixed = mix_final(
+        mixed = await run_blocking(
+            mix_final,
             dialogue, bed, job_dir / "mix" / "mixed.wav",
             speech_windows_ms(ctx.project, durations, placements_ms=placements_ms),
             bed_db=ctx.bed_db,
@@ -672,7 +732,8 @@ async def run_studio_job(
         v2manifest.mark_stage_complete(job_dir, "MIXED", {"mixed": "mix/mixed.wav"})
 
     async def h_rendered(_: Path) -> None:
-        final = render_final(
+        final = await run_blocking(
+            render_final,
             ctx.ffmpeg_path, ctx.input_path, job_dir / "mix" / "mixed.wav",
             final_output_path(job_dir),
             audio_bitrate=ctx.audio_bitrate,

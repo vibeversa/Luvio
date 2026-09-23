@@ -162,15 +162,17 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
                 text = str(getattr(payload, "text", "") or "").strip()
             except Exception:
                 text = ""
-        if text:
-            cur_ms = 0
-            for w_text in text.split():
-                out.append(WordTimestamp(word=w_text, start_ms=cur_ms, end_ms=cur_ms + 300, speaker="spk_1"))
-                cur_ms += 300
+        if text and not out:
+            from app.errors import TranscriptionTimingError
+
+            raise TranscriptionTimingError(
+                "Transcription returned text without word timestamps; "
+                "this pipeline requires real word timing data and will not fabricate it."
+            )
     return out
 
 
-DEFAULT_FALLBACK_MODELS = ["gemini-2.5-flash"]
+DEFAULT_FALLBACK_MODELS: list[str] = []
 
 
 class GeminiTranscribeProvider:

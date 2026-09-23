@@ -340,7 +340,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     if args.resume:
         print(f"Resuming job {job_id} (completed stages reuse cached artifacts)")
     try:
-        final = asyncio.run(run_studio_job(base, job_id, ctx))
+        final = asyncio.run(run_studio_job(base, job_id, ctx, resume=args.resume))
     except Exception as e:
         _exit_for_error(e)
     print(f"Studio dub complete: {final}")

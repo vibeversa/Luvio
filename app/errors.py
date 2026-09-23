@@ -141,6 +141,27 @@ class InternalError(ApplicationError):
         super().__init__(message, code="INTERNAL_ERROR")
 
 
+class TimingOverflowError(ApplicationError):
+    """Segment timing exceeds safe limits even after repair/stretch."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="TIMING_OVERFLOW_ERROR")
+
+
+class AlignmentQualityError(ApplicationError):
+    """Alignment quality or confidence below threshold."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="ALIGNMENT_QUALITY_ERROR")
+
+
+class TranscriptionTimingError(ApplicationError):
+    """Transcription missing required word timestamps."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="TRANSCRIPTION_TIMING_ERROR")
+
+
 def is_429_or_quota_error(exc: Exception) -> bool:
     """Return True if exception indicates a 429 status code, rate limit, or quota exhaustion."""
     if isinstance(exc, (RateLimitError, QuotaExceededError)):
