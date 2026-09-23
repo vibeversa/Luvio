@@ -822,9 +822,7 @@ async def run_studio_job(
     if ctx.final_destination is not None and ctx.final_destination != final:
         ctx.final_destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(final, ctx.final_destination)
-    manifest_done = v2manifest.load_manifest(job_dir)
-    if "COMPLETED" not in manifest_done.completed_stages:
-        manifest_done.completed_stages.append("COMPLETED")
-        manifest_done.status = PipelineState.COMPLETED.value
-        v2manifest.save_manifest(job_dir, manifest_done)
+    v2manifest.mark_stage_complete(
+        job_dir, "COMPLETED", {"final": str(final.relative_to(job_dir))}
+    )
     return final

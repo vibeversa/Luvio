@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>youtube-dub Local Studio</title>
+  <link rel="stylesheet" href="/static/studio.css">
+</head>
+<body>
+  <div class="studio-app">
+    <!-- Header -->
+    <header class="studio-header">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2v20M17 5v14M7 9v6M22 10v4M2 11v2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>youtube-dub <span>Studio</span></h1>
+          <p>Local AI Video Dubbing Pipeline</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="status-pill server-ok">
+          <span class="pulse-dot"></span> 127.0.0.1:8765
+        </span>
+        <button id="btn-refresh-jobs" class="btn btn-secondary btn-sm" title="Refresh Job List">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Grid -->
+    <main class="studio-main">
+      <!-- Left Column: Controls & History -->
+      <section class="left-pane">
+        <!-- New Job Card -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <h2>Start Dubbing Job</h2>
+            <span class="badge">V2 Studio</span>
+          </div>
+
+          <form id="job-form" class="job-form">
+            <!-- Video File Input -->
+            <div class="form-group">
+              <label for="input-path">Source Video Path</label>
+              <div class="input-with-action">
+                <input type="text" id="input-path" name="input_path" placeholder="e.g. videos/input.mp4" required autocomplete="off">
+                <button type="button" id="btn-pick-file" class="btn btn-secondary" title="Pick local video via native OS dialog">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                  </svg>
+                  Browse...
+                </button>
+              </div>
+              <button type="button" id="btn-inspect" class="btn btn-ghost btn-sm mt-1" style="display:none;">
+                🔍 Inspect Media & Quota
+              </button>
+            </div>
+
+            <!-- Pre-Flight Inspection & Quota Card -->
+            <div id="media-inspection-card" class="inspection-card" style="display:none;">
+              <div class="inspection-header">
+                <strong>Media Info</strong>
+                <span id="inspect-duration" class="meta-tag">0s</span>
+              </div>
+              <div class="inspection-details">
+                <span id="inspect-video-codec">video: -</span>
+                <span id="inspect-audio-codec">audio: -</span>
+                <span id="inspect-calls">est calls: -</span>
+              </div>
+              <!-- Quota Warning Banner -->
+              <div id="quota-warning-banner" class="quota-warning" style="display:none;">
+                <div class="warning-icon">⚠️</div>
+                <div class="warning-content">
+                  <strong>TTS Quota Overflow Warning</strong>
+                  <p id="quota-warning-text"></p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Optional Custom Output -->
+            <div class="form-group">
+              <label for="output-path">Output Path <span class="dim">(optional, defaults to &lt;input&gt;_dubbed.mp4)</span></label>
+              <input type="text" id="output-path" name="output_path" placeholder="Leave empty for auto-named output">
+            </div>
+
+            <!-- Advanced Config Details -->
+            <details class="advanced-details">
+              <summary>Voice & Pipeline Options</summary>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="voice-select">Voice Profile</label>
+                  <select id="voice-select" name="voice">
+                    <option value="fa-narrator-01" selected>fa-narrator-01 (Kore / Narrator)</option>
+                    <option value="fa-male-01">fa-male-01 (Male Deep)</option>
+                    <option value="fa-female-01">fa-female-01 (Female Warm)</option>
+                    <option value="charon">Charon (Authoritative Male)</option>
+                    <option value="puck">Puck (Expressive Male)</option>
+                    <option value="fenrir">Fenrir (Deep Male)</option>
+                    <option value="kore">Kore (Smooth Female)</option>
+                    <option value="aoede">Aoede (Bright Female)</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="gender-select">Speaker Gender</label>
+                  <select id="gender-select" name="gender">
+                    <option value="auto" selected>Auto (Detect from audio)</option>
+                    <option value="male">Force Male</option>
+                    <option value="female">Force Female</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="context-select">Content Context</label>
+                  <select id="context-select" name="context">
+                    <option value="auto" selected>Auto (Detect from transcript)</option>
+                    <option value="tech">Tech / Review</option>
+                    <option value="course">Course / Educational</option>
+                    <option value="comedy">Comedy</option>
+                    <option value="documentary">Documentary</option>
+                    <option value="story">Story</option>
+                    <option value="vlog">Vlog</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="vocal-removal-select">Vocal Separation</label>
+                  <select id="vocal-removal-select" name="vocal_removal">
+                    <option value="auto" selected>Auto (Demucs if available)</option>
+                    <option value="demucs">Demucs (Preserve BGM)</option>
+                    <option value="none">None (Ducking only)</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="bed-db">Background Bed (dB)</label>
+                  <input type="number" id="bed-db" name="bed_db" value="-28.0" step="0.5">
+                </div>
+
+                <div class="form-group">
+                  <label for="dialogue-db">Dialogue Boost (dB)</label>
+                  <input type="number" id="dialogue-db" name="dialogue_db" value="4.0" step="0.5">
+                </div>
+              </div>
+
+              <div class="form-group-checkbox">
+                <label>
+                  <input type="checkbox" id="mute-speech" name="mute_speech">
+                  Mute original audio under speech windows instead of ducking
+                </label>
+              </div>
+
+              <div class="form-group-checkbox">
+                <label>
+                  <input type="checkbox" id="resume-job-check" name="resume">
+                  Resume existing job if it already exists
+                </label>
+              </div>
+            </details>
+
+            <!-- Submit Button -->
+            <button type="submit" id="btn-start-job" class="btn btn-primary btn-block btn-lg">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              Start Dubbing
+            </button>
+          </form>
+        </div>
+
+        <!-- Job History Card -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <h3>Job History</h3>
+            <span id="jobs-count" class="badge">0</span>
+          </div>
+          <div id="job-history-list" class="job-list">
+            <div class="empty-state">No jobs found</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Active Job Monitor & Stepper -->
+      <section class="right-pane">
+        <div class="card glass-card job-monitor">
+          <div class="monitor-header">
+            <div>
+              <div class="flex-align-gap">
+                <h2 id="active-job-title">No Active Job</h2>
+                <span id="active-job-badge" class="status-pill status-idle">Idle</span>
+              </div>
+              <p id="active-job-sub" class="dim">Select a job from history or start a new dubbing job</p>
+            </div>
+            <div id="monitor-controls" class="monitor-controls" style="display:none;">
+              <span class="polling-indicator">
+                <span class="dot-blink"></span> Polling live
+              </span>
+              <button id="btn-cancel-job" class="btn btn-danger btn-sm">Cancel</button>
+              <button id="btn-resume-job" class="btn btn-secondary btn-sm" style="display:none;">Resume</button>
+            </div>
+          </div>
+
+          <!-- Error Alert Banner -->
+          <div id="job-error-banner" class="alert-banner alert-error" style="display:none;">
+            <strong>Job Failed</strong>
+            <p id="job-error-text"></p>
+          </div>
+
+          <!-- Stage Machine Stepper (10 Stages) -->
+          <div class="stage-stepper-container">
+            <h3 class="section-title">V2 Pipeline Stages</h3>
+            <div id="stage-stepper" class="stage-stepper">
+              <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <!-- Active Artifacts -->
+          <div class="artifacts-section">
+            <h3 class="section-title">Verified Artifacts</h3>
+            <div id="artifacts-list" class="artifacts-grid">
+              <span class="dim">No artifacts verified yet</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/studio.js"></script>
+</body>
+</html>

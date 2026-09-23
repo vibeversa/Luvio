@@ -205,8 +205,10 @@ def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
         if name not in manifest.completed_stages:
             return False
         refs = manifest.stage_artifacts.get(name)
-        if refs is not None:
+        if refs is not None and len(refs) > 0:
             return all(_validate_artifact(Path(job_dir) / rel) for rel in refs.values())
+        if name == PipelineState.COMPLETED.value:
+            return _validate_artifact(Path(job_dir) / "output" / "final.mp4")
         return True
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return False

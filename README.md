@@ -33,6 +33,8 @@ export DUB_OUTPUT_AUDIO_BITRATE=128k
 export DUB_LOG_LEVEL=INFO
 export DUB_GEMINI_MODEL=gemini-3.5-live-translate-preview
 export DUB_TARGET_LANGUAGE=fa
+export DUB_BED_DB=-28.0
+export DUB_DIALOGUE_DB=4.0
 # export DUB_GEMINI_DEBUG=1  # opt-in live-session transcript logging
 ```
 
@@ -70,7 +72,8 @@ python dub.py --input video.mp4 --output dubbed.mp4 [options]
 - `--tts-strategy <quality|balanced|throughput>` — quota routing (default: `balanced`)
 
 **Audio processing:**
-- `--bed-db <dB>` — background bed attenuation (default: `-24.0`)
+- `--bed-db <dB>` — background bed attenuation (default: `-28.0`)
+- `--dialogue-db <dB>` — dubbed dialogue volume boost (default: `4.0`)
 - `--vocal-removal <auto|demucs|none>` — vocal isolation (default: `auto`)
 - `--mute-speech` — mute original audio under speech windows (instead of ducking)
 
@@ -98,7 +101,7 @@ python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 Notes:
 - The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → mix → mux).
 - `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
-- The background bed is the attenuated original mix (`--bed-db`, default `-24.0`). True dialogue/background stem separation is future work.
+- The background bed is the attenuated original mix (`--bed-db`, default `-28.0`). True dialogue/background stem separation is future work.
 - The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running resumes completed stages (stage = complete only if its artifact exists on disk).
 - The real TTS voice is implemented via `SegmentTTS.synthesize()` in `app/segment_pipeline.py`; the old `--tts tone` stand-in is no longer available.
 

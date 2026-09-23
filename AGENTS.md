@@ -57,7 +57,8 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 
 #### Audio processing & mixing
 
-- **`--bed-db`** – Background bed attenuation in dB under dubbed speech (studio mode, default: `-24.0`).
+- **`--bed-db`** – Background bed attenuation in dB under dubbed speech (studio mode, default: `-28.0`).
+- **`--dialogue-db`** – Dubbed dialogue volume boost in dB (studio mode, default: `4.0`).
 - **`--vocal-removal`** – Vocal isolation strategy: `auto` (use Demucs if installed), `demucs` (isolate vocals), `none` (keep original audio).
 - **`--mute-speech`** – Mute original audio under speech windows completely instead of ducking.
 

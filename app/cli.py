@@ -41,14 +41,28 @@ Examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    req_group = parser.add_argument_group("Required Arguments")
+    req_group = parser.add_argument_group("Required Arguments (CLI Mode)")
     req_group.add_argument(
-        "--input", "-i", type=Path, required=True,
+        "--input", "-i", type=Path, default=None,
         help="Path to input MP4 video file"
     )
     req_group.add_argument(
-        "--output", "-o", type=Path, required=True,
+        "--output", "-o", type=Path, default=None,
         help="Path to output dubbed MP4 video file"
+    )
+
+    studio_group = parser.add_argument_group("Web Studio UI Options")
+    studio_group.add_argument(
+        "--studio", action="store_true",
+        help="Launch the local Web Studio UI server on http://127.0.0.1:8765"
+    )
+    studio_group.add_argument(
+        "--port", type=int, default=8765,
+        help="Port for Web Studio server (default: 8765)"
+    )
+    studio_group.add_argument(
+        "--no-browser", action="store_true",
+        help="Do not open browser automatically when launching studio"
     )
 
     pipe_group = parser.add_argument_group("Pipeline & Execution Options")
@@ -192,7 +206,15 @@ def _exit_for_error(e: Exception) -> "NoReturn":
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    
+
+    if getattr(args, "studio", False):
+        from app.studio.server import run_studio_server
+        run_studio_server(port=args.port, base_dir=args.job_dir, open_browser=not getattr(args, "no_browser", False))
+        return
+
+    if not args.input or not args.output:
+        parser.error("the following arguments are required: --input/-i, --output/-o")
+
     try:
         # Validate input file existence BEFORE loading config
         print(format_progress(1, 5, "Validating input"))
@@ -306,49 +328,33 @@ def main():
 
 def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     """Studio pipeline: STT -> segments -> translation -> TTS -> align -> mix -> mux."""
-    import re
+    from app.studio.application import StudioApplication, StudioJobRequest
 
-    from app.orchestration.runner import (
-        default_studio_context,
-        resolve_voice,
-        run_studio_job,
-    )
-
-    voice = resolve_voice(args.voice, gender=args.gender)
-    base = args.job_dir or args.output.with_suffix(".job")
-    job_id = re.sub(r'[<>:"/\\|?*]', "_", args.input.stem).strip() or "job"
-    active_keys = args.api_keys if args.api_keys else config.google_api_keys
-
-    ctx = default_studio_context(
-        api_key=active_keys,
+    app = StudioApplication(config=config)
+    req = StudioJobRequest(
         input_path=args.input,
-        source_language=args.source_lang or "en",
-        target_language=args.target_lang or config.target_language,
-        voice=voice,
+        output_path=args.output,
+        job_dir=args.job_dir or args.output.with_suffix(".job"),
+        voice=args.voice,
         gender=args.gender,
         context=args.context or config.context,
         vocal_removal=args.vocal_removal or config.vocal_removal,
         mute_speech=args.mute_speech or config.mute_speech,
         tts_strategy=args.tts_strategy,
-        ffmpeg_path=ffmpeg_path,
-        audio_bitrate=config.output_audio_bitrate,
         bed_db=args.bed_db if args.bed_db is not None else getattr(config, "bed_db", -28.0),
         dialogue_db=args.dialogue_db if getattr(args, "dialogue_db", None) is not None else getattr(config, "dialogue_db", 4.0),
-        final_destination=args.output,
+        resume=args.resume,
         force_stage=args.force_stage.upper() if args.force_stage else None,
         translation_model=args.translation_model or config.translation_model,
-        translation_fallbacks=config.translation_fallbacks,
         transcribe_model=args.transcribe_model or config.transcribe_model,
-        transcribe_fallbacks=config.transcribe_fallbacks,
         tts_model=args.tts_model or config.tts_model,
-        tts_fallbacks=config.tts_fallbacks,
         repair_model=args.repair_model or config.repair_model,
-        repair_fallbacks=config.repair_fallbacks,
+        api_keys=args.api_keys if args.api_keys else config.google_api_keys,
     )
     if args.resume:
-        print(f"Resuming job {job_id} (completed stages reuse cached artifacts)")
+        print(f"Resuming job (completed stages reuse cached artifacts)")
     try:
-        final = asyncio.run(run_studio_job(base, job_id, ctx, resume=args.resume))
+        final = app.run_job_sync(req)
     except Exception as e:
         _exit_for_error(e)
     print(f"Studio dub complete: {final}")
