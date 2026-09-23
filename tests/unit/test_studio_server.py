@@ -211,6 +211,47 @@ class TestStudioServer:
         with open(target_file, "r+b") as f:
             f.write(b"B")
 
+    def test_api_upload_roundtrip(self, studio_server):
+        base_url, _, tmp_path = studio_server
+        payload = b"0123456789" * 100  # 1000 bytes
+        url = f"{base_url}/api/upload?filename={urllib.parse.quote('clip.mp4')}"
+        req = urllib.request.Request(
+            url, data=payload, headers={"Content-Type": "video/mp4"}, method="POST"
+        )
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["filename"] == "clip.mp4"
+            assert data["size"] == len(payload)
+            saved = Path(data["path"])
+            assert saved.is_file()
+            assert saved.read_bytes() == payload
+            # Must stay inside the app base_dir uploads folder (no traversal).
+            assert str(saved.resolve()).startswith(str(tmp_path.resolve()))
+
+    def test_api_upload_sanitizes_traversal(self, studio_server):
+        base_url, _, tmp_path = studio_server
+        url = f"{base_url}/api/upload?filename={urllib.parse.quote('../../secret.txt')}"
+        req = urllib.request.Request(
+            url, data=b"hello", headers={"Content-Type": "video/mp4"}, method="POST"
+        )
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["filename"] == "secret.txt"
+            saved = Path(data["path"])
+            assert saved.parent.name == "uploads"
+            assert saved.is_file()
+
+    def test_api_upload_rejects_empty_body(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/upload?filename=x.mp4", data=b"", method="POST"
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
     def test_sse_snapshot_and_live_event(self, studio_server):
         base_url, app, tmp_path = studio_server
         job_dir = tmp_path / "jobs" / "sse_job"

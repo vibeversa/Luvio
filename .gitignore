@@ -38,6 +38,7 @@ pip-wheel-metadata/
 # IDEs and editors
 videos/
 jobs/
+.dub/
 .vscode/
 .idea/
 *.swp

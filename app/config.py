@@ -55,6 +55,7 @@ class AppConfig:
     output_audio_bitrate: str = "128k"
     log_level: str = "INFO"
     gemini_model: str = "gemini-3.5-live-translate-preview"
+    source_language: str = "en"
     target_language: str = "fa"
     translation_model: str = "gemini-3.8-flash"
     translation_fallbacks: tuple[str, ...] = ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite")
@@ -118,6 +119,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     bitrate = env.get("DUB_OUTPUT_AUDIO_BITRATE", "128k").strip()
     log_level = env.get("DUB_LOG_LEVEL", "INFO").strip().upper()
     gemini_model = env.get("DUB_GEMINI_MODEL", "gemini-3.5-live-translate-preview").strip()
+    source_language = env.get("DUB_SOURCE_LANGUAGE", "en").strip().lower()
     target_language = env.get("DUB_TARGET_LANGUAGE", "fa").strip().lower()
 
     translation_model = env.get("DUB_TRANSLATION_MODEL", "gemini-3.8-flash").strip()
@@ -176,6 +178,9 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     if not gemini_model:
         raise ConfigurationError("DUB_GEMINI_MODEL cannot be empty")
 
+    if not source_language:
+        raise ConfigurationError("DUB_SOURCE_LANGUAGE cannot be empty")
+
     if not target_language:
         raise ConfigurationError("DUB_TARGET_LANGUAGE cannot be empty")
 
@@ -217,6 +222,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         output_audio_bitrate=bitrate,
         log_level=log_level,
         gemini_model=gemini_model,
+        source_language=source_language,
         target_language=target_language,
         translation_model=translation_model,
         translation_fallbacks=translation_fallbacks,

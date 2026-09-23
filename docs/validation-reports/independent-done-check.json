@@ -10,13 +10,13 @@
     {
       "command": "C:\\Users\\fazeli\\source\\hobby\\youtube-dub\\.venv\\Scripts\\python.exe -m pytest -q",
       "exit_code": 0,
-      "stdout_tail": "........................................................................ [ 21%]\n........................................................................ [ 43%]\n........................................................................ [ 64%]\n........................................................................ [ 86%]\n..............................................                           [100%]\n334 passed in 30.55s\n",
+      "stdout_tail": "........................................................................ [ 20%]\n........................................................................ [ 41%]\n........................................................................ [ 62%]\n........................................................................ [ 83%]\n..........................................................               [100%]\n346 passed in 38.00s\n",
       "stderr_tail": ""
     },
     {
       "command": "C:\\Users\\fazeli\\source\\hobby\\youtube-dub\\.venv\\Scripts\\python.exe -m compileall app dub.py scripts tests",
       "exit_code": 0,
-      "stdout_tail": "Listing 'app'...\nListing 'app\\\\alignment'...\nListing 'app\\\\domain'...\nListing 'app\\\\media'...\nListing 'app\\\\orchestration'...\nListing 'app\\\\quality'...\nListing 'app\\\\studio'...\nListing 'app\\\\studio\\\\static'...\nListing 'app\\\\transcription'...\nListing 'app\\\\transcription\\\\providers'...\nListing 'app\\\\translation'...\nListing 'app\\\\translation\\\\providers'...\nListing 'app\\\\tts'...\nListing 'app\\\\tts\\\\providers'...\nListing 'app\\\\util'...\nListing 'scripts'...\nListing 'tests'...\nListing 'tests\\\\fixtures'...\nListing 'tests\\\\integration'...\nListing 'tests\\\\spike'...\nCompiling 'tests\\\\test_timing_rewrite_flow.py'...\nListing 'tests\\\\unit'...\nCompiling 'tests\\\\unit\\\\test_config.py'...\nCompiling 'tests\\\\unit\\\\test_studio_application.py'...\nCompiling 'tests\\\\unit\\\\test_studio_cancellation.py'...\nCompiling 'tests\\\\unit\\\\test_studio_server.py'...\nCompiling 'tests\\\\unit\\\\test_timing_mixing_v2.py'...\n",
+      "stdout_tail": "Listing 'app'...\nListing 'app\\\\alignment'...\nListing 'app\\\\domain'...\nListing 'app\\\\media'...\nListing 'app\\\\orchestration'...\nListing 'app\\\\quality'...\nListing 'app\\\\studio'...\nListing 'app\\\\studio\\\\static'...\nListing 'app\\\\transcription'...\nListing 'app\\\\transcription\\\\providers'...\nListing 'app\\\\translation'...\nListing 'app\\\\translation\\\\providers'...\nListing 'app\\\\tts'...\nListing 'app\\\\tts\\\\providers'...\nListing 'app\\\\util'...\nListing 'scripts'...\nListing 'tests'...\nListing 'tests\\\\fixtures'...\nListing 'tests\\\\integration'...\nListing 'tests\\\\spike'...\nListing 'tests\\\\unit'...\n",
       "stderr_tail": ""
     },
     {

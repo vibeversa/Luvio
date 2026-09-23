@@ -1,6 +1,6 @@
 /**
  * youtube-dub Studio UI - Phase 1 Controller
- * Implements job creation, native file selection, media inspection with
+ * Implements job creation, browser-native file upload, media inspection with
  * TTS quota warning, job history browsing, and real-time polling.
  */
 
@@ -22,6 +22,11 @@ let activeEventSource = null;
 let pollTimer = null;
 let currentTrack = "final";
 const POLL_INTERVAL_MS = 2500;
+
+let waveformInstance = null;
+let timelineInstance = null;
+let currentSegments = [];
+let filterFlaggedOnly = false;
 
 document.addEventListener("DOMContentLoaded", () => {
   initUI();
@@ -46,38 +51,136 @@ function initUI() {
   if (tabMixed) tabMixed.addEventListener("click", () => loadMediaTrack("mixed", "mix/mixed.wav"));
   if (tabSource) tabSource.addEventListener("click", () => loadMediaTrack("source", "source/audio.wav"));
 
-  // Pick file button (native OS dialog)
-  btnPick.addEventListener("click", async () => {
-    try {
-      btnPick.disabled = true;
-      const res = await fetch("/api/pick-file", { method: "POST" });
-      const data = await res.json();
-      if (data.path) {
-        inputPath.value = data.path;
-        inspectMedia(data.path);
-      }
-    } catch (err) {
-      console.error("File pick error:", err);
-    } finally {
-      btnPick.disabled = false;
+  // Pick file button (browser-native picker + upload; opens instantly in-page)
+  if (btnPick && inputPath) {
+    const pickLabel = btnPick.innerHTML;
+    let fileInput = document.getElementById("file-upload-input");
+    if (!fileInput) {
+      fileInput = document.createElement("input");
+      fileInput.type = "file";
+      fileInput.id = "file-upload-input";
+      fileInput.accept = "video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v";
+      fileInput.style.display = "none";
+      document.body.appendChild(fileInput);
     }
-  });
+    const setBusy = (text) => {
+      btnPick.disabled = true;
+      btnPick.innerHTML = text;
+    };
+    const setIdle = () => {
+      btnPick.disabled = false;
+      btnPick.innerHTML = pickLabel;
+    };
+    const uploadStatus = document.getElementById("upload-status");
+    const setStatus = (text) => {
+      if (uploadStatus) uploadStatus.textContent = text || "";
+    };
+    const failUpload = (message) => {
+      console.error("File upload error:", message);
+      setStatus("Upload failed: " + message);
+      alert(
+        "Could not upload the selected file: " +
+          message +
+          "\nYou can type the full video path manually instead."
+      );
+    };
+
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      // Reset so picking the same file twice still fires change.
+      fileInput.value = "";
+      if (!file) {
+        // User cancelled the browser dialog: nothing to do, no hang.
+        console.info("File picker cancelled by user");
+        return;
+      }
+      console.info(`Uploading ${file.name} (${file.size} bytes) to /api/upload`);
+      setStatus(`Uploading ${file.name}...`);
+      const xhr = new XMLHttpRequest();
+      setBusy("Uploading... 0%");
+      xhr.open("POST", "/api/upload?filename=" + encodeURIComponent(file.name));
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          btnPick.innerHTML = `Uploading... ${pct}%`;
+          setStatus(`Uploading ${file.name}... ${pct}%`);
+        } else {
+          btnPick.innerHTML = "Uploading...";
+          setStatus(`Uploading ${file.name}...`);
+        }
+      };
+      xhr.onload = () => {
+        try {
+          console.info(`Upload response: HTTP ${xhr.status} ${xhr.responseText.slice(0, 300)}`);
+          let data = {};
+          try {
+            data = JSON.parse(xhr.responseText || "{}");
+          } catch (parseErr) {
+            throw new Error(`Server returned status ${xhr.status} with unreadable body`);
+          }
+          if (xhr.status < 200 || xhr.status >= 300) {
+            throw new Error(data.error || `Upload failed (HTTP ${xhr.status})`);
+          }
+          if (data.error) {
+            throw new Error(data.error);
+          }
+          if (data.path) {
+            inputPath.value = data.path;
+            inputPath.dispatchEvent(new Event("input", { bubbles: true }));
+            inputPath.dispatchEvent(new Event("change", { bubbles: true }));
+            inputPath.focus();
+            setStatus(`Uploaded ${file.name} (${data.size || file.size} bytes)`);
+            console.info(`Source path set to: ${data.path}`);
+            inspectMedia(data.path);
+          } else {
+            throw new Error("Server did not return a file path");
+          }
+        } catch (err) {
+          failUpload(err && err.message ? err.message : String(err));
+        } finally {
+          setIdle();
+        }
+      };
+      xhr.onerror = () => {
+        failUpload("Network error during upload");
+        setIdle();
+      };
+      xhr.onabort = () => {
+        setIdle();
+      };
+      xhr.ontimeout = () => {
+        failUpload("Upload timed out");
+        setIdle();
+      };
+      xhr.send(file);
+    });
+
+    btnPick.addEventListener("click", () => {
+      // Must call synchronously in the user gesture or browsers block it.
+      fileInput.click();
+    });
+  }
 
   // Manual input path change
-  inputPath.addEventListener("change", () => {
-    const val = inputPath.value.trim();
-    if (val) {
-      inspectMedia(val);
-    }
-  });
+  if (inputPath) {
+    inputPath.addEventListener("change", () => {
+      const val = inputPath.value.trim();
+      if (val) {
+        inspectMedia(val);
+      }
+    });
+  }
 
-  btnInspect.addEventListener("click", () => {
-    const val = inputPath.value.trim();
-    if (val) inspectMedia(val);
-  });
+  if (btnInspect && inputPath) {
+    btnInspect.addEventListener("click", () => {
+      const val = inputPath.value.trim();
+      if (val) inspectMedia(val);
+    });
+  }
 
   // Submit new job
-  form.addEventListener("submit", async (e) => {
+  if (form) {
+    form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = document.getElementById("btn-start-job");
     btn.disabled = true;
@@ -114,33 +217,62 @@ function initUI() {
     } finally {
       btn.disabled = false;
     }
-  });
+    });
+  }
 
   // Refresh job list
-  btnRefresh.addEventListener("click", loadJobHistory);
+  if (btnRefresh) btnRefresh.addEventListener("click", loadJobHistory);
 
   // Cancel job
-  btnCancel.addEventListener("click", async () => {
-    if (!activeJobId) return;
-    if (!confirm(`Cancel running job ${activeJobId}?`)) return;
-    try {
-      await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
-      pollJobStatus(activeJobId);
-    } catch (err) {
-      console.error("Cancel job error:", err);
-    }
-  });
+  if (btnCancel) {
+    btnCancel.addEventListener("click", async () => {
+      if (!activeJobId) return;
+      if (!confirm(`Cancel running job ${activeJobId}?`)) return;
+      try {
+        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
+        pollJobStatus(activeJobId);
+      } catch (err) {
+        console.error("Cancel job error:", err);
+      }
+    });
+  }
 
   // Resume job
-  btnResume.addEventListener("click", async () => {
-    if (!activeJobId) return;
-    try {
-      await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/resume`, { method: "POST" });
-      pollJobStatus(activeJobId);
-    } catch (err) {
-      console.error("Resume job error:", err);
-    }
-  });
+  if (btnResume) {
+    btnResume.addEventListener("click", async () => {
+      if (!activeJobId) return;
+      try {
+        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/resume`, { method: "POST" });
+        pollJobStatus(activeJobId);
+      } catch (err) {
+        console.error("Resume job error:", err);
+      }
+    });
+  }
+
+  // Initialize Timeline & Waveform visualizers (Phase 4a)
+  const video = document.getElementById("studio-video");
+  if (window.StudioWaveform) {
+    waveformInstance = new StudioWaveform("waveform-canvas", "waveform-container", "waveform-playhead");
+    if (video) waveformInstance.attachVideo(video);
+  }
+  if (window.StudioTimeline) {
+    timelineInstance = new StudioTimeline("timeline-track", "timeline-playhead", {
+      onSelectSegment: (seg) => {
+        highlightAndScrollSegmentCard(seg.id);
+      },
+    });
+    if (video) timelineInstance.attachVideo(video);
+  }
+
+  const btnFilterFlagged = document.getElementById("btn-filter-flagged");
+  if (btnFilterFlagged) {
+    btnFilterFlagged.addEventListener("click", () => {
+      filterFlaggedOnly = !filterFlaggedOnly;
+      btnFilterFlagged.textContent = filterFlaggedOnly ? "Show All Segments" : "Show Flagged Only";
+      renderTranscriptInspector(currentSegments);
+    });
+  }
 }
 
 /**
@@ -252,6 +384,8 @@ function selectJob(jobId) {
   }
   document.getElementById("media-player-section").style.display = "none";
 
+  loadJobSegments(jobId);
+
   // Connect SSE with automatic snapshot & fallback
   connectSSE(jobId);
 }
@@ -308,6 +442,22 @@ function connectSSE(jobId) {
       }
     });
 
+    // 4. Segment updated transition
+    activeEventSource.addEventListener("segment_updated", (e) => {
+      loadJobSegments(jobId);
+    });
+
+    // 5. Manual override added transition
+    activeEventSource.addEventListener("manual_override_added", (e) => {
+      loadJobSegments(jobId);
+      pollJobStatus(jobId);
+    });
+
+    // 6. Stages invalidated transition
+    activeEventSource.addEventListener("stages_invalidated", (e) => {
+      pollJobStatus(jobId);
+    });
+
     // Reconnection & Error handling: Fall back gracefully to polling
     activeEventSource.onerror = (err) => {
       indicator.className = "stream-indicator polling";
@@ -346,6 +496,9 @@ function loadMediaTrack(trackKey, displayName) {
   video.load();
   if (trackNameEl) {
     trackNameEl.textContent = displayName || trackKey;
+  }
+  if (waveformInstance) {
+    waveformInstance.loadAudio(mediaUrl);
   }
 }
 
@@ -506,6 +659,11 @@ function updateJobView(job) {
       })
       .join("");
   }
+
+  // Sync segments with active job monitor
+  if (job.job_id === activeJobId) {
+    loadJobSegments(job.job_id, job.source_duration_ms);
+  }
 }
 
 /**
@@ -523,3 +681,362 @@ function renderInitialStepper() {
     </div>
   `).join("");
 }
+
+/**
+ * Fetch segments and update timeline + transcript inspector
+ */
+async function loadJobSegments(jobId, durationMs) {
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
+    if (!res.ok) return;
+    const data = await res.json();
+    currentSegments = data.segments || [];
+
+    const timelineWaveformSec = document.getElementById("timeline-waveform-section");
+    const timelineBadge = document.getElementById("timeline-status-badge");
+
+    if (currentSegments.length > 0) {
+      if (timelineWaveformSec) timelineWaveformSec.style.display = "block";
+      if (timelineBadge) timelineBadge.textContent = `${currentSegments.length} Segments`;
+
+      if (timelineInstance) {
+        timelineInstance.setSegments(currentSegments, durationMs);
+      }
+      if (waveformInstance) {
+        waveformInstance.setSegments(currentSegments, durationMs);
+      }
+    } else {
+      if (timelineWaveformSec) timelineWaveformSec.style.display = "none";
+    }
+
+    renderTranscriptInspector(currentSegments);
+  } catch (err) {
+    console.error("Error loading job segments:", err);
+  }
+}
+
+/**
+ * Render the side-by-side Transcript & Alignment Inspector (Phase 4b)
+ */
+function renderTranscriptInspector(segments) {
+  const container = document.getElementById("transcript-inspector-section");
+  const listEl = document.getElementById("transcript-segments-list");
+  const countBadge = document.getElementById("inspector-count-badge");
+  const lowConfBadge = document.getElementById("low-conf-badge");
+  const btnFilterFlagged = document.getElementById("btn-filter-flagged");
+
+  if (!container || !listEl) return;
+
+  if (!segments || segments.length === 0) {
+    container.style.display = "none";
+    return;
+  }
+
+  container.style.display = "block";
+  countBadge.textContent = `${segments.length} Segments`;
+
+  // Count flagged segments (conf < 0.50 without override, or action regenerate/rewrite)
+  const lowConfCount = segments.filter(
+    (s) => s.alignment_confidence !== null && s.alignment_confidence !== undefined && s.alignment_confidence < 0.50 && !s.manual_override
+  ).length;
+
+  if (lowConfBadge) {
+    if (lowConfCount > 0) {
+      lowConfBadge.style.display = "inline-block";
+      lowConfBadge.textContent = `⚠ ${lowConfCount} Low Conf`;
+    } else {
+      lowConfBadge.style.display = "none";
+    }
+  }
+
+  if (btnFilterFlagged) {
+    const hasAnyFlagged = segments.some(
+      (s) => (s.alignment_confidence !== null && s.alignment_confidence < 0.50) || (s.timing_outcome && s.timing_outcome.action !== "accept" && s.timing_outcome.action !== "fit")
+    );
+    btnFilterFlagged.style.display = hasAnyFlagged ? "inline-block" : "none";
+  }
+
+  let displaySegments = segments;
+  if (filterFlaggedOnly) {
+    displaySegments = segments.filter(
+      (s) => (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
+             (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite"))
+    );
+  }
+
+  // Preserve user edits if currently editing a textarea
+  const activeTextarea = document.activeElement && document.activeElement.classList.contains("target-text-editor")
+    ? document.activeElement
+    : null;
+  const activeSegId = activeTextarea ? activeTextarea.dataset.segId : null;
+  const activeValue = activeTextarea ? activeTextarea.value : null;
+
+  listEl.innerHTML = displaySegments.map((s) => {
+    const startS = (s.start_ms / 1000).toFixed(2);
+    const endS = (s.end_ms / 1000).toFixed(2);
+    const durS = ((s.end_ms - s.start_ms) / 1000).toFixed(2);
+
+    const hasOverride = !!s.manual_override;
+    const conf = s.alignment_confidence;
+    const isLowConf = conf !== null && conf !== undefined && conf < 0.50;
+    const timing = s.timing_outcome;
+
+    let cardClass = "segment-card";
+    if (hasOverride) cardClass += " is-approved";
+    else if (isLowConf) cardClass += " is-flagged";
+
+    // Badges
+    const badgesHtml = [];
+
+    // 1. Manual override
+    if (hasOverride) {
+      const origConf = s.manual_override.original_confidence != null ? s.manual_override.original_confidence.toFixed(2) : "N/A";
+      badgesHtml.push(`<span class="badge badge-approved" title="Manual audit approved by ${s.manual_override.approved_by || 'user'}: ${s.manual_override.reason || ''}">⚡ Manually Approved (conf: ${origConf})</span>`);
+    } else if (conf !== null && conf !== undefined) {
+      if (isLowConf) {
+        badgesHtml.push(`<span class="badge badge-danger badge-pulse" title="Below threshold MIN_ALIGNMENT_CONFIDENCE (0.50)">⚠ Alignment confidence: ${conf.toFixed(2)}</span>`);
+      } else {
+        badgesHtml.push(`<span class="badge badge-success" title="Alignment confidence score">✓ Confidence: ${conf.toFixed(2)}</span>`);
+      }
+    }
+
+    // 2. Timing outcome
+    if (timing) {
+      if (timing.action === "regenerate") {
+        badgesHtml.push(`<span class="badge badge-danger" title="Overlong >20%: requires TTS chunk regeneration">🔄 Action: Regenerate</span>`);
+      } else if (timing.action === "rewrite") {
+        badgesHtml.push(`<span class="badge badge-warning" title="Overlong 10-20%: requires Flash-Lite translation rewrite">✏ Action: Rewrite</span>`);
+      } else if (timing.action === "atempo") {
+        const ratio = timing.ratio ? timing.ratio.toFixed(2) : "1.05";
+        badgesHtml.push(`<span class="badge badge-info" title="Local atempo stretch applied">⏱ Atempo ${ratio}x</span>`);
+      } else {
+        badgesHtml.push(`<span class="badge badge-success" title="Source vs target timing fits safely (≤5%)">✓ Timing: Fit</span>`);
+      }
+    }
+
+    // 3. Chunk
+    const cid = s.chunk_id || "chunk-001";
+    const cCount = s.chunk_segment_count || 1;
+    badgesHtml.push(`<span class="badge" title="TTS Chunk covering this segment">Chunk #${cid} (${cCount} segs)</span>`);
+
+    const currentText = (s.id === activeSegId && activeValue !== null) ? activeValue : (s.target_text || "");
+
+    return `
+      <div class="${cardClass}" id="segment-card-${s.id}" data-id="${s.id}">
+        <div class="segment-card-header">
+          <div class="flex-align-gap">
+            <span class="segment-id-tag">Segment #${s.id}</span>
+            <span class="segment-time-tag">[${startS}s → ${endS}s] (${durS}s)</span>
+          </div>
+          <div class="segment-badges">
+            ${badgesHtml.join("")}
+          </div>
+        </div>
+        <div class="segment-grid">
+          <div class="source-box">
+            <span class="box-label">English Source Transcript</span>
+            <div class="source-text-content" dir="ltr">${escapeHtml(s.source_text || "")}</div>
+          </div>
+          <div class="target-box">
+            <span class="box-label">Persian Target Translation (Editable)</span>
+            <textarea
+              class="target-text-editor"
+              id="editor-${s.id}"
+              dir="rtl"
+              rows="3"
+              data-seg-id="${s.id}"
+              data-chunk-id="${cid}"
+              data-chunk-count="${cCount}"
+              data-original="${escapeHtml(s.target_text || "")}"
+              oninput="handleSegmentInput('${s.id}')"
+            >${escapeHtml(currentText)}</textarea>
+            <div class="chunk-quota-callout" id="quota-callout-${s.id}" style="display:none;">
+              <span>⚠️</span>
+              <span class="quota-msg">Editing this segment invalidates Chunk #${cid} (${cCount} segments) and will consume 1 TTS quota call on resume.</span>
+            </div>
+          </div>
+        </div>
+        <div class="segment-card-actions">
+          ${isLowConf && !hasOverride ? `
+            <button
+              type="button"
+              class="btn btn-sm btn-approve-alignment"
+              id="btn-override-${s.id}"
+              onclick="handleApproveAlignment('${s.id}')"
+              title="Audit this segment and accept the alignment past the quality gate"
+            >
+              ⚡ Approve &amp; Continue
+            </button>
+          ` : ""}
+          <button
+            type="button"
+            class="btn btn-sm btn-primary btn-save-segment"
+            id="btn-save-${s.id}"
+            onclick="handleSaveSegment('${s.id}')"
+            disabled
+          >
+            Save Translation
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost btn-seek-segment"
+            onclick="handleSeekSegment(${s.start_ms})"
+          >
+            ▶ Play Segment
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  // Restore focus if active
+  if (activeSegId) {
+    const restored = document.getElementById(`editor-${activeSegId}`);
+    if (restored) {
+      restored.focus();
+      handleSegmentInput(activeSegId);
+    }
+  }
+}
+
+/**
+ * Handle input in Persian target textarea: show quota impact and enable Save
+ */
+function handleSegmentInput(segId) {
+  const editor = document.getElementById(`editor-${segId}`);
+  const saveBtn = document.getElementById(`btn-save-${segId}`);
+  const callout = document.getElementById(`quota-callout-${segId}`);
+  if (!editor || !saveBtn || !callout) return;
+
+  const original = editor.dataset.original || "";
+  const current = editor.value;
+  const isChanged = original.trim() !== current.trim();
+
+  saveBtn.disabled = !isChanged;
+  callout.style.display = isChanged ? "flex" : "none";
+}
+
+/**
+ * Save edited translation text with targeted chunk invalidation
+ */
+async function handleSaveSegment(segId) {
+  if (!activeJobId) return;
+  const editor = document.getElementById(`editor-${segId}`);
+  const saveBtn = document.getElementById(`btn-save-${segId}`);
+  const callout = document.getElementById(`quota-callout-${segId}`);
+  if (!editor || !saveBtn) return;
+
+  const newText = editor.value.trim();
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving...";
+
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_text: newText }),
+    });
+    const data = await res.json();
+    if (res.ok && data.updated) {
+      editor.dataset.original = newText;
+      if (callout) callout.style.display = "none";
+      saveBtn.textContent = "Saved ✓";
+      setTimeout(() => {
+        saveBtn.textContent = "Save Translation";
+      }, 2000);
+      loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } else {
+      alert("Failed to save translation: " + (data.error || "Unknown error"));
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Translation";
+    }
+  } catch (err) {
+    console.error("Save segment error:", err);
+    alert("Error saving translation: " + err.message);
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Save Translation";
+  }
+}
+
+/**
+ * Manual override ("Approve & Continue") for low-confidence alignment gate
+ */
+async function handleApproveAlignment(segId) {
+  if (!activeJobId) return;
+  const reason = prompt(
+    "Enter approval note for manifest audit record (optional):",
+    "Audited in Studio player - speech pronunciation acceptable"
+  );
+  if (reason === null) return; // User cancelled prompt
+
+  const btn = document.getElementById(`btn-override-${segId}`);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Approving...";
+  }
+
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/override`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason || "Audited in Studio player" }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } else {
+      alert("Failed to record manual override: " + (data.error || "Unknown error"));
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⚡ Approve & Continue";
+      }
+    }
+  } catch (err) {
+    console.error("Override alignment error:", err);
+    alert("Error recording override: " + err.message);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⚡ Approve & Continue";
+    }
+  }
+}
+
+/**
+ * Seek player to segment start timestamp and play
+ */
+function handleSeekSegment(startMs) {
+  const video = document.getElementById("studio-video");
+  if (video) {
+    video.currentTime = startMs / 1000;
+    video.play().catch(() => {});
+  }
+}
+
+/**
+ * Highlight segment card and scroll into view when clicked on timeline
+ */
+function highlightAndScrollSegmentCard(segId) {
+  document.querySelectorAll(".segment-card").forEach((card) => {
+    card.classList.toggle("is-selected", card.dataset.id === segId);
+  });
+  const targetCard = document.getElementById(`segment-card-${segId}`);
+  if (targetCard) {
+    targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+/**
+ * Escape HTML to prevent injection
+ */
+function escapeHtml(str) {
+  if (!str) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+

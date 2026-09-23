@@ -769,3 +769,400 @@ select:focus {
   border-color: rgba(245, 158, 11, 0.3);
 }
 
+/* ==========================================================================
+   Phase 4a: Interactive Timeline & Waveform Visualizer
+   ========================================================================== */
+
+.timeline-waveform-card {
+  margin-top: 1rem;
+}
+
+.timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.725rem;
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.legend-color {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.legend-fit { background: rgba(16, 185, 129, 0.8); }
+.legend-atempo { background: rgba(59, 130, 246, 0.8); }
+.legend-repair { background: rgba(245, 158, 11, 0.8); }
+.legend-warning { background: rgba(239, 68, 68, 0.9); }
+.legend-approved { background: rgba(217, 119, 6, 0.9); border: 1px solid #fde68a; }
+
+.waveform-container {
+  position: relative;
+  width: 100%;
+  height: 74px;
+  background: rgba(10, 14, 26, 0.75);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  margin-top: 0.5rem;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.waveform-container canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.timeline-container {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  background: rgba(15, 20, 36, 0.6);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  margin-top: 0.4rem;
+  overflow: hidden;
+}
+
+.timeline-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: #f43f5e;
+  box-shadow: 0 0 6px #f43f5e;
+  pointer-events: none;
+  z-index: 15;
+  transition: left 0.08s linear;
+}
+
+.playhead::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -4px;
+  width: 10px;
+  height: 6px;
+  background: #f43f5e;
+  border-radius: 0 0 2px 2px;
+}
+
+.timeline-segment-block {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+  user-select: none;
+}
+
+.timeline-segment-block:hover {
+  transform: translateY(-2px);
+  z-index: 10;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+}
+
+.timeline-segment-block .block-content {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.675rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.timeline-segment-block.is-selected {
+  border: 2px solid #ffffff !important;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.6);
+  z-index: 12;
+}
+
+.timeline-segment-block.is-active-playing {
+  box-shadow: 0 0 8px rgba(99, 102, 241, 0.9);
+  border-color: #c7d2fe !important;
+}
+
+/* Timeline status variants */
+.block-fit {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+
+.block-atempo {
+  background: rgba(59, 130, 246, 0.22);
+  border: 1px solid rgba(59, 130, 246, 0.5);
+  color: #bfdbfe;
+}
+
+.block-rewrite {
+  background: rgba(245, 158, 11, 0.25);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.block-regenerate {
+  background: rgba(225, 29, 72, 0.28);
+  border: 1px solid rgba(225, 29, 72, 0.6);
+  color: #fecdd3;
+}
+
+.block-warning {
+  background: rgba(239, 68, 68, 0.35);
+  border: 1px solid rgba(239, 68, 68, 0.85);
+  color: #fee2e2;
+  animation: pulseBlock 2s infinite ease-in-out;
+}
+
+.block-approved {
+  background: rgba(217, 119, 6, 0.35);
+  border: 1px solid rgba(245, 158, 11, 0.85);
+  color: #fef3c7;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.4);
+}
+
+@keyframes pulseBlock {
+  0%, 100% { border-color: rgba(239, 68, 68, 0.85); }
+  50% { border-color: rgba(239, 68, 68, 0.35); }
+}
+
+/* ==========================================================================
+   Phase 4b: Transcript & Alignment Recovery Inspector
+   ========================================================================== */
+
+.transcript-inspector-card {
+  margin-top: 1rem;
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.quota-impact-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+  padding: 0.5rem 0.85rem;
+  border-radius: var(--radius-sm);
+  margin-bottom: 0.85rem;
+  font-size: 0.775rem;
+}
+
+.transcript-segments-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.segment-card {
+  background: rgba(14, 19, 32, 0.65);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem;
+  transition: all 0.15s ease-in-out;
+}
+
+.segment-card:hover {
+  background: rgba(20, 27, 45, 0.75);
+  border-color: rgba(99, 102, 241, 0.3);
+}
+
+.segment-card.is-flagged {
+  border-left: 4px solid #ef4444;
+  background: rgba(239, 68, 68, 0.04);
+}
+
+.segment-card.is-approved {
+  border-left: 4px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.segment-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 12px rgba(99, 102, 241, 0.25);
+}
+
+.segment-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.segment-id-tag {
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--text-main);
+}
+
+.segment-time-tag {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  font-family: monospace;
+}
+
+.segment-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.badge-approved {
+  background: rgba(217, 119, 6, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.badge-pulse {
+  animation: badgePulse 2s infinite;
+}
+
+@keyframes badgePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.75; transform: scale(0.97); }
+}
+
+.segment-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.85rem;
+}
+
+@media (max-width: 860px) {
+  .segment-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.source-box, .target-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.box-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.source-text-content {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.825rem;
+  line-height: 1.5;
+  color: #cbd5e1;
+  min-height: 52px;
+}
+
+.target-text-editor {
+  width: 100%;
+  background: rgba(10, 14, 26, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: #f8fafc;
+  resize: vertical;
+  min-height: 52px;
+  outline: none;
+  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+  direction: rtl;
+  text-align: right;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.target-text-editor:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+}
+
+.chunk-quota-callout {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 4px;
+  font-size: 0.75rem;
+  color: #fde68a;
+  animation: fadeIn 0.2s ease-in;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.segment-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+  padding-top: 0.45rem;
+}
+
+.btn-approve-alignment {
+  background: rgba(217, 119, 6, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  color: #fde68a;
+  font-size: 0.75rem;
+}
+
+.btn-approve-alignment:hover {
+  background: rgba(217, 119, 6, 0.35);
+  color: #fff;
+  border-color: #f59e0b;
+}
+
+.btn-seek-segment {
+  font-size: 0.75rem;
+}
+
+

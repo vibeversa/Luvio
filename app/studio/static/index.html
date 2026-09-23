@@ -51,13 +51,15 @@
               <label for="input-path">Source Video Path</label>
               <div class="input-with-action">
                 <input type="text" id="input-path" name="input_path" placeholder="e.g. videos/input.mp4" required autocomplete="off">
-                <button type="button" id="btn-pick-file" class="btn btn-secondary" title="Pick local video via native OS dialog">
+                <button type="button" id="btn-pick-file" class="btn btn-secondary" title="Pick local video via browser file picker (uploads to server)">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                   </svg>
                   Browse...
                 </button>
+                <input type="file" id="file-upload-input" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v" style="display:none">
               </div>
+              <div id="upload-status" class="dim mt-1" aria-live="polite"></div>
               <button type="button" id="btn-inspect" class="btn btn-ghost btn-sm mt-1" style="display:none;">
                 🔍 Inspect Media & Quota
               </button>
@@ -242,6 +244,58 @@
             </div>
           </div>
 
+          <!-- Interactive Timeline & Waveform Section (Phase 4a) -->
+          <div id="timeline-waveform-section" class="card glass-card timeline-waveform-card" style="display:none;">
+            <div class="card-header">
+              <div class="flex-align-gap">
+                <h3 class="section-title">Timeline &amp; Waveform</h3>
+                <span id="timeline-status-badge" class="badge">0 Segments</span>
+              </div>
+              <div class="timeline-legend">
+                <span class="legend-item"><span class="legend-color legend-fit"></span> Fit</span>
+                <span class="legend-item"><span class="legend-color legend-atempo"></span> Atempo</span>
+                <span class="legend-item"><span class="legend-color legend-repair"></span> Repair</span>
+                <span class="legend-item"><span class="legend-color legend-warning"></span> Low Conf (&lt;0.50)</span>
+                <span class="legend-item"><span class="legend-color legend-approved"></span> Approved</span>
+              </div>
+            </div>
+            <!-- Waveform Canvas -->
+            <div class="waveform-container" id="waveform-container" title="Click anywhere to seek video">
+              <canvas id="waveform-canvas" height="74"></canvas>
+              <div id="waveform-playhead" class="playhead"></div>
+            </div>
+            <!-- Timeline Segment Track -->
+            <div class="timeline-container" id="timeline-container">
+              <div id="timeline-track" class="timeline-track">
+                <!-- Proportional segment blocks rendered via timeline.js -->
+              </div>
+              <div id="timeline-playhead" class="playhead"></div>
+            </div>
+          </div>
+
+          <!-- Transcript & Alignment Inspector (Phase 4b) -->
+          <div id="transcript-inspector-section" class="card glass-card transcript-inspector-card" style="display:none;">
+            <div class="card-header">
+              <div class="flex-align-gap">
+                <h3 class="section-title">Transcript &amp; Alignment Inspector</h3>
+                <span id="inspector-count-badge" class="badge">0 Segments</span>
+              </div>
+              <div class="inspector-actions">
+                <span id="low-conf-badge" class="badge badge-warning" style="display:none;">0 Low Conf</span>
+                <button type="button" id="btn-filter-flagged" class="btn btn-ghost btn-sm" style="display:none;">
+                  Show Flagged Only
+                </button>
+              </div>
+            </div>
+            <div id="inspector-quota-banner" class="quota-impact-banner" style="display:none;">
+              <span class="quota-icon">⚡</span>
+              <span id="inspector-quota-text"></span>
+            </div>
+            <div id="transcript-segments-list" class="transcript-segments-list">
+              <!-- Rendered per-segment cards via studio.js -->
+            </div>
+          </div>
+
           <!-- Active Artifacts -->
           <div class="artifacts-section">
             <h3 class="section-title">Verified Artifacts</h3>
@@ -254,6 +308,8 @@
     </main>
   </div>
 
+  <script src="/static/waveform.js"></script>
+  <script src="/static/timeline.js"></script>
   <script src="/static/studio.js"></script>
 </body>
 </html>

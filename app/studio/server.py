@@ -12,6 +12,8 @@ import logging
 import mimetypes
 import os
 import queue
+import re
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -25,16 +27,63 @@ from app.studio.application import StudioApplication, StudioJobRequest
 logger = logging.getLogger("app.studio.server")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+UPLOAD_DIR_NAME = "uploads"
+UPLOAD_CHUNK_SIZE = 64 * 1024
+UPLOAD_MAX_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB guard against absurd uploads
 
-def pick_file_dialog() -> str | None:
-    """Open native OS file picker via Tkinter in a standalone window."""
+
+def sanitize_upload_filename(raw: str | None) -> str:
+    """Return a safe basename for an uploaded file (no directories, no reserved chars)."""
+    name = Path(raw or "").name.strip()
+    if not name or name in (".", ".."):
+        name = "upload.mp4"
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    name = name.strip(" .")
+    if not name or name in (".", ".."):
+        name = "upload.mp4"
+    # Keep filenames bounded while preserving the extension.
+    if len(name) > 128:
+        suffix = Path(name).suffix[:16]
+        stem = Path(name).stem[: 128 - len(suffix)]
+        name = f"{stem}{suffix}"
+    return name
+
+
+def unique_upload_path(upload_dir: Path, filename: str) -> Path:
+    """Resolve a non-colliding destination inside upload_dir."""
+    candidate = upload_dir / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    counter = 1
+    while True:
+        numbered = upload_dir / f"{stem}_{counter}{suffix}"
+        if not numbered.exists():
+            return numbered
+        counter += 1
+
+# Timeout (seconds) for the native OS file dialog. The dialog blocks the
+# handler thread while the user picks a file, so keep it bounded instead of
+# hanging the request forever.
+PICK_FILE_TIMEOUT_S = 120
+
+_PICKER_SUBPROCESS_CODE = """
+import json
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
     try:
-        import tkinter as tk
-        from tkinter import filedialog
-
-        root = tk.Tk()
         root.withdraw()
-        root.attributes("-topmost", True)
+        try:
+            root.wm_attributes("-topmost", 1)
+        except Exception:
+            pass
+        try:
+            root.update()
+        except Exception:
+            pass
         file_path = filedialog.askopenfilename(
             title="Select Video File for Dubbing",
             filetypes=[
@@ -42,11 +91,70 @@ def pick_file_dialog() -> str | None:
                 ("All files", "*.*"),
             ],
         )
-        root.destroy()
-        return file_path if file_path else None
+        print(json.dumps({"path": file_path if file_path else None}))
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+except Exception as e:
+    print(json.dumps({"path": None, "error": str(e)}))
+"""
+
+
+def pick_file_dialog_detailed(timeout: int = PICK_FILE_TIMEOUT_S) -> tuple[str | None, str | None]:
+    """Open native OS file picker in a helper subprocess.
+
+    Tkinter must run on a process main thread; calling ``tk.Tk()`` directly
+    from a ``ThreadingHTTPServer`` worker thread hangs or raises on Windows.
+    Running it in a short-lived subprocess isolates the event loop.
+
+    Returns ``(path, error)`` where ``path`` is the selected file (or None
+    when the user cancelled) and ``error`` is a human-readable message when
+    the dialog itself could not be shown.
+    """
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _PICKER_SUBPROCESS_CODE],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"File dialog timed out after {timeout}s (no file selected)"
     except Exception as exc:
-        logger.warning("Tkinter file dialog failed: %s", exc)
-        return None
+        logger.warning("File picker subprocess failed: %s", exc)
+        return None, f"Could not launch file picker: {exc}"
+
+    stdout = (proc.stdout or "").strip()
+    if stdout:
+        try:
+            last_line = [ln for ln in stdout.splitlines() if ln.strip()][-1]
+            data = json.loads(last_line)
+        except Exception as exc:
+            logger.warning("File picker returned unparseable output: %s", exc)
+            return None, f"File picker returned unreadable output: {exc}"
+        if data.get("error"):
+            logger.warning("File picker dialog failed: %s", data["error"])
+            return None, str(data["error"])
+        picked = data.get("path")
+        return (picked if picked else None), None
+
+    stderr = (proc.stderr or "").strip()
+    detail = stderr[-500:] if stderr else f"picker exited with code {proc.returncode}"
+    logger.warning("File picker produced no output: %s", detail)
+    return None, f"Could not open file picker ({detail})"
+
+
+def pick_file_dialog() -> str | None:
+    """Open native OS file picker via Tkinter in a helper subprocess.
+
+    Kept for backwards compatibility; returns the selected path or None when
+    the user cancels or the dialog is unavailable. Use
+    :func:`pick_file_dialog_detailed` when the caller needs the error reason.
+    """
+    selected, _ = pick_file_dialog_detailed()
+    return selected
 
 
 class StudioRequestHandler(SimpleHTTPRequestHandler):
@@ -141,6 +249,16 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
+            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "impact":  # /api/jobs/<job_id>/segments/<seg_id>/impact
+                job_id = parts[2]
+                segment_id = parts[4]
+                try:
+                    impact = self.studio_app.get_segment_chunk_impact(job_id, segment_id)
+                    self._send_json(impact)
+                except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
             if len(parts) == 4 and parts[3] == "events":  # /api/jobs/<job_id>/events (SSE)
                 job_id = parts[2]
                 self._handle_sse(job_id)
@@ -179,10 +297,29 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/upload":
+            self._handle_upload(query)
+            return
 
         if path == "/api/pick-file":
-            selected = pick_file_dialog()
-            self._send_json({"path": selected})
+            try:
+                selected, error = pick_file_dialog_detailed()
+            except Exception as exc:
+                logger.exception("File picker failed: %s", exc)
+                self._send_json(
+                    {"path": None, "error": str(exc)},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+                return
+            if error:
+                self._send_json(
+                    {"path": None, "error": error},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+                return
+            self._send_json({"path": selected, "cancelled": selected is None})
             return
 
         if path == "/api/jobs":
@@ -239,6 +376,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 
+            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "override":  # /api/jobs/<job_id>/segments/<seg_id>/override
+                job_id = parts[2]
+                segment_id = parts[4]
+                body = self._read_json_body()
+                reason = body.get("reason", "Manually approved in Studio")
+                try:
+                    record = self.studio_app.override_alignment(job_id, segment_id, reason=reason)
+                    self._send_json({"ok": True, "override": record})
+                except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
             if len(parts) == 5 and parts[3] == "segments":  # /api/jobs/<job_id>/segments/<seg_id>
                 job_id = parts[2]
                 segment_id = parts[4]
@@ -249,7 +398,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     return
                 try:
                     ok = self.studio_app.update_segment_text(job_id, segment_id, target_text)
-                    self._send_json({"updated": ok, "job_id": job_id, "segment_id": segment_id})
+                    impact = self.studio_app.get_segment_chunk_impact(job_id, segment_id)
+                    self._send_json({
+                        "updated": ok,
+                        "job_id": job_id,
+                        "segment_id": segment_id,
+                        "impact": impact,
+                    })
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
@@ -272,6 +427,105 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
+
+    def _handle_upload(self, query: dict[str, list[str]]) -> None:
+        """Accept a raw binary video upload (browser file picker).
+
+        Always sends a JSON response unless the client already went away, so
+        the browser never sees a bare connection drop as "Network error".
+        """
+        try:
+            self._do_handle_upload(query)
+        except (BrokenPipeError, ConnectionResetError):
+            logger.warning("Upload client went away before response could be sent")
+        except Exception as exc:
+            logger.exception("Upload failed: %s", exc)
+            try:
+                self._send_error_json(
+                    f"Upload failed: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR
+                )
+            except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
+                pass
+
+    def _do_handle_upload(self, query: dict[str, list[str]]) -> None:
+        """Accept a raw binary video upload (browser file picker).
+
+        The browser cannot share a real filesystem path with the server, so the
+        Studio UI uploads the picked file here. Expects the raw file bytes as
+        the request body with ``?filename=<original name>``. Streams to disk in
+        chunks to support large videos without buffering in memory.
+        """
+        raw_name = (query.get("filename") or [""])[0]
+        if not raw_name:
+            # Fall back to Content-Disposition: attachment; filename="..."
+            disposition = self.headers.get("Content-Disposition", "")
+            match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', disposition)
+            if match:
+                raw_name = urllib.parse.unquote(match.group(1).strip())
+        filename = sanitize_upload_filename(raw_name or "upload.mp4")
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            content_length = 0
+        if content_length <= 0:
+            self._send_error_json("Missing or empty upload body (Content-Length required)")
+            return
+        if content_length > UPLOAD_MAX_BYTES:
+            self._send_error_json(
+                f"Upload too large ({content_length} bytes, limit {UPLOAD_MAX_BYTES})",
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            )
+            return
+
+        logger.info("Upload started: %s (%d bytes)", filename, content_length)
+
+        try:
+            upload_dir = Path(self.studio_app.base_dir) / UPLOAD_DIR_NAME
+            upload_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            logger.exception("Could not create upload dir: %s", exc)
+            self._send_error_json(
+                f"Could not prepare upload directory: {exc}",
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        dest = unique_upload_path(upload_dir, filename)
+        remaining = content_length
+        try:
+            with open(dest, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK_SIZE, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            logger.warning("Upload connection aborted for %s: %s", filename, exc)
+            try:
+                if dest.exists():
+                    dest.unlink()
+            except OSError:
+                pass
+            return
+
+        if remaining != 0:
+            try:
+                if dest.exists():
+                    dest.unlink()
+            except OSError:
+                pass
+            self._send_error_json("Incomplete upload body (connection truncated)")
+            return
+
+        try:
+            size = dest.stat().st_size
+        except OSError as exc:
+            self._send_error_json(f"Upload saved but unreadable: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        logger.info("Upload saved: %s (%d bytes)", dest, size)
+        self._send_json({"path": str(dest.resolve()), "filename": dest.name, "size": size})
 
     def _serve_static_file(self, target: Path) -> None:
         mime, _ = mimetypes.guess_type(str(target))
@@ -448,6 +702,8 @@ def run_studio_server(
     open_browser: bool = True,
 ) -> None:
     """Run the Studio Web server with main-thread asyncio event loop."""
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 

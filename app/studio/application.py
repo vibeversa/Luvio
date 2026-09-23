@@ -308,7 +308,7 @@ class StudioApplication:
         }
 
     def get_segments(self, job_id: str, base_dir: Path | None = None) -> list[dict[str, Any]]:
-        """Get per-segment transcript and alignment details."""
+        """Get per-segment transcript and alignment details enriched with chunk and timing data."""
         job_dir = self.get_job_dir(job_id, base_dir)
         project = load_project(job_dir)
         if not project:
@@ -324,10 +324,61 @@ class StudioApplication:
             except Exception as exc:
                 logger.debug("Failed reading segment-timing.json: %s", exc)
 
+        manifest = None
+        manifest_file = job_dir / "manifest.json"
+        if manifest_file.exists():
+            try:
+                manifest = v2manifest.load_manifest(job_dir)
+            except Exception:
+                manifest = None
+
+        overrides_by_seg: dict[str, Any] = {}
+        if manifest and hasattr(manifest, "manual_overrides"):
+            for ov in manifest.manual_overrides:
+                if ov.get("stage") == "ALIGNED":
+                    overrides_by_seg[ov.get("segment_id")] = ov
+
+        error_conf_by_seg: dict[str, float] = {}
+        if manifest and manifest.error:
+            for match in re.finditer(r"(\w+)\((\d+\.\d+)\)", manifest.error):
+                try:
+                    error_conf_by_seg[match.group(1)] = float(match.group(2))
+                except ValueError:
+                    pass
+
+        from app.tts.chunking import plan_chunks
+        chunks = plan_chunks(project.segments)
+        chunk_map: dict[str, tuple[str, int]] = {}
+        for c in chunks:
+            for sid in c.segments:
+                chunk_map[sid] = (c.chunk_id, len(c.segments))
+
         segments_data: list[dict[str, Any]] = []
         for s in project.segments:
             seg_wav = job_dir / "alignment" / "segments" / f"{s.id}.wav"
             has_audio = seg_wav.is_file() and seg_wav.stat().st_size > 44
+            cid, c_count = chunk_map.get(s.id, ("unknown", 1))
+
+            conf = getattr(s, "alignment_confidence", None)
+            if conf is None:
+                conf = error_conf_by_seg.get(s.id)
+
+            raw_timing = timing_map.get(s.id)
+            timing_outcome = None
+            if raw_timing:
+                action = raw_timing.get("action", "fit")
+                ratio = raw_timing.get("forced_ratio")
+                if ratio is None and action == "atempo":
+                    src = raw_timing.get("source_ms", 0)
+                    tgt = raw_timing.get("target_ms", 0)
+                    ratio = (tgt / src) if src > 0 else 1.0
+                timing_outcome = {
+                    "action": action,
+                    "ratio": round(ratio, 3) if ratio is not None else None,
+                    "source_ms": raw_timing.get("source_ms"),
+                    "target_ms": raw_timing.get("target_ms"),
+                }
+
             seg_info = {
                 "id": s.id,
                 "start_ms": s.start_ms,
@@ -336,23 +387,79 @@ class StudioApplication:
                 "source_text": s.source_text,
                 "target_text": s.target_text or "",
                 "status": s.status.value if hasattr(s.status, "value") else str(s.status),
+                "target_audio_start_ms": getattr(s, "target_audio_start_ms", None),
+                "target_audio_end_ms": getattr(s, "target_audio_end_ms", None),
                 "target_audio_duration_ms": s.target_audio_duration_ms,
-                "timing": timing_map.get(s.id),
+                "chunk_id": cid,
+                "chunk_segment_count": c_count,
+                "alignment_confidence": conf,
+                "timing": raw_timing,
+                "timing_outcome": timing_outcome,
+                "manual_override": overrides_by_seg.get(s.id),
                 "has_audio": has_audio,
             }
             segments_data.append(seg_info)
         return segments_data
 
+    def get_segment_chunk_impact(
+        self, job_id: str, segment_id: str, base_dir: Path | None = None
+    ) -> dict[str, Any]:
+        """Compute the TTS chunk and quota impact of editing a segment."""
+        job_dir = self.get_job_dir(job_id, base_dir)
+        project = load_project(job_dir)
+        if not project or not project.segments:
+            return {
+                "segment_id": segment_id,
+                "chunk_id": "chunk-001",
+                "segments": [segment_id],
+                "segment_count": 1,
+                "quota_cost": 1,
+                "warning": "Editing this segment invalidates Chunk #chunk-001 (1 segments) and will consume 1 TTS quota call on resume.",
+            }
+
+        from app.tts.chunking import plan_chunks
+        chunks = plan_chunks(project.segments)
+        target_chunk = None
+        for c in chunks:
+            if segment_id in c.segments:
+                target_chunk = c
+                break
+
+        if target_chunk:
+            cid = target_chunk.chunk_id
+            count = len(target_chunk.segments)
+            return {
+                "segment_id": segment_id,
+                "chunk_id": cid,
+                "segments": target_chunk.segments,
+                "segment_count": count,
+                "quota_cost": 1,
+                "warning": (
+                    f"Editing this segment invalidates Chunk #{cid} ({count} segments) "
+                    f"and will consume 1 TTS quota call on resume."
+                ),
+            }
+
+        return {
+            "segment_id": segment_id,
+            "chunk_id": "chunk-001",
+            "segments": [segment_id],
+            "segment_count": 1,
+            "quota_cost": 1,
+            "warning": "Editing this segment invalidates its TTS chunk and will consume 1 TTS quota call on resume.",
+        }
+
     def update_segment_text(
         self, job_id: str, segment_id: str, target_text: str, base_dir: Path | None = None
     ) -> bool:
-        """Update target translation text for a segment and persist to project.json & translation.json."""
+        """Update target translation text for a segment, surgically invalidate its TTS chunk, and persist."""
         job_dir = self.get_job_dir(job_id, base_dir)
         project = load_project(job_dir)
         if not project:
             raise FileNotFoundError(f"Project for job {job_id} not found")
 
         from app.domain.enums import SegmentStatus
+        from app.tts.chunking import plan_chunks
 
         updated = False
         for s in project.segments:
@@ -378,7 +485,36 @@ class StudioApplication:
             except Exception as exc:
                 logger.warning("Failed to update translation.json: %s", exc)
 
-        # Invalidate downstream stages if TTS/mixing has already run so audio never goes silently stale
+        # Invalidate ONLY the specific chunk covering this segment in tts/
+        chunks = plan_chunks(project.segments)
+        target_chunk = next((c for c in chunks if segment_id in c.segments), None)
+        if target_chunk:
+            tts_dir = job_dir / "tts"
+            if tts_dir.is_dir():
+                chunk_wav = tts_dir / f"{target_chunk.chunk_id}.wav"
+                chunk_key = tts_dir / f"{target_chunk.chunk_id}.key"
+                if chunk_wav.exists():
+                    try:
+                        chunk_wav.unlink()
+                        logger.info("Invalidated chunk wav %s for segment %s", chunk_wav.name, segment_id)
+                    except OSError as exc:
+                        logger.warning("Could not delete chunk wav %s: %s", chunk_wav, exc)
+                if chunk_key.exists():
+                    try:
+                        chunk_key.unlink()
+                        logger.info("Invalidated chunk key %s for segment %s", chunk_key.name, segment_id)
+                    except OSError as exc:
+                        logger.warning("Could not delete chunk key %s: %s", chunk_key, exc)
+
+        # Invalidate per-segment alignment audio if present
+        seg_wav = job_dir / "alignment" / "segments" / f"{segment_id}.wav"
+        if seg_wav.exists():
+            try:
+                seg_wav.unlink()
+            except OSError:
+                pass
+
+        # Invalidate downstream stages so pipeline progression triggers re-synthesis of the invalid chunk
         manifest_file = job_dir / "manifest.json"
         if manifest_file.exists():
             manifest = v2manifest.load_manifest(job_dir)
@@ -386,12 +522,18 @@ class StudioApplication:
             if any(st in manifest.completed_stages for st in downstream_stages):
                 prune_stages(manifest, "TTS_PARTIAL")
                 v2manifest.save_manifest(job_dir, manifest)
-                logger.info("Pruned stages from TTS_PARTIAL onwards for job %s due to segment %s edit", job_id, segment_id)
+                logger.info(
+                    "Pruned stages from TTS_PARTIAL onwards for job %s due to segment %s edit (chunk %s)",
+                    job_id,
+                    segment_id,
+                    target_chunk.chunk_id if target_chunk else "unknown",
+                )
                 self.emit_event(job_id, {
                     "type": "stages_invalidated",
                     "job_id": job_id,
                     "from_stage": "TTS_PARTIAL",
                     "reason": f"Segment {segment_id} text was modified",
+                    "invalidated_chunk": target_chunk.chunk_id if target_chunk else None,
                 })
 
         self.emit_event(job_id, {
@@ -399,8 +541,60 @@ class StudioApplication:
             "job_id": job_id,
             "segment_id": segment_id,
             "target_text": target_text,
+            "chunk_id": target_chunk.chunk_id if target_chunk else None,
         })
         return True
+
+    def override_alignment(
+        self,
+        job_id: str,
+        segment_id: str,
+        reason: str = "Manually approved in Studio",
+        base_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Record an explicit, durable manual override for a low-confidence alignment gate."""
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} manifest not found")
+
+        project = load_project(job_dir)
+        orig_conf = None
+        if project:
+            for s in project.segments:
+                if s.id == segment_id:
+                    orig_conf = getattr(s, "alignment_confidence", None)
+                    break
+
+        manifest = v2manifest.load_manifest(job_dir)
+        if orig_conf is None and manifest.error:
+            m = re.search(rf"{segment_id}\((\d+\.\d+)\)", manifest.error)
+            if m:
+                try:
+                    orig_conf = float(m.group(1))
+                except ValueError:
+                    orig_conf = None
+
+        record = v2manifest.add_manual_override(
+            job_dir=job_dir,
+            stage="ALIGNED",
+            segment_id=segment_id,
+            original_confidence=orig_conf,
+            approved_by="user",
+            reason=reason,
+        )
+
+        self.emit_event(job_id, {
+            "type": "manual_override_added",
+            "job_id": job_id,
+            "override": record,
+        })
+        logger.info(
+            "Added manual override for job %s, segment %s (orig_conf: %s)",
+            job_id,
+            segment_id,
+            orig_conf,
+        )
+        return record
 
     def inspect_media(self, input_path: Path | str) -> dict[str, Any]:
         """Inspect media file and evaluate quota requirements + warnings before starting."""
@@ -514,9 +708,27 @@ class StudioApplication:
         self._active_tasks[job_id] = task
         logger.info("Job %s started in background task", job_id)
 
-        # Allow initial manifest creation
-        time.sleep(0.05)
-        return self.get_status(job_id, base_dir)
+        # Wait for initial manifest creation. If the background task dies
+        # first, surface its real error instead of a misleading "not found".
+        deadline = time.time() + 10.0
+        while True:
+            try:
+                return self.get_status(job_id, base_dir)
+            except FileNotFoundError:
+                exc: BaseException | None = None
+                try:
+                    if task.done():
+                        exc = task.exception()
+                except Exception as poll_exc:  # e.g. CancelledError from a cancelled task
+                    exc = poll_exc
+                if exc is not None:
+                    raise RuntimeError(f"Job {job_id} failed to start: {exc}") from exc
+                if time.time() >= deadline:
+                    raise FileNotFoundError(
+                        f"Job {job_id} manifest was not created within 10s "
+                        f"in {base_dir}"
+                    )
+                time.sleep(0.1)
 
     def resume_job(self, job_id: str, force_stage: str | None = None, base_dir: Path | None = None) -> dict[str, Any]:
         """Resume an existing job, optionally forcing re-run from a specific stage."""

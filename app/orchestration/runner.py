@@ -544,8 +544,28 @@ async def run_studio_job(
         timings = align_segments(
             [(s.id, s.target_text or "") for s in ctx.project.segments], words
         )
+        timing_by_id = {t.segment_id: t for t in timings}
+        for seg in ctx.project.segments:
+            t = timing_by_id.get(seg.id)
+            if t:
+                seg.target_audio_start_ms = t.start_ms
+                seg.target_audio_end_ms = t.end_ms
+                seg.alignment_confidence = t.confidence
+        save_project(job_dir, ctx.project)
+
+        manifest_now = v2manifest.load_manifest(job_dir)
+        overridden_ids = {
+            ov["segment_id"]
+            for ov in getattr(manifest_now, "manual_overrides", [])
+            if ov.get("stage") == "ALIGNED"
+        }
+
         MIN_ALIGNMENT_CONFIDENCE = 0.50
-        bad = [t for t in timings if t.end_ms <= t.start_ms or t.confidence < MIN_ALIGNMENT_CONFIDENCE]
+        bad = [
+            t for t in timings
+            if (t.end_ms <= t.start_ms or t.confidence < MIN_ALIGNMENT_CONFIDENCE)
+            and t.segment_id not in overridden_ids
+        ]
         if bad:
             raise AlignmentQualityError(
                 "Low-confidence target alignment for: "

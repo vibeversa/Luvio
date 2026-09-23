@@ -45,6 +45,7 @@ class JobManifest:
     completed_stages: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
     stage_artifacts: dict[str, dict[str, str]] = field(default_factory=dict)
+    manual_overrides: list[dict[str, Any]] = field(default_factory=list)
     failed_stage: str | None = None
     error: str | None = None
     created_at: float = field(default_factory=time.time)
@@ -68,6 +69,7 @@ class JobManifest:
             completed_stages=list(data.get("completed_stages", [])),
             artifacts=dict(data.get("artifacts", {})),
             stage_artifacts=dict(data.get("stage_artifacts", {})),
+            manual_overrides=list(data.get("manual_overrides", [])),
             failed_stage=data.get("failed_stage"),
             error=data.get("error"),
             created_at=float(data.get("created_at", 0.0)),
@@ -159,6 +161,33 @@ def load_manifest(job_dir: Path) -> JobManifest:
     return JobManifest.from_dict(
         json.loads(manifest_path(job_dir).read_text(encoding="utf-8"))
     )
+
+
+def add_manual_override(
+    job_dir: Path,
+    stage: str,
+    segment_id: str,
+    original_confidence: float | None = None,
+    approved_by: str = "user",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Persist a durable manual override to the manifest when a user approves a segment."""
+    manifest = load_manifest(job_dir)
+    override_record = {
+        "stage": stage,
+        "segment_id": segment_id,
+        "original_confidence": original_confidence,
+        "approved_at": time.time(),
+        "approved_by": approved_by,
+        "reason": reason,
+    }
+    manifest.manual_overrides = [
+        o for o in manifest.manual_overrides
+        if not (o.get("stage") == stage and o.get("segment_id") == segment_id)
+    ]
+    manifest.manual_overrides.append(override_record)
+    save_manifest(job_dir, manifest)
+    return override_record
 
 
 _stage_listeners: list[Callable[[Path, str, JobManifest], None]] = []
