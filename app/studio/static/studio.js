@@ -642,7 +642,6 @@ function updateJobView(job) {
   // Update Stepper
   const completedSet = new Set(job.completed_stages || []);
   const currentStatus = job.status;
-  const isFailed = job.status === "FAILED";
 
   const stepperEl = document.getElementById("stage-stepper");
   stepperEl.innerHTML = PIPELINE_STAGES.map((stage, idx) => {
