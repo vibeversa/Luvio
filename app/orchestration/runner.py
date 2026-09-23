@@ -542,6 +542,8 @@ async def run_studio_job(
             for s in ctx.project.segments
         }
 
+        total_ms = v2manifest.load_manifest(job_dir).source_duration_ms or None
+
         # Step 1: Detect overlong segments that would be truncated by subsequent segments
         overlong: list[tuple[DubbingSegment, int, int]] = []
         for i, seg in enumerate(ctx.project.segments):
@@ -555,11 +557,21 @@ async def run_studio_job(
             seg.target_audio_end_ms = actual_dur
 
             next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
-            available_ms = (next_start - seg.start_ms) if next_start else seg.source_duration_ms
-            budget_ms = min(seg.source_duration_ms, available_ms)
+            available_ms = (
+                (next_start - seg.start_ms)
+                if next_start
+                else ((total_ms - seg.start_ms) if total_ms and total_ms > seg.start_ms else seg.source_duration_ms)
+            )
+            safe_window = max(500, available_ms - 30)
 
-            # Flag if audio exceeds budget by > 15% (needs concise re-translation & re-dub)
-            if actual_dur > budget_ms * 1.15:
+            # Ultra-short segments (< 400ms source or <= 500ms actual) cannot be meaningfully condensed by LLM
+            if seg.source_duration_ms < 400 or actual_dur <= 500:
+                continue
+
+            target_budget = max(500, min(safe_window, max(seg.source_duration_ms, int(seg.source_duration_ms * 1.15))))
+            # Flag if audio exceeds safe collision window or source duration by > 15%
+            if actual_dur > safe_window or actual_dur > target_budget * 1.15:
+                budget_ms = max(500, min(safe_window, seg.source_duration_ms))
                 overlong.append((seg, actual_dur, budget_ms))
 
         # Step 2: Concise Re-translation & Re-dubbing (User Ideas 2 & 3)
@@ -594,24 +606,45 @@ async def run_studio_job(
                 # Re-synthesize each condensed segment
                 for seg, old_dur, budget_ms in overlong:
                     new_text = repaired_items.get(seg.id)
-                    if not new_text:
+                    if not new_text or new_text.strip() == (seg.target_text or "").strip():
                         continue
+                    old_text = seg.target_text
                     seg.target_text = new_text
                     out_wav = aligned_dir / f"{seg.id}.wav"
-                    await tts_provider.synthesize_chunk([seg], ctx.voice, out_wav)
-                    new_dur = wav_duration_ms(out_wav)
-                    seg.target_audio_start_ms = 0
-                    seg.target_audio_end_ms = new_dur
-                    src_by_id[seg.id] = out_wav
-                    logger.info("Re-dubbed segment %s: %d ms -> %d ms (budget: %d ms)", seg.id, old_dur, new_dur, budget_ms)
+                    tmp_wav = aligned_dir / f"{seg.id}.condensed.tmp.wav"
+                    try:
+                        await tts_provider.synthesize_chunk([seg], ctx.voice, tmp_wav)
+                        new_dur = wav_duration_ms(tmp_wav)
+                        if new_dur < old_dur:
+                            tmp_wav.replace(out_wav)
+                            seg.target_audio_start_ms = 0
+                            seg.target_audio_end_ms = new_dur
+                            src_by_id[seg.id] = out_wav
+                            logger.info(
+                                "Re-dubbed segment %s shortened: %d ms -> %d ms (budget: %d ms)",
+                                seg.id, old_dur, new_dur, budget_ms,
+                            )
+                        else:
+                            seg.target_text = old_text
+                            if tmp_wav.exists():
+                                tmp_wav.unlink()
+                            logger.warning(
+                                "Re-dubbed segment %s did not shorten audio (%d ms -> %d ms); keeping original",
+                                seg.id, old_dur, new_dur,
+                            )
+                    except Exception as redub_err:
+                        seg.target_text = old_text
+                        if tmp_wav.exists():
+                            tmp_wav.unlink()
+                        logger.warning("Re-dubbing segment %s failed: %s; keeping original", seg.id, redub_err)
             except Exception as exc:
                 logger.warning("Concise re-translation batch failed: %s; falling back to atempo fit", exc)
 
         MAX_SAFE_ATEMPO = 1.30
+        MAX_FALLBACK_ATEMPO = 1.50
 
         # Step 3: Plan timings with exact collision-avoiding stretch ratios
         timings: list[SegmentTiming] = []
-        impossible: list[str] = []
         for i, seg in enumerate(ctx.project.segments):
             seg_src = src_by_id.get(seg.id)
             actual_dur = (
@@ -620,12 +653,26 @@ async def run_studio_job(
                 else (seg.target_audio_duration_ms or seg.source_duration_ms)
             )
             next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
-            available_ms = (next_start - seg.start_ms) if next_start else seg.source_duration_ms
-            budget_ms = max(500, min(seg.source_duration_ms, available_ms - 30))
+            available_ms = (
+                (next_start - seg.start_ms)
+                if next_start
+                else ((total_ms - seg.start_ms) if total_ms and total_ms > seg.start_ms else seg.source_duration_ms)
+            )
+            collision_budget_ms = max(500, available_ms - 30)
+            budget_ms = max(500, min(collision_budget_ms, max(seg.source_duration_ms, int(seg.source_duration_ms * 1.15))))
 
             base_plan = plan_timing(seg.id, seg.source_duration_ms, actual_dur)
             if actual_dur <= budget_ms:
-                timing = base_plan
+                if base_plan.action in ("accept", "atempo"):
+                    timing = base_plan
+                else:
+                    timing = SegmentTiming(
+                        segment_id=seg.id,
+                        source_ms=seg.source_duration_ms,
+                        target_ms=actual_dur,
+                        deviation=base_plan.deviation,
+                        action="accept",
+                    )
             else:
                 required_ratio = actual_dur / max(1, budget_ms)
                 if required_ratio <= MAX_SAFE_ATEMPO:
@@ -638,25 +685,23 @@ async def run_studio_job(
                         forced_ratio=required_ratio,
                     )
                 else:
+                    collision_ratio = actual_dur / max(1, collision_budget_ms)
+                    applied_ratio = min(max(required_ratio, collision_ratio), MAX_FALLBACK_ATEMPO)
+                    logger.warning(
+                        "Segment %s exceeds safe atempo ratio (required=%.2fx, collision_ratio=%.2fx); applying bounded speedup %.2fx",
+                        seg.id, required_ratio, collision_ratio, applied_ratio,
+                    )
                     timing = SegmentTiming(
                         segment_id=seg.id,
                         source_ms=seg.source_duration_ms,
                         target_ms=actual_dur,
                         deviation=base_plan.deviation,
-                        action="regenerate",
+                        action="atempo",
+                        forced_ratio=applied_ratio,
                     )
-                    impossible.append(seg.id)
             timings.append(timing)
 
         save_timings(timings, job_dir / "mix" / "segment-timing.json")
-
-        if impossible:
-            from app.errors import TimingOverflowError
-
-            raise TimingOverflowError(
-                "Segments still exceed safe timing limits after repair: "
-                + ", ".join(impossible)
-            )
 
         # Step 4: Fit segments with atempo so they finish before next segment
         fitted = await run_blocking(
@@ -666,7 +711,7 @@ async def run_studio_job(
             src_by_id,
             job_dir / "mix" / "fitted",
             enforce_fit=True,
-            max_safe_speedup=MAX_SAFE_ATEMPO,
+            max_safe_speedup=MAX_FALLBACK_ATEMPO,
         )
         for seg in ctx.project.segments:
             seg.generated_audio_path = str(fitted[seg.id])

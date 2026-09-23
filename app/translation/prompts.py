@@ -134,7 +134,7 @@ def build_condense_payload(
     items = []
     for f in flagged:
         dur_ms = int(f.get("target_duration_ms", f.get("source_duration_ms", 2000)) or 2000)
-        max_words = max(3, int((dur_ms / 1000.0) * 2.3))
+        max_words = max(1, int((dur_ms / 1000.0) * 2.3))
         items.append(
             {
                 "id": str(f.get("id")),

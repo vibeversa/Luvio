@@ -158,7 +158,7 @@ def _exit_for_error(e: Exception) -> "NoReturn":
         FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError,
         GeminiError, AuthenticationError, InvalidModelError, RateLimitError,
         QuotaExceededError, SessionError, ConnectionError, InvalidAudioError,
-        OutputError,
+        OutputError, TimingOverflowError,
     )
 
     if isinstance(e, ConfigurationError):
@@ -177,6 +177,9 @@ def _exit_for_error(e: Exception) -> "NoReturn":
     elif isinstance(e, OutputError):
         print(f"Output error: {e}", file=sys.stderr)
         sys.exit(ExitCode.OUTPUT_ERROR)
+    elif isinstance(e, TimingOverflowError):
+        print(f"Timing error: {e}", file=sys.stderr)
+        sys.exit(ExitCode.INTERNAL_ERROR)
     else:
         print(f"Internal error: {e}", file=sys.stderr)
         sys.exit(ExitCode.INTERNAL_ERROR)

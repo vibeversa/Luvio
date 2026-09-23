@@ -165,3 +165,240 @@ async def test_timing_rewrite_flow_execution(tmp_path: Path):
     with wave.open(str(aligned_dir / "S0001.wav"), "rb") as w:
         new_dur = w.getnframes() / float(w.getframerate())
     assert new_dur == pytest.approx(1.8, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path):
+    """Verify that a 100ms segment (like S0006) is not blown up and does not raise TimingOverflowError."""
+    import shutil
+    import subprocess
+    from app.orchestration.runner import StudioContext, run_studio_job, save_project
+    from app.orchestration.manifest import create_job, mark_stage_complete
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not found")
+
+    src_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [ffmpeg_bin, "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=30",
+         "-f", "lavfi", "-i", "sine=frequency=1000:duration=3",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "128k",
+         "-y", str(src_video)],
+        capture_output=True,
+    )
+
+    s1 = DubbingSegment(
+        id="S0001",
+        start_ms=0,
+        end_ms=2000,
+        speaker_id="spk_0",
+        source_text="Normal segment",
+        target_text="بخش نرمال",
+        target_audio_start_ms=0,
+        target_audio_end_ms=2200,
+    )
+    s2 = DubbingSegment(
+        id="S0002",
+        start_ms=2100,
+        end_ms=2200,  # 100ms source segment!
+        speaker_id="spk_0",
+        source_text="This",
+        target_text="این",
+        target_audio_start_ms=0,
+        target_audio_end_ms=400,  # 400ms actual audio
+    )
+
+    project = DubbingProject(project_id="test-short", source_media=str(src_video), segments=[s1, s2])
+    base = tmp_path
+    job_dir = base / "jobs" / "test-short"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    aligned_dir = job_dir / "alignment" / "segments"
+    aligned_dir.mkdir(parents=True, exist_ok=True)
+
+    _write_wav(aligned_dir / "S0001.wav", 2.2)
+    _write_wav(aligned_dir / "S0002.wav", 0.4)
+
+    (job_dir / "source").mkdir(parents=True, exist_ok=True)
+    _write_wav(job_dir / "source" / "audio.wav", 2.5)
+    (job_dir / "transcript").mkdir(parents=True, exist_ok=True)
+    (job_dir / "transcript" / "words.json").write_text("{}", encoding="utf-8")
+    save_project(job_dir, project)
+
+    # Initialize manifest and mark prior stages complete
+    from app.orchestration.manifest import load_manifest, save_manifest, JobManifest
+    manifest = JobManifest(
+        job_id="test-short",
+        input_path=str(src_video),
+        source_duration_ms=3000,
+    )
+    save_manifest(job_dir, manifest)
+    mark_stage_complete(job_dir, "SOURCE_READY", {"audio": "source/audio.wav"})
+    mark_stage_complete(job_dir, "TRANSCRIBED", {"transcript": "transcript/words.json"})
+    mark_stage_complete(job_dir, "SEGMENTED", {"project": "project.json"})
+    mark_stage_complete(job_dir, "TRANSLATED", {"project": "project.json"})
+    mark_stage_complete(job_dir, "TTS_PARTIAL", {"tts_sample": "alignment/segments/S0001.wav"})
+    mark_stage_complete(job_dir, "ALIGNED", {"project": "project.json"})
+
+    class FakeTTS:
+        async def synthesize_chunk(self, segs, voice, out_path):
+            # If called, pretend it synthesized 0.96s (longer!)
+            _write_wav(out_path, 0.96)
+
+    class FakeRepair:
+        async def repair_payload(self, payload):
+            return {"segments": [{"id": "S0002", "target": "این یک تست است"}]}
+
+    class FakeSTT:
+        async def transcribe(self, *args, **kwargs):
+            return []
+
+    class FakeTranslator:
+        async def translate_project(self, p):
+            return p
+
+    ctx = StudioContext(
+        api_key="test-key",
+        input_path=src_video,
+        project=project,
+        source_transcriber=FakeSTT(),
+        translator=FakeTranslator(),
+        target_transcriber=FakeSTT(),
+        repair_translator=FakeRepair(),
+        tts_primary=FakeTTS(),
+        ffmpeg_path=Path(ffmpeg_bin),
+    )
+
+    # Should run TIMED, MIXED, and RENDERED cleanly without raising TimingOverflowError!
+    final = await run_studio_job(base, "test-short", ctx)
+    assert final.exists()
+
+    # Verify timing output exists
+    timing_file = job_dir / "mix" / "segment-timing.json"
+    assert timing_file.exists()
+
+    # Verify S0002 was NOT degraded: it should not have raised TimingOverflowError
+    from app.media.timing import load_timings
+    timings = load_timings(timing_file)
+    s2_timing = next(t for t in timings if t.segment_id == "S0002")
+    assert s2_timing.action in ("accept", "atempo")
+
+
+@pytest.mark.asyncio
+async def test_redub_rejects_longer_synthesized_audio(tmp_path: Path):
+    """Verify that when re-dubbing produces longer audio, it is rejected and original audio is preserved."""
+    import shutil
+    import subprocess
+    from app.orchestration.runner import StudioContext, run_studio_job, save_project
+    from app.orchestration.manifest import JobManifest, mark_stage_complete, save_manifest
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg not found")
+
+    src_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [ffmpeg_bin, "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=30",
+         "-f", "lavfi", "-i", "sine=frequency=1000:duration=6",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "128k",
+         "-y", str(src_video)],
+        capture_output=True,
+    )
+
+    s1 = DubbingSegment(
+        id="S0001",
+        start_ms=0,
+        end_ms=2000,
+        speaker_id="spk_0",
+        source_text="Long utterance to be condensed",
+        target_text="جمله طولانی اصلی",
+        target_audio_start_ms=0,
+        target_audio_end_ms=3500,
+    )
+    s2 = DubbingSegment(
+        id="S0002",
+        start_ms=2200,
+        end_ms=5000,
+        speaker_id="spk_0",
+        source_text="Second utterance",
+        target_text="جمله دوم",
+        target_audio_start_ms=0,
+        target_audio_end_ms=2000,
+    )
+
+    project = DubbingProject(project_id="test-reject", source_media=str(src_video), segments=[s1, s2])
+    base = tmp_path
+    job_dir = base / "jobs" / "test-reject"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    aligned_dir = job_dir / "alignment" / "segments"
+    aligned_dir.mkdir(parents=True, exist_ok=True)
+
+    _write_wav(aligned_dir / "S0001.wav", 3.5)
+    _write_wav(aligned_dir / "S0002.wav", 2.0)
+
+    (job_dir / "source").mkdir(parents=True, exist_ok=True)
+    _write_wav(job_dir / "source" / "audio.wav", 6.0)
+    (job_dir / "transcript").mkdir(parents=True, exist_ok=True)
+    (job_dir / "transcript" / "words.json").write_text("{}", encoding="utf-8")
+    save_project(job_dir, project)
+
+    manifest = JobManifest(
+        job_id="test-reject",
+        input_path=str(src_video),
+        source_duration_ms=6000,
+    )
+    save_manifest(job_dir, manifest)
+    mark_stage_complete(job_dir, "SOURCE_READY", {"audio": "source/audio.wav"})
+    mark_stage_complete(job_dir, "TRANSCRIBED", {"transcript": "transcript/words.json"})
+    mark_stage_complete(job_dir, "SEGMENTED", {"project": "project.json"})
+    mark_stage_complete(job_dir, "TRANSLATED", {"project": "project.json"})
+    mark_stage_complete(job_dir, "TTS_PARTIAL", {"tts_sample": "alignment/segments/S0001.wav"})
+    mark_stage_complete(job_dir, "ALIGNED", {"project": "project.json"})
+
+    class FakeTTS:
+        async def synthesize_chunk(self, segs, voice, out_path):
+            # Simulate re-synthesis producing 4.2s audio (worse than the original 3.5s!)
+            _write_wav(out_path, 4.2)
+
+    class FakeRepair:
+        async def repair_payload(self, payload):
+            return {"segments": [{"id": "S0001", "target": "جمله ناموفق"}]}
+
+    class FakeSTT:
+        async def transcribe(self, *args, **kwargs):
+            return []
+
+    class FakeTranslator:
+        async def translate_project(self, p):
+            return p
+
+    ctx = StudioContext(
+        api_key="test-key",
+        input_path=src_video,
+        project=project,
+        source_transcriber=FakeSTT(),
+        translator=FakeTranslator(),
+        target_transcriber=FakeSTT(),
+        repair_translator=FakeRepair(),
+        tts_primary=FakeTTS(),
+        ffmpeg_path=Path(ffmpeg_bin),
+    )
+
+    final = await run_studio_job(base, "test-reject", ctx)
+    assert final.exists()
+
+    # Verify that S0001 audio was NOT replaced with the 4.2s audio
+    with wave.open(str(aligned_dir / "S0001.wav"), "rb") as w:
+        dur = w.getnframes() / float(w.getframerate())
+    # Should stay at the original 3.5s, not 4.2s
+    assert dur == pytest.approx(3.5, abs=0.1)
+
+    # Verify original text was preserved
+    assert project.segments[0].target_text == "جمله طولانی اصلی"
+
+
+
