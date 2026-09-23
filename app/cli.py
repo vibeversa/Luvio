@@ -110,8 +110,12 @@ Examples:
 
     audio_group = parser.add_argument_group("Audio Processing & Mixing")
     audio_group.add_argument(
-        "--bed-db", type=float, default=-24.0,
-        help="Background bed attenuation in dB under dubbed speech (studio mode, default: -24.0)"
+        "--bed-db", type=float, default=-28.0,
+        help="Background bed attenuation in dB under dubbed speech (studio mode, default: -28.0)"
+    )
+    audio_group.add_argument(
+        "--dialogue-db", type=float, default=4.0,
+        help="Dubbed dialogue volume boost in dB (studio mode, default: 4.0)"
     )
     audio_group.add_argument(
         "--vocal-removal", choices=("auto", "demucs", "none"), default="auto",
@@ -328,7 +332,8 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         tts_strategy=args.tts_strategy,
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=config.output_audio_bitrate,
-        bed_db=args.bed_db,
+        bed_db=args.bed_db if args.bed_db is not None else getattr(config, "bed_db", -28.0),
+        dialogue_db=args.dialogue_db if getattr(args, "dialogue_db", None) is not None else getattr(config, "dialogue_db", 4.0),
         final_destination=args.output,
         force_stage=args.force_stage.upper() if args.force_stage else None,
         translation_model=args.translation_model or config.translation_model,

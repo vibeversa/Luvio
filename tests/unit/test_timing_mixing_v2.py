@@ -261,3 +261,44 @@ def test_mix_final_with_mute_speech(tmp_path: Path):
     # Inside speech (duck_gain == 0.0), bed is 0 and only dialogue (5000) contributes
     samples = m._unpack(pcm)
     assert all(abs(s - 5000) < 10 for s in samples[:100])
+
+
+def test_speech_windows_head_padding():
+    seg = DubbingSegment(id="S1", start_ms=500, end_ms=2000, speaker_id="spk_1", source_text="s1")
+    p = DubbingProject(project_id="p1", source_media="in.mp4", segments=[seg])
+    windows = m.speech_windows_ms(p, head_padding_ms=150, tail_padding_ms=100)
+    assert len(windows) == 1
+    assert windows[0][0] == 350
+    assert windows[0][1] == 2100
+
+    # Start near 0 clamped at 0
+    seg0 = DubbingSegment(id="S0", start_ms=50, end_ms=1000, speaker_id="spk_1", source_text="s0")
+    p0 = DubbingProject(project_id="p0", source_media="in.mp4", segments=[seg0])
+    windows0 = m.speech_windows_ms(p0, head_padding_ms=150)
+    assert windows0[0][0] == 0
+
+
+def test_ducking_envelope_immediate_ducking_at_start():
+    # When speech starts at 0, attack ramp must not leak original bed
+    env = m.ducking_envelope(100, [(0, 50)], duck_gain=0.1, attack_samples=20, release_samples=10)
+    assert env[0] == pytest.approx(0.1)
+    assert env[49] == pytest.approx(0.1)
+
+
+def test_mix_final_dialogue_boost(tmp_path: Path):
+    rate = 24000
+    # Dialogue 1.0s at 2000, bed 2.0s at 10000 (speech window 0 to 1000ms, bed ducked to -60dB)
+    dialogue = _const(tmp_path / "d.wav", 1.0, 2000, rate)
+    bed = _const(tmp_path / "b.wav", 2.0, 10000, rate)
+    # Target peak is 10000 matching bed peak -> normalization gain is exactly 1.0
+    # +6.02 dB is ~2.0x gain -> 2000 * 2.0 = ~4000
+    out = m.mix_final(
+        dialogue, bed, tmp_path / "boosted.wav", [(0, 1000)],
+        dialogue_db=6.02, bed_db=-60.0, target_peak=10000,
+        attack_ms=0, release_ms=0,
+    )
+    pcm, _ = m.read_wav(out)
+    samples = m._unpack(pcm)
+    assert samples[0] == pytest.approx(4000, abs=50)
+
+

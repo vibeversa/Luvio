@@ -68,6 +68,8 @@ class AppConfig:
     context: str = "auto"
     vocal_removal: str = "auto"
     mute_speech: bool = False
+    bed_db: float = -28.0
+    dialogue_db: float = 4.0
 
 
 def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -197,6 +199,16 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     vocal_removal = env.get("DUB_VOCAL_REMOVAL", "auto").strip().lower()
     mute_speech = env.get("DUB_MUTE_SPEECH", "false").strip().lower() in ("true", "1", "yes")
 
+    try:
+        bed_db = float(env.get("DUB_BED_DB", "-28.0"))
+    except ValueError:
+        bed_db = -28.0
+
+    try:
+        dialogue_db = float(env.get("DUB_DIALOGUE_DB", "4.0"))
+    except ValueError:
+        dialogue_db = 4.0
+
     return AppConfig(
         google_api_key=api_key,
         google_api_keys=api_keys,
@@ -218,4 +230,6 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         context=context,
         vocal_removal=vocal_removal,
         mute_speech=mute_speech,
+        bed_db=bed_db,
+        dialogue_db=dialogue_db,
     )

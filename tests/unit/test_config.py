@@ -138,3 +138,20 @@ class TestAppConfigDefaults:
         """Default log_level is INFO."""
         config = load_config({"GOOGLE_API_KEY": "test-key"})
         assert config.log_level == "INFO"
+
+    def test_default_bed_and_dialogue_db(self) -> None:
+        """Default bed_db is -28.0 and dialogue_db is 4.0."""
+        config = load_config({"GOOGLE_API_KEY": "test-key"})
+        assert config.bed_db == -28.0
+        assert config.dialogue_db == 4.0
+
+    def test_custom_bed_and_dialogue_db(self) -> None:
+        """Custom bed_db and dialogue_db can be loaded from env."""
+        config = load_config({
+            "GOOGLE_API_KEY": "test-key",
+            "DUB_BED_DB": "-35.5",
+            "DUB_DIALOGUE_DB": "6.0",
+        })
+        assert config.bed_db == -35.5
+        assert config.dialogue_db == 6.0
+

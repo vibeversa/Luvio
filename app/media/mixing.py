@@ -18,10 +18,11 @@ from pathlib import Path
 from app.domain.models import DubbingProject
 from app.errors import InputMediaError
 
-DEFAULT_BED_DB = -24.0
-DEFAULT_ATTACK_MS = 150.0
-DEFAULT_RELEASE_MS = 300.0
+DEFAULT_BED_DB = -28.0
+DEFAULT_ATTACK_MS = 80.0
+DEFAULT_RELEASE_MS = 250.0
 DEFAULT_TARGET_PEAK = 30000
+DEFAULT_DIALOGUE_DB = 4.0
 
 
 def mix_ducked(
@@ -153,6 +154,7 @@ def speech_windows_ms(
     fitted_durations_ms: dict[str, int] | None = None,
     placements_ms: dict[str, int] | None = None,
     *,
+    head_padding_ms: int = 0,
     tail_padding_ms: int = 150,
     merge_gap_ms: int = 350,
 ) -> list[tuple[int, int]]:
@@ -160,7 +162,7 @@ def speech_windows_ms(
 
     To prevent the original speaker's voice from surging back to full
     volume when the dubbed audio finishes earlier than the original, each
-    window spans from the minimum of the segment start and placed start
+    window spans from the minimum of the segment start and placed start (minus head_padding_ms)
     to the MAXIMUM of the original segment end and the placed dubbed audio end,
     plus tail_padding_ms.
     Adjacent windows separated by less than merge_gap_ms are merged to avoid
@@ -170,7 +172,7 @@ def speech_windows_ms(
     for seg in project.segments:
         fitted_dur = (fitted_durations_ms or {}).get(seg.id, seg.source_duration_ms)
         placed_start = (placements_ms or {}).get(seg.id, seg.start_ms)
-        win_start = min(seg.start_ms, placed_start)
+        win_start = max(0, min(seg.start_ms, placed_start) - head_padding_ms)
         # Ducking must cover the full original speech span AND dubbed speech span
         win_end = max(seg.end_ms, placed_start + max(0, fitted_dur)) + tail_padding_ms
         raw_windows.append((win_start, win_end))
@@ -209,7 +211,7 @@ def ducking_envelope(
     for start, end in speech_windows_samples:
         s = max(0, start)
         e = min(total_samples, max(s, end))
-        a = max(0, min(attack_samples, e - s))
+        a = max(0, min(attack_samples, e - s)) if s > 0 else 0
         r = max(0, min(release_samples, total_samples - e))
         for i in range(s, e):
             k = min(i - s, a)
@@ -259,6 +261,7 @@ def mix_final(
     out_path: Path,
     speech_windows_ms_: list[tuple[int, int]],
     *,
+    dialogue_db: float = 0.0,
     bed_db: float = DEFAULT_BED_DB,
     attack_ms: float = DEFAULT_ATTACK_MS,
     release_ms: float = DEFAULT_RELEASE_MS,
@@ -273,6 +276,11 @@ def mix_final(
     dialogue = _unpack(dialogue_pcm)
     bed = _unpack(bed_pcm)
     total = max(len(dialogue), len(bed))
+
+    # Apply dialogue volume boost with soft limiting
+    if dialogue_db != 0.0:
+        gain = 10.0 ** (dialogue_db / 20.0)
+        dialogue = [max(-32000, min(32000, int(round(s * gain)))) for s in dialogue]
 
     def to_samples(ms: float) -> int:
         return int(ms * rate / 1000)

@@ -111,7 +111,8 @@ class StudioContext:
     live_benchmark_passed: bool = False
     ffmpeg_path: Path = Path("ffmpeg")
     audio_bitrate: str = "128k"
-    bed_db: float = -24.0
+    bed_db: float = -28.0
+    dialogue_db: float = 4.0
     context: str = "auto"
     vocal_removal: str = "auto"
     mute_speech: bool = False
@@ -142,7 +143,8 @@ def default_studio_context(
     tts_strategy: str = "balanced",
     ffmpeg_path: Path = Path("ffmpeg"),
     audio_bitrate: str = "128k",
-    bed_db: float = -24.0,
+    bed_db: float = -28.0,
+    dialogue_db: float = 4.0,
     final_destination: Path | None = None,
     force_stage: str | None = None,
     translation_model: str | None = None,
@@ -209,6 +211,7 @@ def default_studio_context(
         ffmpeg_path=ffmpeg_path,
         audio_bitrate=audio_bitrate,
         bed_db=bed_db,
+        dialogue_db=dialogue_db,
         input_path=input_path,
         final_destination=final_destination,
         force_stage=force_stage,
@@ -767,10 +770,19 @@ async def run_studio_job(
                 bed = sep_res.background_path
                 logger.info("Using vocal-separated background track: %s", bed)
 
+        windows = speech_windows_ms(
+            ctx.project,
+            durations,
+            placements_ms=placements_ms,
+            head_padding_ms=150,
+            tail_padding_ms=200,
+            merge_gap_ms=600,
+        )
         mixed = await run_blocking(
             mix_final,
             dialogue, bed, job_dir / "mix" / "mixed.wav",
-            speech_windows_ms(ctx.project, durations, placements_ms=placements_ms),
+            windows,
+            dialogue_db=ctx.dialogue_db,
             bed_db=ctx.bed_db,
             mute_speech=ctx.mute_speech,
         )
