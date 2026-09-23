@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import queue
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -35,6 +36,7 @@ from app.orchestration.runner import (
     save_project,
     StudioContext,
 )
+from app.util.process_manager import CancellationToken, JobCancelledError, SubprocessManager
 
 logger = logging.getLogger("app.studio.application")
 
@@ -82,7 +84,48 @@ class StudioApplication:
         self.loop = loop
         self.config = config or load_config()
         self._active_tasks: dict[str, Any] = {}
+        self._cancel_tokens: dict[str, CancellationToken] = {}
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
+        v2manifest.add_stage_listener(self._on_manifest_stage_transition)
+
+    def _on_manifest_stage_transition(
+        self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest
+    ) -> None:
+        job_id = manifest.job_id
+        is_failure = (stage == "FAILED")
+        data = {
+            "event": "stage_failed" if is_failure else "stage_completed",
+            "job_id": job_id,
+            "stage": stage if not is_failure else manifest.failed_stage,
+            "status": manifest.status,
+            "completed_stages": list(manifest.completed_stages),
+            "failed_stage": manifest.failed_stage,
+            "error": manifest.error,
+            "artifacts": dict(manifest.stage_artifacts.get(stage, {})),
+            "timestamp": time.time(),
+        }
+        self.emit_event(job_id, data)
+
+    def subscribe_events(self, job_id: str) -> queue.Queue[dict[str, Any]]:
+        """Subscribe to live events for job_id, returning a thread-safe Queue."""
+        q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=200)
+
+        def _on_event(jid: str, event_data: dict[str, Any]) -> None:
+            if jid == job_id or jid == "*":
+                try:
+                    q.put_nowait(event_data)
+                except queue.Full:
+                    pass
+
+        setattr(q, "_listener", _on_event)
+        self.add_event_listener(_on_event)
+        return q
+
+    def unsubscribe_events(self, job_id: str, q: Any) -> None:
+        """Unsubscribe and detach queue from event listeners."""
+        listener = getattr(q, "_listener", None)
+        if listener:
+            self.remove_event_listener(listener)
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -102,6 +145,54 @@ class StudioApplication:
             except Exception as exc:
                 logger.debug("Error in event listener: %s", exc)
 
+    def resolve_media_artifact(
+        self, job_id: str, artifact_key: str, base_dir: Path | None = None
+    ) -> Path:
+        """Resolve a media artifact key or path safely within job_dir, preventing path traversal."""
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} not found")
+
+        manifest = v2manifest.load_manifest(job_dir)
+
+        # 1. Canonical shortcuts
+        rel_path: str | None = None
+        key_clean = artifact_key.strip("/")
+        if key_clean in ("final", "rendered", "video"):
+            rel_path = manifest.artifacts.get("final", "output/final.mp4")
+        elif key_clean in ("source", "audio"):
+            rel_path = manifest.artifacts.get("audio", "source/audio.wav")
+        elif key_clean in ("mixed", "mix"):
+            rel_path = manifest.artifacts.get("mixed", "mix/mixed.wav")
+        elif key_clean.startswith("segment:"):
+            seg_id = key_clean.split(":", 1)[1]
+            candidates = [
+                f"mix/fitted/{seg_id}.fitted.wav",
+                f"alignment/segments/{seg_id}.wav",
+            ]
+            for cand in candidates:
+                if (job_dir / cand).is_file():
+                    rel_path = cand
+                    break
+        elif key_clean in manifest.artifacts:
+            rel_path = manifest.artifacts[key_clean]
+        else:
+            # Check stage_artifacts maps
+            for stage_map in manifest.stage_artifacts.values():
+                if key_clean in stage_map:
+                    rel_path = stage_map[key_clean]
+                    break
+            if not rel_path:
+                rel_path = key_clean
+
+        target = (job_dir / rel_path).resolve()
+        # Security: strictly prevent path traversal outside job_dir
+        if not target.is_relative_to(job_dir.resolve()):
+            raise PermissionError(f"Access denied: path escapes job directory: {artifact_key}")
+        if not target.is_file():
+            raise FileNotFoundError(f"Media artifact not found: {artifact_key} (resolved to {rel_path})")
+        return target
+
     def get_job_dir(self, job_id: str, base_dir: Path | None = None) -> Path:
         base = base_dir or self.base_dir
         candidate = v2manifest.job_dir_for(base, job_id)
@@ -120,13 +211,14 @@ class StudioApplication:
     def list_jobs(self) -> list[dict[str, Any]]:
         """List all known jobs by reading disk manifests."""
         search_dirs = [self.base_dir / "jobs"]
-        for p in Path(".").glob("*.job/jobs"):
-            if p.is_dir():
-                search_dirs.append(p)
-        if Path("videos").exists():
-            for p in Path("videos").glob("*.job/jobs"):
+        if self.base_dir == Path(".dub"):
+            for p in Path(".").glob("*.job/jobs"):
                 if p.is_dir():
                     search_dirs.append(p)
+            if Path("videos").exists():
+                for p in Path("videos").glob("*.job/jobs"):
+                    if p.is_dir():
+                        search_dirs.append(p)
 
         seen_jobs = set()
         results: list[dict[str, Any]] = []
@@ -260,10 +352,13 @@ class StudioApplication:
         if not project:
             raise FileNotFoundError(f"Project for job {job_id} not found")
 
+        from app.domain.enums import SegmentStatus
+
         updated = False
         for s in project.segments:
             if s.id == segment_id:
                 s.target_text = target_text
+                s.status = SegmentStatus.TRANSLATED
                 updated = True
                 break
 
@@ -282,6 +377,22 @@ class StudioApplication:
                 tr_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
             except Exception as exc:
                 logger.warning("Failed to update translation.json: %s", exc)
+
+        # Invalidate downstream stages if TTS/mixing has already run so audio never goes silently stale
+        manifest_file = job_dir / "manifest.json"
+        if manifest_file.exists():
+            manifest = v2manifest.load_manifest(job_dir)
+            downstream_stages = {"TTS_PARTIAL", "ALIGNED", "TIMED", "MIXED", "RENDERED", "COMPLETED"}
+            if any(st in manifest.completed_stages for st in downstream_stages):
+                prune_stages(manifest, "TTS_PARTIAL")
+                v2manifest.save_manifest(job_dir, manifest)
+                logger.info("Pruned stages from TTS_PARTIAL onwards for job %s due to segment %s edit", job_id, segment_id)
+                self.emit_event(job_id, {
+                    "type": "stages_invalidated",
+                    "job_id": job_id,
+                    "from_stage": "TTS_PARTIAL",
+                    "reason": f"Segment {segment_id} text was modified",
+                })
 
         self.emit_event(job_id, {
             "type": "segment_updated",
@@ -343,6 +454,9 @@ class StudioApplication:
         ffmpeg_path = find_ffmpeg()
         active_keys = req.api_keys if req.api_keys else self.config.google_api_keys
 
+        cancel_token = CancellationToken()
+        self._cancel_tokens[job_id] = cancel_token
+
         ctx = default_studio_context(
             api_key=active_keys,
             input_path=input_path,
@@ -368,6 +482,8 @@ class StudioApplication:
             tts_fallbacks=self.config.tts_fallbacks,
             repair_model=req.repair_model or self.config.repair_model,
             repair_fallbacks=self.config.repair_fallbacks,
+            cancel_token=cancel_token,
+            job_id=job_id,
         )
         return base_dir, job_id, ctx
 
@@ -419,15 +535,49 @@ class StudioApplication:
         return self.start_job(req)
 
     def cancel_job(self, job_id: str) -> bool:
-        """Cancel a running job."""
+        """Cancel a running job cooperatively, terminating all active child processes."""
+        token = self._cancel_tokens.get(job_id)
         task = self._active_tasks.get(job_id)
-        if not task:
-            return False
+        if not token and not task:
+            try:
+                job_dir = self.get_job_dir(job_id)
+                if not (job_dir / "manifest.json").exists():
+                    return False
+            except Exception:
+                return False
 
-        if hasattr(task, "cancel"):
+        if token:
+            token.cancel()
+
+        killed_procs = SubprocessManager.terminate_job(job_id)
+
+        if task and hasattr(task, "cancel"):
             task.cancel()
-        self.emit_event(job_id, {"type": "job_cancelled", "job_id": job_id})
-        logger.info("Job %s cancellation requested", job_id)
+
+        try:
+            job_dir = self.get_job_dir(job_id)
+            if (job_dir / "manifest.json").exists():
+                manifest = v2manifest.load_manifest(job_dir)
+                if manifest.status != "COMPLETED":
+                    manifest.status = "CANCELLED"
+                    manifest.error = "Cancelled by user"
+                    v2manifest.save_manifest(job_dir, manifest)
+                    v2manifest._notify_stage_listeners(job_dir, "CANCELLED", manifest)
+        except Exception as exc:
+            logger.warning("Error marking manifest cancelled for %s: %s", job_id, exc)
+
+        self.emit_event(
+            job_id,
+            {
+                "event": "stage_failed",
+                "type": "job_cancelled",
+                "job_id": job_id,
+                "status": "CANCELLED",
+                "error": "Cancelled by user",
+                "terminated_processes": killed_procs,
+            },
+        )
+        logger.info("Job %s cancelled (terminated %d subprocesses)", job_id, killed_procs)
         return True
 
     async def run_job_async(self, req: StudioJobRequest) -> Path:
@@ -457,3 +607,5 @@ class StudioApplication:
             raise
         finally:
             self._active_tasks.pop(job_id, None)
+            self._cancel_tokens.pop(job_id, None)
+            SubprocessManager.terminate_job(job_id)

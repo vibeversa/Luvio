@@ -22,6 +22,7 @@ from typing import Any
 
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject
+from app.util.process_manager import SubprocessManager
 
 ACCEPT = 0.05
 GENTLE_ATEMPO = 0.10
@@ -193,7 +194,7 @@ def fit_segments_atempo(
                 "-i", str(src), "-filter:a", chain,
                 "-y", "-f", "wav", str(dst),
             ]
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = SubprocessManager.run_tracked(cmd)
             if result.returncode != 0:
                 raise OutputError(f"segment {seg_id}: atempo failed: {result.stderr}")
             out[seg_id] = dst

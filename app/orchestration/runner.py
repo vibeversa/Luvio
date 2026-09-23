@@ -10,6 +10,7 @@ failed job resumes without repeating expensive calls.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shutil
@@ -23,6 +24,7 @@ from app.domain.enums import STAGE_ORDER, PipelineState
 from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, VoiceProfile
 from app.errors import ConfigurationError
 from app.orchestration import manifest as v2manifest
+from app.util.process_manager import JobCancelledError
 
 logger = logging.getLogger("app.orchestration.runner")
 
@@ -66,27 +68,53 @@ async def run_stages(
     handlers: dict[str, StageFn],
     *,
     order: tuple[PipelineState, ...] = STAGE_ORDER,
+    cancel_token: Any = None,
+    job_id: str | None = None,
 ) -> list[str]:
     """Execute pending stages in order, skipping manifest-completed ones."""
+    from app.util.process_manager import current_cancel_token, current_job_id
+
+    tok_cancel = current_cancel_token.set(cancel_token)
+    tok_job = current_job_id.set(job_id)
     ran: list[str] = []
-    for stage in order:
-        if stage == PipelineState.COMPLETED:
-            continue
-        if v2manifest.is_stage_complete(job_dir, stage):
-            logger.info("skip %s (cached)", stage.value)
-            continue
-        fn = handlers.get(stage.value)
-        if fn is None:
-            logger.info("skip %s (no handler)", stage.value)
-            continue
-        logger.info("run %s", stage.value)
-        try:
-            await fn(job_dir)
-        except Exception as exc:
-            v2manifest.mark_failed(job_dir, stage, str(exc))
-            raise
-        ran.append(stage.value)
-    return ran
+    try:
+        for stage in order:
+            if stage == PipelineState.COMPLETED:
+                continue
+            if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                cancel_token.check_cancelled()
+            if v2manifest.is_stage_complete(job_dir, stage):
+                logger.info("skip %s (cached)", stage.value)
+                continue
+            fn = handlers.get(stage.value)
+            if fn is None:
+                logger.info("skip %s (no handler)", stage.value)
+                continue
+            logger.info("run %s", stage.value)
+            try:
+                await fn(job_dir)
+            except Exception as exc:
+                is_cancelled = (
+                    isinstance(exc, (JobCancelledError, asyncio.CancelledError))
+                    or (cancel_token and hasattr(cancel_token, "is_cancelled") and cancel_token.is_cancelled())
+                )
+                if is_cancelled:
+                    v2manifest.mark_failed(job_dir, stage, "Cancelled by user")
+                    try:
+                        manifest = v2manifest.load_manifest(job_dir)
+                        manifest.status = "CANCELLED"
+                        v2manifest.save_manifest(job_dir, manifest)
+                        v2manifest._notify_stage_listeners(job_dir, "CANCELLED", manifest)
+                    except Exception:
+                        pass
+                else:
+                    v2manifest.mark_failed(job_dir, stage, str(exc))
+                raise
+            ran.append(stage.value)
+        return ran
+    finally:
+        current_cancel_token.reset(tok_cancel)
+        current_job_id.reset(tok_job)
 
 
 def pending_stages(job_dir: Path) -> list[str]:
@@ -127,6 +155,8 @@ class StudioContext:
     tts_overflow: Any = None
     target_transcriber: Any = None
     project: DubbingProject | None = None
+    cancel_token: Any = None
+    job_id: str = ""
 
 
 def default_studio_context(
@@ -155,6 +185,8 @@ def default_studio_context(
     tts_fallbacks: list[str] | tuple[str, ...] | None = None,
     repair_model: str | None = None,
     repair_fallbacks: list[str] | tuple[str, ...] | None = None,
+    cancel_token: Any = None,
+    job_id: str = "",
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
     from app.keys import ApiKeyPool
@@ -220,6 +252,8 @@ def default_studio_context(
         repair_translator=flash_rep,
         tts_primary=TTSService(flash_tts, live_tts, strategy=tts_strategy),
         target_transcriber=stt,
+        cancel_token=cancel_token,
+        job_id=job_id,
     )
 
 
@@ -812,7 +846,7 @@ async def run_studio_job(
         "MIXED": h_mixed,
         "RENDERED": h_rendered,
     }
-    await run_stages(job_dir, handlers)
+    await run_stages(job_dir, handlers, cancel_token=ctx.cancel_token, job_id=job_id)
 
     final = final_output_path(job_dir)
     if not final.exists():

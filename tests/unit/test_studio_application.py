@@ -97,3 +97,149 @@ class TestStudioApplication:
             assert inspection["quota_plan"]["fallback_tts_chunks"] > 0
             assert inspection["quota_plan"]["warning"] is not None
             assert "gemini-3.8-live" in inspection["quota_plan"]["warning"]
+
+    def test_partial_tts_chunks_not_verified(self, tmp_path):
+        import wave
+        app = StudioApplication(base_dir=tmp_path)
+        job_dir = tmp_path / "jobs" / "partial_tts_job"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        tts_dir = job_dir / "tts"
+        tts_dir.mkdir(parents=True, exist_ok=True)
+
+        # 3 segments spanning across chunks
+        project = DubbingProject(
+            project_id="partial_tts_job",
+            source_media="test.mp4",
+            segments=[
+                DubbingSegment(id="s1", start_ms=0, end_ms=100000, speaker_id="spk_1", source_text="Hello", target_text="سلام"),
+                DubbingSegment(id="s2", start_ms=100000, end_ms=200000, speaker_id="spk_1", source_text="World", target_text="جهان"),
+                DubbingSegment(id="s3", start_ms=200000, end_ms=350000, speaker_id="spk_1", source_text="Third", target_text="سوم"),
+            ],
+        )
+        (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
+
+        # Manifest claims TTS_PARTIAL is complete
+        manifest = v2manifest.JobManifest(
+            job_id="partial_tts_job",
+            input_path="test.mp4",
+            status="TTS_PARTIAL",
+            completed_stages=["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL"],
+            stage_artifacts={
+                "tts:chunk-001": "tts/chunk-001.wav",
+                "tts:chunk-002": "tts/chunk-002.wav",
+            },
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        # Only create chunk 1, leave chunk 2 missing (genuinely partial TTS run)
+        c1 = tts_dir / "chunk-001.wav"
+        with wave.open(str(c1), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x00\x00" * 1600)
+
+        # Must NOT be considered complete!
+        assert v2manifest.is_stage_complete(job_dir, "TTS_PARTIAL") is False
+
+        # StudioApplication get_status defensively rejects false-green
+        status = app.get_status("partial_tts_job")
+        assert "TTS_PARTIAL" not in status["completed_stages"]
+
+        # Now create chunk 2 as a valid WAV
+        c2 = tts_dir / "chunk-002.wav"
+        with wave.open(str(c2), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x00\x00" * 1600)
+
+        # Now that all chunks exist, it verifies
+        assert v2manifest.is_stage_complete(job_dir, "TTS_PARTIAL") is True
+        status_now = app.get_status("partial_tts_job")
+        assert "TTS_PARTIAL" in status_now["completed_stages"]
+
+    def test_update_segment_text_prunes_downstream_stages(self, tmp_path):
+        app = StudioApplication(base_dir=tmp_path)
+        job_dir = tmp_path / "jobs" / "prune_test"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "translation").mkdir(parents=True, exist_ok=True)
+
+        manifest = v2manifest.JobManifest(
+            job_id="prune_test",
+            input_path="test.mp4",
+            status="ALIGNED",
+            completed_stages=["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL", "ALIGNED"],
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        project = DubbingProject(
+            project_id="prune_test",
+            source_media="test.mp4",
+            segments=[
+                DubbingSegment(id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text="سلام"),
+            ],
+        )
+        (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
+
+        # Edit text on segment
+        app.update_segment_text("prune_test", "s1", "سلام جدید")
+
+        # Verify that TTS_PARTIAL and ALIGNED were pruned from completed_stages
+        m_after = v2manifest.load_manifest(job_dir)
+        assert "TTS_PARTIAL" not in m_after.completed_stages
+        assert "ALIGNED" not in m_after.completed_stages
+        assert "TRANSLATED" in m_after.completed_stages
+        assert "SEGMENTED" in m_after.completed_stages
+
+    def test_fallback_distinguishes_stages_sharing_project_json(self, tmp_path):
+        """Verify fallback check doesn't blindly pass on project.json existence without stage data."""
+        job_dir = tmp_path / "jobs" / "semantic_fallback_test"
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. SEGMENTED project (no target_text, no audio/timing)
+        project = DubbingProject(
+            project_id="semantic_fallback_test",
+            source_media="test.mp4",
+            segments=[
+                DubbingSegment(id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text=""),
+            ],
+        )
+        (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
+
+        # Manifest with missing stage_artifacts but claiming later stages
+        manifest = v2manifest.JobManifest(
+            job_id="semantic_fallback_test",
+            input_path="test.mp4",
+            status="TIMED",
+            completed_stages=["SEGMENTED", "TRANSLATED", "ALIGNED", "TIMED"],
+            stage_artifacts={},  # Force fallback path
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        # SEGMENTED is valid
+        assert v2manifest.is_stage_complete(job_dir, "SEGMENTED") is True
+        # TRANSLATED must be False because target_text is empty
+        assert v2manifest.is_stage_complete(job_dir, "TRANSLATED") is False
+        # ALIGNED and TIMED must also be False
+        assert v2manifest.is_stage_complete(job_dir, "ALIGNED") is False
+        assert v2manifest.is_stage_complete(job_dir, "TIMED") is False
+
+        # 2. Populate target_text (now TRANSLATED has data)
+        project.segments[0].target_text = "سلام"
+        (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
+        assert v2manifest.is_stage_complete(job_dir, "TRANSLATED") is True
+        assert v2manifest.is_stage_complete(job_dir, "ALIGNED") is False
+
+        # 3. Add alignment sidecar
+        (job_dir / "alignment").mkdir(parents=True, exist_ok=True)
+        (job_dir / "alignment" / "target-transcript.json").write_text("{}", encoding="utf-8")
+        assert v2manifest.is_stage_complete(job_dir, "ALIGNED") is True
+        assert v2manifest.is_stage_complete(job_dir, "TIMED") is False
+
+        # 4. Add timing sidecar
+        (job_dir / "mix").mkdir(parents=True, exist_ok=True)
+        (job_dir / "mix" / "segment-timing.json").write_text("[]", encoding="utf-8")
+        assert v2manifest.is_stage_complete(job_dir, "TIMED") is True
+
+

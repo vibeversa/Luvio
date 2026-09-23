@@ -199,8 +199,8 @@
               <p id="active-job-sub" class="dim">Select a job from history or start a new dubbing job</p>
             </div>
             <div id="monitor-controls" class="monitor-controls" style="display:none;">
-              <span class="polling-indicator">
-                <span class="dot-blink"></span> Polling live
+              <span id="stream-indicator" class="stream-indicator">
+                <span class="dot-blink"></span> Live SSE
               </span>
               <button id="btn-cancel-job" class="btn btn-danger btn-sm">Cancel</button>
               <button id="btn-resume-job" class="btn btn-secondary btn-sm" style="display:none;">Resume</button>
@@ -218,6 +218,27 @@
             <h3 class="section-title">V2 Pipeline Stages</h3>
             <div id="stage-stepper" class="stage-stepper">
               <!-- Rendered via JS -->
+            </div>
+          </div>
+
+          <!-- Media Player Section (Phase 2) -->
+          <div id="media-player-section" class="media-player-section" style="display:none;">
+            <div class="player-header">
+              <h3 class="section-title">Media Preview &amp; Scrubbing</h3>
+              <div class="media-track-tabs">
+                <button type="button" class="tab-btn active" data-track="final" id="tab-dubbed">Dubbed Video</button>
+                <button type="button" class="tab-btn" data-track="mixed" id="tab-mixed">Mixed Audio</button>
+                <button type="button" class="tab-btn" data-track="source" id="tab-source">Source Audio</button>
+              </div>
+            </div>
+            <div class="video-wrapper">
+              <video id="studio-video" controls preload="metadata" playsinline>
+                Your browser does not support HTML5 video.
+              </video>
+            </div>
+            <div class="player-meta">
+              <span id="player-track-name" class="badge">output/final.mp4</span>
+              <span id="player-scrub-info" class="dim">HTTP 206 Range-Request Scrubbing Enabled</span>
             </div>
           </div>
 

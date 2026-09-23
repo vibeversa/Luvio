@@ -18,8 +18,10 @@ const PIPELINE_STAGES = [
 ];
 
 let activeJobId = null;
+let activeEventSource = null;
 let pollTimer = null;
-const POLL_INTERVAL_MS = 2000;
+let currentTrack = "final";
+const POLL_INTERVAL_MS = 2500;
 
 document.addEventListener("DOMContentLoaded", () => {
   initUI();
@@ -34,6 +36,15 @@ function initUI() {
   const btnRefresh = document.getElementById("btn-refresh-jobs");
   const btnCancel = document.getElementById("btn-cancel-job");
   const btnResume = document.getElementById("btn-resume-job");
+
+  // Media Player track buttons (Phase 2)
+  const tabDubbed = document.getElementById("tab-dubbed");
+  const tabMixed = document.getElementById("tab-mixed");
+  const tabSource = document.getElementById("tab-source");
+
+  if (tabDubbed) tabDubbed.addEventListener("click", () => loadMediaTrack("final", "output/final.mp4"));
+  if (tabMixed) tabMixed.addEventListener("click", () => loadMediaTrack("mixed", "mix/mixed.wav"));
+  if (tabSource) tabSource.addEventListener("click", () => loadMediaTrack("source", "source/audio.wav"));
 
   // Pick file button (native OS dialog)
   btnPick.addEventListener("click", async () => {
@@ -219,7 +230,7 @@ async function loadJobHistory() {
 }
 
 /**
- * Select a job to inspect and start polling
+ * Select a job to inspect and connect via SSE (with polling fallback)
  */
 function selectJob(jobId) {
   activeJobId = jobId;
@@ -232,10 +243,121 @@ function selectJob(jobId) {
     el.classList.remove("active");
   });
 
-  // Start polling
-  if (pollTimer) clearInterval(pollTimer);
-  pollJobStatus(jobId);
-  pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
+  // Reset media player src for new job
+  const video = document.getElementById("studio-video");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+  document.getElementById("media-player-section").style.display = "none";
+
+  // Connect SSE with automatic snapshot & fallback
+  connectSSE(jobId);
+}
+
+/**
+ * Connect to SSE stage stream with snapshot-then-stream reconnect semantics
+ */
+function connectSSE(jobId) {
+  if (activeEventSource) {
+    activeEventSource.close();
+    activeEventSource = null;
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  const indicator = document.getElementById("stream-indicator");
+  indicator.className = "stream-indicator";
+  indicator.innerHTML = '<span class="dot-blink"></span> Live SSE';
+
+  try {
+    activeEventSource = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+
+    // 1. Initial snapshot event
+    activeEventSource.addEventListener("snapshot", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.data) {
+          updateJobView(payload.data);
+        }
+      } catch (err) {
+        console.error("Error parsing snapshot event:", err);
+      }
+    });
+
+    // 2. Stage completion transition
+    activeEventSource.addEventListener("stage_completed", (e) => {
+      try {
+        pollJobStatus(jobId);
+        loadJobHistory();
+      } catch (err) {
+        console.error("Error parsing stage_completed event:", err);
+      }
+    });
+
+    // 3. Stage failure transition
+    activeEventSource.addEventListener("stage_failed", (e) => {
+      try {
+        pollJobStatus(jobId);
+        loadJobHistory();
+      } catch (err) {
+        console.error("Error parsing stage_failed event:", err);
+      }
+    });
+
+    // Reconnection & Error handling: Fall back gracefully to polling
+    activeEventSource.onerror = (err) => {
+      indicator.className = "stream-indicator polling";
+      indicator.innerHTML = '<span class="dot-blink"></span> Polling live';
+
+      if (!pollTimer) {
+        pollJobStatus(jobId);
+        pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
+      }
+    };
+  } catch (err) {
+    indicator.className = "stream-indicator polling";
+    indicator.innerHTML = '<span class="dot-blink"></span> Polling live';
+    pollJobStatus(jobId);
+    pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
+  }
+}
+
+/**
+ * Load media track into the HTML5 video/audio player using Range Requests
+ */
+function loadMediaTrack(trackKey, displayName) {
+  if (!activeJobId) return;
+  currentTrack = trackKey;
+
+  const video = document.getElementById("studio-video");
+  const trackNameEl = document.getElementById("player-track-name");
+
+  // Update tabs
+  document.querySelectorAll(".media-track-tabs .tab-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.track === trackKey);
+  });
+
+  const mediaUrl = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(trackKey)}`;
+  video.src = mediaUrl;
+  video.load();
+  if (trackNameEl) {
+    trackNameEl.textContent = displayName || trackKey;
+  }
+}
+
+/**
+ * Play a specific artifact clicked from the verified artifacts list
+ */
+function playMediaArtifact(relPath) {
+  if (!activeJobId) return;
+  const playerSec = document.getElementById("media-player-section");
+  playerSec.style.display = "block";
+  loadMediaTrack(relPath, relPath);
+  playerSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 /**
@@ -251,15 +373,10 @@ async function pollJobStatus(jobId) {
 
     updateJobView(job);
 
-    // If job finished (COMPLETED or FAILED), we can slow down or stop polling
-    if (!job.is_running && (job.status === "COMPLETED" || job.status === "FAILED")) {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      document.querySelector(".polling-indicator").style.display = "none";
-    } else {
-      document.querySelector(".polling-indicator").style.display = "flex";
+    // If job finished and polling fallback was active, stop polling
+    if (!job.is_running && (job.status === "COMPLETED" || job.status === "FAILED") && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
   } catch (err) {
     console.error("Poll status error:", err);
@@ -317,7 +434,6 @@ function updateJobView(job) {
       stateClass = "in-progress";
       icon = "⟳";
     } else if (isRunning && !completedSet.has(stage.id)) {
-      // Find the first non-completed stage to mark in-progress
       const firstIncomplete = PIPELINE_STAGES.find((s) => !completedSet.has(s.id));
       if (firstIncomplete && firstIncomplete.id === stage.id) {
         stateClass = "in-progress";
@@ -336,21 +452,58 @@ function updateJobView(job) {
     `;
   }).join("");
 
-  // Update Artifacts List
-  const artEl = document.getElementById("artifacts-list");
+  // Media Player Display & Setup (Phase 2)
   const artifacts = job.artifacts || {};
+  const playerSec = document.getElementById("media-player-section");
+  const video = document.getElementById("studio-video");
+  const tabDubbed = document.getElementById("tab-dubbed");
+  const tabMixed = document.getElementById("tab-mixed");
+  const tabSource = document.getElementById("tab-source");
+
+  const hasFinal = Boolean(artifacts.final);
+  const hasMixed = Boolean(artifacts.mixed);
+  const hasSource = Boolean(artifacts.audio);
+
+  if (hasFinal || hasMixed || hasSource) {
+    playerSec.style.display = "block";
+    tabDubbed.style.display = hasFinal ? "inline-block" : "none";
+    tabMixed.style.display = hasMixed ? "inline-block" : "none";
+    tabSource.style.display = hasSource ? "inline-block" : "none";
+
+    // Auto-load track if video element has no active source
+    if (!video.getAttribute("src")) {
+      if (hasFinal) {
+        loadMediaTrack("final", "output/final.mp4");
+      } else if (hasMixed) {
+        loadMediaTrack("mixed", "mix/mixed.wav");
+      } else if (hasSource) {
+        loadMediaTrack("source", "source/audio.wav");
+      }
+    }
+  } else {
+    playerSec.style.display = "none";
+  }
+
+  // Update Artifacts List with clickable media items
+  const artEl = document.getElementById("artifacts-list");
   const entries = Object.entries(artifacts);
 
   if (entries.length === 0) {
     artEl.innerHTML = '<span class="dim">No artifacts verified yet</span>';
   } else {
     artEl.innerHTML = entries
-      .map(([k, v]) => `
-        <div class="artifact-pill">
-          <span class="key">${k}</span>
-          <span class="val">${v}</span>
-        </div>
-      `)
+      .map(([k, v]) => {
+        const isMedia = v.endsWith(".mp4") || v.endsWith(".wav") || v.endsWith(".mkv");
+        const clickAttr = isMedia ? `onclick="playMediaArtifact('${v}')"` : "";
+        const clickClass = isMedia ? "clickable" : "";
+        const playBadge = isMedia ? '<span style="color:var(--accent);margin-right:4px;">▶</span>' : "";
+        return `
+          <div class="artifact-pill ${clickClass}" ${clickAttr} title="${isMedia ? 'Click to play in Studio player' : ''}">
+            <span class="key">${playBadge}${k}</span>
+            <span class="val">${v}</span>
+          </div>
+        `;
+      })
       .join("");
   }
 }

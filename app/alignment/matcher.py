@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, WordTimestamp
+from app.translation.diacritics import strip_diacritics
 
 # Arabic presentation variants that STT models often emit instead of the
 # Persian forms present in the translated script. Normalized so token
@@ -32,6 +33,7 @@ _ARABIC_TO_PERSIAN = str.maketrans(
 
 
 def normalize_token(tok: str) -> str:
+    tok = strip_diacritics(tok)
     tok = unicodedata.normalize("NFKC", tok.strip().lower())
     tok = tok.translate(_ARABIC_TO_PERSIAN)
     tok = re.sub(r"^[\W_]+|[\W_]+$", "", tok)

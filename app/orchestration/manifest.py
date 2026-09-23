@@ -19,7 +19,7 @@ import uuid
 import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.domain.enums import PipelineState
 
@@ -161,6 +161,27 @@ def load_manifest(job_dir: Path) -> JobManifest:
     )
 
 
+_stage_listeners: list[Callable[[Path, str, JobManifest], None]] = []
+
+
+def add_stage_listener(callback: Callable[[Path, str, JobManifest], None]) -> None:
+    if callback not in _stage_listeners:
+        _stage_listeners.append(callback)
+
+
+def remove_stage_listener(callback: Callable[[Path, str, JobManifest], None]) -> None:
+    if callback in _stage_listeners:
+        _stage_listeners.remove(callback)
+
+
+def _notify_stage_listeners(job_dir: Path, stage: str, manifest: JobManifest) -> None:
+    for cb in list(_stage_listeners):
+        try:
+            cb(job_dir, stage, manifest)
+        except Exception:
+            pass
+
+
 def mark_stage_complete(
     job_dir: Path,
     stage: str | PipelineState,
@@ -183,6 +204,7 @@ def mark_stage_complete(
     manifest.failed_stage = None
     manifest.error = None
     save_manifest(job_dir, manifest)
+    _notify_stage_listeners(job_dir, name, manifest)
     return manifest
 
 
@@ -195,6 +217,7 @@ def mark_failed(
     manifest.status = PipelineState.FAILED.value
     manifest.error = error
     save_manifest(job_dir, manifest)
+    _notify_stage_listeners(job_dir, "FAILED", manifest)
     return manifest
 
 
@@ -204,11 +227,83 @@ def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
         manifest = load_manifest(job_dir)
         if name not in manifest.completed_stages:
             return False
+
+        # 1. Strict validation for TTS_PARTIAL: all planned chunk WAVs must exist and validate
+        if name == "TTS_PARTIAL":
+            tts_dir = Path(job_dir) / "tts"
+            if not tts_dir.is_dir():
+                return False
+            proj_file = Path(job_dir) / "project.json"
+            if proj_file.exists():
+                try:
+                    from app.domain.models import DubbingProject
+                    from app.tts.chunking import plan_chunks
+                    from app.tts.service import chunk_filename
+
+                    project = DubbingProject.from_dict(json.loads(proj_file.read_text(encoding="utf-8")))
+                    chunks = plan_chunks(project.segments)
+                    expected = [tts_dir / chunk_filename(c.chunk_id) for c in chunks]
+                    if not expected or not all(_validate_artifact(p) for p in expected):
+                        return False
+                except Exception:
+                    return False
+            refs = manifest.stage_artifacts.get(name)
+            if refs:
+                if not all(_validate_artifact(Path(job_dir) / rel) for rel in refs.values()):
+                    return False
+            else:
+                wavs = list(tts_dir.glob("*.wav"))
+                if not wavs or not all(_validate_artifact(p) for p in wavs):
+                    return False
+            return True
+
+        # 2. Check stage_artifacts registry if present
         refs = manifest.stage_artifacts.get(name)
         if refs is not None and len(refs) > 0:
             return all(_validate_artifact(Path(job_dir) / rel) for rel in refs.values())
-        if name == PipelineState.COMPLETED.value:
-            return _validate_artifact(Path(job_dir) / "output" / "final.mp4")
+
+        # 3. Fallback when refs is missing or empty: validate canonical artifacts
+        fallback_map: dict[str, tuple[str, ...]] = {
+            "SOURCE_READY": ("source/audio.wav",),
+            "TRANSCRIBED": ("transcript/words.json",),
+            "SEGMENTED": ("project.json",),
+            "TRANSLATED": ("project.json",),
+            "ALIGNED": ("project.json",),
+            "TIMED": ("project.json",),
+            "MIXED": ("mix/mixed.wav",),
+            "RENDERED": ("output/final.mp4",),
+            "COMPLETED": ("output/final.mp4",),
+        }
+        fallback_files = fallback_map.get(name)
+        if not fallback_files or not all(_validate_artifact(Path(job_dir) / rel) for rel in fallback_files):
+            return False
+
+        # Deep semantic verification for stages sharing project.json when stage_artifacts is absent
+        if name in ("TRANSLATED", "ALIGNED", "TIMED"):
+            try:
+                proj_data = json.loads((Path(job_dir) / "project.json").read_text(encoding="utf-8"))
+                segs = proj_data.get("segments", [])
+                if not segs:
+                    return False
+                if name == "TRANSLATED":
+                    # Target text must be populated
+                    if not any((s.get("target_text") or "").strip() for s in segs):
+                        return False
+                elif name == "ALIGNED":
+                    # Must have target transcript sidecar or segments with audio path/durations
+                    has_sidecar = (Path(job_dir) / "alignment" / "target-transcript.json").is_file()
+                    has_aligned = any(bool(s.get("generated_audio_path")) or bool(s.get("target_audio_duration_ms")) for s in segs)
+                    if not (has_sidecar or has_aligned):
+                        return False
+                elif name == "TIMED":
+                    # Must have mix/segment-timing.json or mix/fitted
+                    has_timing = (Path(job_dir) / "mix" / "segment-timing.json").is_file()
+                    has_fitted = (Path(job_dir) / "mix" / "fitted").is_dir()
+                    if not (has_timing or has_fitted):
+                        return False
+            except Exception:
+                return False
+
         return True
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return False

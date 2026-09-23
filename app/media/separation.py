@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from app.util.process_manager import SubprocessManager
+
 logger = logging.getLogger("app.media.separation")
 
 
@@ -78,7 +80,7 @@ class DemucsVocalSeparator:
         ]
 
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            res = SubprocessManager.run_tracked(cmd, check=False)
             if res.returncode != 0:
                 logger.warning("Demucs process exited with code %d: %s", res.returncode, res.stderr[:500])
                 return SeparationResult(None, None, False, "error")

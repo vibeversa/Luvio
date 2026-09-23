@@ -11,6 +11,7 @@ import json
 import logging
 import mimetypes
 import os
+import queue
 import sys
 import threading
 import urllib.parse
@@ -140,6 +141,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
+            if len(parts) == 4 and parts[3] == "events":  # /api/jobs/<job_id>/events (SSE)
+                job_id = parts[2]
+                self._handle_sse(job_id)
+                return
+
+        if path.startswith("/media/"):
+            # /media/<job_id>/<artifact_key...>
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 2:
+                # /media/<job_id> defaults to final video
+                self._serve_media(parts[1], "final")
+                return
+            elif len(parts) >= 3:
+                job_id = parts[1]
+                artifact_key = "/".join(parts[2:])
+                self._serve_media(job_id, artifact_key)
+                return
+
         if path == "/api/inspect":
             target_path = query.get("path", [""])[0]
             if not target_path:
@@ -235,6 +254,23 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 
+        if path == "/api/shutdown":
+            # Security: enforce localhost only
+            client_ip = self.client_address[0]
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                self._send_error_json("Forbidden", HTTPStatus.FORBIDDEN)
+                return
+
+            self._send_json({"status": "shutting_down"})
+            import time
+
+            def _stop() -> None:
+                time.sleep(0.1)
+                self.server.shutdown()
+
+            threading.Thread(target=_stop, daemon=True).start()
+            return
+
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
 
     def _serve_static_file(self, target: Path) -> None:
@@ -249,16 +285,160 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _handle_sse(self, job_id: str) -> None:
+        """Handle Server-Sent Events with initial verified snapshot then live stream."""
+        try:
+            status = self.studio_app.get_status(job_id)
+        except FileNotFoundError:
+            self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+            return
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        # 1. Subscribe to live stream FIRST to eliminate race condition
+        q = self.studio_app.subscribe_events(job_id)
+
+        # 2. Snapshot (defensively validated on-disk state)
+        snapshot_payload = json.dumps({"event": "snapshot", "job_id": job_id, "data": status}, ensure_ascii=False)
+        try:
+            self.wfile.write(f"event: snapshot\ndata: {snapshot_payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.studio_app.unsubscribe_events(job_id, q)
+            return
+
+        try:
+            while True:
+                try:
+                    event_data = q.get(timeout=10.0)
+                    evt_type = event_data.get("event", "stage_completed")
+                    payload = json.dumps(event_data, ensure_ascii=False)
+                    self.wfile.write(f"event: {evt_type}\ndata: {payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    # Keep-alive comment ping
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            logger.debug("SSE client disconnected for job %s", job_id)
+        finally:
+            self.studio_app.unsubscribe_events(job_id, q)
+
+    def _serve_media(self, job_id: str, artifact_key: str) -> None:
+        """Serve audio/video media with HTTP Range request support (RFC 7233 206 Partial Content)."""
+        try:
+            target = self.studio_app.resolve_media_artifact(job_id, artifact_key)
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+            return
+        except FileNotFoundError as exc:
+            self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
+            return
+        except Exception as exc:
+            logger.exception("Media resolution failed: %s", exc)
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        file_size = target.stat().st_size
+        mime, _ = mimetypes.guess_type(str(target))
+        mime = mime or "application/octet-stream"
+
+        range_header = self.headers.get("Range")
+        if range_header and range_header.startswith("bytes="):
+            # Parse Range: bytes=start-end
+            raw_range = range_header[len("bytes="):].strip()
+            parts = raw_range.split("-", 1)
+            try:
+                if parts[0] == "":
+                    # Suffix byte range: bytes=-N
+                    suffix = int(parts[1])
+                    start = max(0, file_size - suffix)
+                    end = file_size - 1
+                elif parts[1] == "":
+                    # Prefix range: bytes=N-
+                    start = int(parts[0])
+                    end = file_size - 1
+                else:
+                    # Standard range: bytes=N-M
+                    start = int(parts[0])
+                    end = min(int(parts[1]), file_size - 1)
+            except ValueError:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+
+            if start >= file_size or start > end:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+
+            content_length = end - start + 1
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(content_length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            CHUNK_SIZE = 64 * 1024
+            try:
+                with open(target, "rb") as f:
+                    f.seek(start)
+                    bytes_left = content_length
+                    while bytes_left > 0:
+                        read_len = min(CHUNK_SIZE, bytes_left)
+                        chunk = f.read(read_len)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        bytes_left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        else:
+            # Full content (200 OK)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            CHUNK_SIZE = 64 * 1024
+            try:
+                with open(target, "rb") as f:
+                    while True:
+                        chunk = f.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
 
 def create_server(
     app: StudioApplication, host: str = "127.0.0.1", port: int = 8765
 ) -> ThreadingHTTPServer:
-    """Create the ThreadingHTTPServer wired to StudioApplication."""
+    """Create the ThreadingHTTPServer wired to StudioApplication with address reuse enabled."""
 
     class Handler(StudioRequestHandler):
         studio_app = app
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    server = ReusableThreadingHTTPServer((host, port), Handler)
     return server
 
 

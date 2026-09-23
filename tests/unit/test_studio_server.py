@@ -99,3 +99,160 @@ class TestStudioServer:
                 assert data["duration_seconds"] == 12.5
                 assert data["has_video"] is True
                 assert "quota_plan" in data
+
+    def test_media_range_requests_206(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "media_job"
+        (job_dir / "output").mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(
+            job_id="media_job",
+            input_path="test.mp4",
+            artifacts={"final": "output/final.mp4"},
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        # Create dummy 1000-byte media file
+        dummy_data = b"0123456789" * 100  # 1000 bytes
+        (job_dir / "output" / "final.mp4").write_bytes(dummy_data)
+
+        # 1. Full content request (no Range header -> 200 OK)
+        req_full = urllib.request.Request(f"{base_url}/media/media_job/final")
+        with urllib.request.urlopen(req_full) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Accept-Ranges") == "bytes"
+            assert resp.headers.get("Content-Length") == "1000"
+            assert resp.read() == dummy_data
+
+        # 2. Standard range request: bytes=0-99 (100 bytes -> 206 Partial Content)
+        req_range = urllib.request.Request(
+            f"{base_url}/media/media_job/final",
+            headers={"Range": "bytes=0-99"},
+        )
+        with urllib.request.urlopen(req_range) as resp:
+            assert resp.status == 206
+            assert resp.headers.get("Content-Range") == "bytes 0-99/1000"
+            assert resp.headers.get("Content-Length") == "100"
+            chunk = resp.read()
+            assert len(chunk) == 100
+            assert chunk == dummy_data[0:100]
+
+        # 3. Suffix range: bytes=500- (500 bytes -> 206 Partial Content)
+        req_suffix = urllib.request.Request(
+            f"{base_url}/media/media_job/final",
+            headers={"Range": "bytes=500-"},
+        )
+        with urllib.request.urlopen(req_suffix) as resp:
+            assert resp.status == 206
+            assert resp.headers.get("Content-Range") == "bytes 500-999/1000"
+            assert resp.headers.get("Content-Length") == "500"
+            assert resp.read() == dummy_data[500:]
+
+        # 4. Unsatisfiable range -> 416
+        req_unsat = urllib.request.Request(
+            f"{base_url}/media/media_job/final",
+            headers={"Range": "bytes=2000-3000"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_unsat)
+        assert exc_info.value.code == 416
+
+    def test_media_path_traversal_rejected(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "media_job"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(job_id="media_job", input_path="test.mp4")
+        v2manifest.save_manifest(job_dir, manifest)
+
+        traversal_attempts = [
+            "../../secret.txt",
+            "..\\..\\secret.txt",
+            "C:\\Windows\\win.ini",
+            "C:secret.txt",
+            "\\\\server\\share\\test.mp4",
+            "\\\\?\\C:\\secret.txt",
+            "\\\\?\\UNC\\server\\share\\test.mp4",
+        ]
+        for attempt in traversal_attempts:
+            url = f"{base_url}/media/media_job/{urllib.parse.quote(attempt)}"
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(url)
+            assert exc_info.value.code in (400, 403, 404), f"Failed to reject: {attempt}"
+
+    def test_media_client_abort_releases_handle(self, studio_server):
+        """Simulate client rapidly scrubbing and aborting range requests mid-stream."""
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "abort_job"
+        (job_dir / "output").mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(
+            job_id="abort_job",
+            input_path="test.mp4",
+            artifacts={"final": "output/final.mp4"},
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        # Create a 2MB media file so streaming requires multiple 64KB chunks
+        target_file = job_dir / "output" / "final.mp4"
+        target_file.write_bytes(b"A" * (2 * 1024 * 1024))
+
+        import http.client
+        import time
+        port = int(base_url.split(":")[-1])
+        # Open connections, request partial content, read small slice, then abruptly close connection
+        for _ in range(5):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/media/abort_job/final", headers={"Range": "bytes=0-1000000"})
+            resp = conn.getresponse()
+            assert resp.status == 206
+            _ = resp.read(1024)
+            conn.close()  # Abrupt client abort mid-stream
+
+        time.sleep(0.1)
+        # On Windows, if any thread holds the handle open, opening in r+b raises WinError 32
+        with open(target_file, "r+b") as f:
+            f.write(b"B")
+
+    def test_sse_snapshot_and_live_event(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "sse_job"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(
+            job_id="sse_job",
+            input_path="test.mp4",
+            status="TRANSCRIBED",
+            completed_stages=["SOURCE_READY", "TRANSCRIBED"],
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        # Open SSE stream in a background thread or socket
+        import http.client
+        port = int(base_url.split(":")[-1])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/jobs/sse_job/events")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert "text/event-stream" in resp.headers.get("Content-Type", "")
+
+        # 1. First event should be the snapshot
+        line1 = resp.fp.readline().decode("utf-8")
+        line2 = resp.fp.readline().decode("utf-8")
+        assert "event: snapshot" in line1
+        assert "sse_job" in line2
+
+        # 2. Push a stage event via app
+        app.emit_event("sse_job", {
+            "event": "stage_completed",
+            "job_id": "sse_job",
+            "stage": "SEGMENTED",
+        })
+
+        # Skip blank line separator
+        resp.fp.readline()
+
+        # Read live event
+        ev_line = resp.fp.readline().decode("utf-8")
+        data_line = resp.fp.readline().decode("utf-8")
+        assert "event: stage_completed" in ev_line
+        assert "SEGMENTED" in data_line
+
+        conn.close()
+
