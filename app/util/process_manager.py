@@ -26,11 +26,16 @@ class JobCancelledError(RuntimeError):
     """Raised when an operation is aborted due to job cancellation."""
 
 
+class JobPausedError(RuntimeError):
+    """Raised when an operation is aborted due to job being paused."""
+
+
 class CancellationToken:
-    """Thread-safe cooperative cancellation token."""
+    """Thread-safe cooperative cancellation and pause token."""
 
     def __init__(self) -> None:
         self._cancelled = threading.Event()
+        self._paused = threading.Event()
 
     def cancel(self) -> None:
         """Signal cancellation."""
@@ -40,8 +45,18 @@ class CancellationToken:
         """Check if cancellation has been requested."""
         return self._cancelled.is_set()
 
+    def pause(self) -> None:
+        """Signal pause."""
+        self._paused.set()
+
+    def is_paused(self) -> bool:
+        """Check if pause has been requested."""
+        return self._paused.is_set()
+
     def check_cancelled(self) -> None:
-        """Raise JobCancelledError if cancellation has been requested."""
+        """Raise JobPausedError if paused, or JobCancelledError if cancelled."""
+        if self._paused.is_set():
+            raise JobPausedError("Job execution was paused by user")
         if self._cancelled.is_set():
             raise JobCancelledError("Job execution was cancelled by user")
 

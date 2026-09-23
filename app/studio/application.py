@@ -47,6 +47,8 @@ class StudioJobRequest:
     output_path: Path | str | None = None
     job_dir: Path | str | None = None
     job_id: str | None = None
+    source_language: str = "auto"
+    target_language: str = "fa"
     voice: str = "fa-narrator-01"
     gender: str = "auto"
     context: str = "auto"
@@ -93,10 +95,12 @@ class StudioApplication:
     ) -> None:
         job_id = manifest.job_id
         is_failure = (stage == "FAILED")
+        is_paused = (stage == "PAUSED" or manifest.status == "PAUSED")
+        event_name = "stage_paused" if is_paused else ("stage_failed" if is_failure else "stage_completed")
         data = {
-            "event": "stage_failed" if is_failure else "stage_completed",
+            "event": event_name,
             "job_id": job_id,
-            "stage": stage if not is_failure else manifest.failed_stage,
+            "stage": stage if (not is_failure and not is_paused) else manifest.failed_stage,
             "status": manifest.status,
             "completed_stages": list(manifest.completed_stages),
             "failed_stage": manifest.failed_stage,
@@ -651,11 +655,14 @@ class StudioApplication:
         cancel_token = CancellationToken()
         self._cancel_tokens[job_id] = cancel_token
 
+        source_lang = req.source_language or self.config.source_language or "auto"
+        target_lang = req.target_language or self.config.target_language or "fa"
+
         ctx = default_studio_context(
             api_key=active_keys,
             input_path=input_path,
-            source_language=self.config.source_language,
-            target_language=self.config.target_language,
+            source_language=source_lang,
+            target_language=target_lang,
             voice=voice,
             gender=req.gender,
             context=req.context or self.config.context,
@@ -737,14 +744,72 @@ class StudioApplication:
             raise FileNotFoundError(f"Job {job_id} manifest not found")
 
         manifest = v2manifest.load_manifest(job_dir)
+        # Reset paused/failed/cancelled states before restarting
+        if manifest.status in ("PAUSED", "FAILED", "CANCELLED"):
+            if not manifest.completed_stages:
+                manifest.status = PipelineState.SOURCE_READY.value
+            else:
+                manifest.status = manifest.completed_stages[-1]
+            manifest.error = None
+            manifest.failed_stage = None
+            v2manifest.save_manifest(job_dir, manifest)
+
         req = StudioJobRequest(
             input_path=manifest.input_path,
             job_id=job_id,
             job_dir=job_dir.parent.parent,
+            source_language=manifest.source_language,
+            target_language=manifest.target_language,
             resume=True,
             force_stage=force_stage,
         )
         return self.start_job(req)
+
+    def pause_job(self, job_id: str) -> bool:
+        """Pause a running job cooperatively, terminating active child processes and preserving state."""
+        token = self._cancel_tokens.get(job_id)
+        task = self._active_tasks.get(job_id)
+        if not token and not task:
+            try:
+                job_dir = self.get_job_dir(job_id)
+                if not (job_dir / "manifest.json").exists():
+                    return False
+            except Exception:
+                return False
+
+        if token:
+            token.pause()
+
+        killed_procs = SubprocessManager.terminate_job(job_id)
+
+        if task and hasattr(task, "cancel"):
+            task.cancel()
+
+        try:
+            job_dir = self.get_job_dir(job_id)
+            if (job_dir / "manifest.json").exists():
+                manifest = v2manifest.load_manifest(job_dir)
+                if manifest.status != "COMPLETED":
+                    manifest.status = "PAUSED"
+                    manifest.error = None
+                    manifest.failed_stage = None
+                    v2manifest.save_manifest(job_dir, manifest)
+                    v2manifest._notify_stage_listeners(job_dir, "PAUSED", manifest)
+        except Exception as exc:
+            logger.warning("Error marking manifest paused for %s: %s", job_id, exc)
+
+        self.emit_event(
+            job_id,
+            {
+                "event": "stage_paused",
+                "type": "job_paused",
+                "job_id": job_id,
+                "status": "PAUSED",
+                "terminated_processes": killed_procs,
+            },
+        )
+        logger.info("Job %s paused (terminated %d subprocesses)", job_id, killed_procs)
+        return True
 
     def cancel_job(self, job_id: str) -> bool:
         """Cancel a running job cooperatively, terminating all active child processes."""
@@ -804,14 +869,31 @@ class StudioApplication:
     async def _run_job_wrapper(
         self, base_dir: Path, job_id: str, ctx: StudioContext, resume: bool
     ) -> Path:
+        from app.util.process_manager import JobPausedError
+
         self.emit_event(job_id, {"type": "job_started", "job_id": job_id})
         try:
             final = await run_studio_job(base_dir, job_id, ctx, resume=resume)
             self.emit_event(job_id, {"type": "job_completed", "job_id": job_id, "final": str(final)})
             return final
+        except JobPausedError:
+            self.emit_event(
+                job_id,
+                {"type": "job_paused", "event": "stage_paused", "job_id": job_id, "status": "PAUSED"},
+            )
+            logger.info("Job %s paused", job_id)
+            raise
         except asyncio.CancelledError:
-            self.emit_event(job_id, {"type": "job_cancelled", "job_id": job_id})
-            logger.info("Job %s cancelled", job_id)
+            token = self._cancel_tokens.get(job_id)
+            if token and token.is_paused():
+                self.emit_event(
+                    job_id,
+                    {"type": "job_paused", "event": "stage_paused", "job_id": job_id, "status": "PAUSED"},
+                )
+                logger.info("Job %s paused", job_id)
+            else:
+                self.emit_event(job_id, {"type": "job_cancelled", "job_id": job_id})
+                logger.info("Job %s cancelled", job_id)
             raise
         except Exception as exc:
             self.emit_event(job_id, {"type": "job_failed", "job_id": job_id, "error": str(exc)})

@@ -39,8 +39,9 @@ function initUI() {
   const btnInspect = document.getElementById("btn-inspect");
   const inputPath = document.getElementById("input-path");
   const btnRefresh = document.getElementById("btn-refresh-jobs");
-  const btnCancel = document.getElementById("btn-cancel-job");
+  const btnPause = document.getElementById("btn-pause-job");
   const btnResume = document.getElementById("btn-resume-job");
+  const btnCancel = document.getElementById("btn-cancel-job");
 
   // Media Player track buttons (Phase 2)
   const tabDubbed = document.getElementById("tab-dubbed");
@@ -185,9 +186,14 @@ function initUI() {
     const btn = document.getElementById("btn-start-job");
     btn.disabled = true;
 
+    const sourceLangEl = document.getElementById("source-lang-select");
+    const targetLangEl = document.getElementById("target-lang-select");
+
     const payload = {
       input_path: inputPath.value.trim(),
       output_path: document.getElementById("output-path").value.trim() || null,
+      source_language: sourceLangEl ? sourceLangEl.value : "auto",
+      target_language: targetLangEl ? targetLangEl.value : "fa",
       voice: document.getElementById("voice-select").value,
       gender: document.getElementById("gender-select").value,
       context: document.getElementById("context-select").value,
@@ -223,16 +229,19 @@ function initUI() {
   // Refresh job list
   if (btnRefresh) btnRefresh.addEventListener("click", loadJobHistory);
 
-  // Cancel job
-  if (btnCancel) {
-    btnCancel.addEventListener("click", async () => {
+  // Pause job
+  if (btnPause) {
+    btnPause.addEventListener("click", async () => {
       if (!activeJobId) return;
-      if (!confirm(`Cancel running job ${activeJobId}?`)) return;
       try {
-        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
+        btnPause.disabled = true;
+        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/pause`, { method: "POST" });
         pollJobStatus(activeJobId);
+        loadJobHistory();
       } catch (err) {
-        console.error("Cancel job error:", err);
+        console.error("Pause job error:", err);
+      } finally {
+        btnPause.disabled = false;
       }
     });
   }
@@ -242,10 +251,33 @@ function initUI() {
     btnResume.addEventListener("click", async () => {
       if (!activeJobId) return;
       try {
-        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/resume`, { method: "POST" });
+        btnResume.disabled = true;
+        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/resume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
         pollJobStatus(activeJobId);
+        loadJobHistory();
       } catch (err) {
         console.error("Resume job error:", err);
+      } finally {
+        btnResume.disabled = false;
+      }
+    });
+  }
+
+  // Cancel job
+  if (btnCancel) {
+    btnCancel.addEventListener("click", async () => {
+      if (!activeJobId) return;
+      if (!confirm(`Cancel running job ${activeJobId}?`)) return;
+      try {
+        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
+        pollJobStatus(activeJobId);
+        loadJobHistory();
+      } catch (err) {
+        console.error("Cancel job error:", err);
       }
     });
   }
@@ -432,6 +464,25 @@ function connectSSE(jobId) {
       }
     });
 
+    // 2b. Stage / job paused transition
+    activeEventSource.addEventListener("stage_paused", (e) => {
+      try {
+        pollJobStatus(jobId);
+        loadJobHistory();
+      } catch (err) {
+        console.error("Error parsing stage_paused event:", err);
+      }
+    });
+
+    activeEventSource.addEventListener("job_paused", (e) => {
+      try {
+        pollJobStatus(jobId);
+        loadJobHistory();
+      } catch (err) {
+        console.error("Error parsing job_paused event:", err);
+      }
+    });
+
     // 3. Stage failure transition
     activeEventSource.addEventListener("stage_failed", (e) => {
       try {
@@ -544,27 +595,48 @@ function updateJobView(job) {
   const sub = document.getElementById("active-job-sub");
   const errBanner = document.getElementById("job-error-banner");
   const errText = document.getElementById("job-error-text");
-  const btnCancel = document.getElementById("btn-cancel-job");
+  const btnPause = document.getElementById("btn-pause-job");
   const btnResume = document.getElementById("btn-resume-job");
+  const btnCancel = document.getElementById("btn-cancel-job");
 
   // Status badge
   const isRunning = job.is_running;
-  badge.textContent = isRunning ? "Running" : job.status;
-  badge.className = `status-pill status-${isRunning ? "running" : job.status.toLowerCase()}`;
+  const isPaused = job.status === "PAUSED";
+  const isCompleted = job.status === "COMPLETED";
+  const isFailed = job.status === "FAILED";
+  const isCancelled = job.status === "CANCELLED";
+
+  badge.textContent = isRunning ? "Running" : (isPaused ? "Paused" : job.status);
+  badge.className = `status-pill status-${isRunning ? "running" : (job.status || "idle").toLowerCase()}`;
 
   const dur = job.source_duration_ms ? (job.source_duration_ms / 1000).toFixed(1) + "s" : "-";
-  sub.textContent = `Input: ${job.input_path || "N/A"} • Duration: ${dur} • Lang: ${job.source_language} → ${job.target_language}`;
+  sub.textContent = `Input: ${job.input_path || "N/A"} • Duration: ${dur} • Lang: ${job.source_language || "auto"} → ${job.target_language || "fa"}`;
 
   // Error banner
-  if (job.status === "FAILED" || job.error) {
+  if ((isFailed || job.error) && !isPaused) {
     errBanner.style.display = "block";
     errText.textContent = job.error || "An unknown error occurred.";
-    btnResume.style.display = "inline-block";
-    btnCancel.style.display = "none";
   } else {
     errBanner.style.display = "none";
-    btnResume.style.display = "none";
-    btnCancel.style.display = isRunning ? "inline-block" : "none";
+  }
+
+  // Monitor buttons visibility
+  if (isRunning) {
+    if (btnPause) btnPause.style.display = "inline-flex";
+    if (btnResume) btnResume.style.display = "none";
+    if (btnCancel) btnCancel.style.display = "inline-flex";
+  } else if (isPaused) {
+    if (btnPause) btnPause.style.display = "none";
+    if (btnResume) btnResume.style.display = "inline-flex";
+    if (btnCancel) btnCancel.style.display = "inline-flex";
+  } else if (isFailed || isCancelled) {
+    if (btnPause) btnPause.style.display = "none";
+    if (btnResume) btnResume.style.display = "inline-flex";
+    if (btnCancel) btnCancel.style.display = "none";
+  } else {
+    if (btnPause) btnPause.style.display = "none";
+    if (btnResume) btnResume.style.display = "none";
+    if (btnCancel) btnCancel.style.display = "none";
   }
 
   // Update Stepper

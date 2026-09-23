@@ -92,6 +92,50 @@
               <input type="text" id="output-path" name="output_path" placeholder="Leave empty for auto-named output">
             </div>
 
+            <!-- Source & Target Languages -->
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="source-lang-select">Source Language</label>
+                <select id="source-lang-select" name="source_language">
+                  <option value="auto" selected>Auto Detect</option>
+                  <option value="en">English (en)</option>
+                  <option value="fa">Persian / Farsi (fa)</option>
+                  <option value="es">Spanish (es)</option>
+                  <option value="fr">French (fr)</option>
+                  <option value="de">German (de)</option>
+                  <option value="ar">Arabic (ar)</option>
+                  <option value="ru">Russian (ru)</option>
+                  <option value="zh">Chinese (zh)</option>
+                  <option value="ja">Japanese (ja)</option>
+                  <option value="ko">Korean (ko)</option>
+                  <option value="tr">Turkish (tr)</option>
+                  <option value="it">Italian (it)</option>
+                  <option value="hi">Hindi (hi)</option>
+                  <option value="pt">Portuguese (pt)</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="target-lang-select">Target Language</label>
+                <select id="target-lang-select" name="target_language">
+                  <option value="fa" selected>Persian / Farsi (fa)</option>
+                  <option value="en">English (en)</option>
+                  <option value="ar">Arabic (ar)</option>
+                  <option value="es">Spanish (es)</option>
+                  <option value="fr">French (fr)</option>
+                  <option value="de">German (de)</option>
+                  <option value="ru">Russian (ru)</option>
+                  <option value="tr">Turkish (tr)</option>
+                  <option value="zh">Chinese (zh)</option>
+                  <option value="ja">Japanese (ja)</option>
+                  <option value="ko">Korean (ko)</option>
+                  <option value="it">Italian (it)</option>
+                  <option value="hi">Hindi (hi)</option>
+                  <option value="pt">Portuguese (pt)</option>
+                </select>
+              </div>
+            </div>
+
             <!-- Advanced Config Details -->
             <details class="advanced-details">
               <summary>Voice & Pipeline Options</summary>
@@ -204,8 +248,20 @@
               <span id="stream-indicator" class="stream-indicator">
                 <span class="dot-blink"></span> Live SSE
               </span>
-              <button id="btn-cancel-job" class="btn btn-danger btn-sm">Cancel</button>
-              <button id="btn-resume-job" class="btn btn-secondary btn-sm" style="display:none;">Resume</button>
+              <button id="btn-pause-job" class="btn btn-warning btn-sm" style="display:none;" title="Pause current job">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+                Pause
+              </button>
+              <button id="btn-resume-job" class="btn btn-success btn-sm" style="display:none;" title="Resume job">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+                Resume
+              </button>
+              <button id="btn-cancel-job" class="btn btn-danger btn-sm" title="Cancel job">Cancel</button>
             </div>
           </div>
 

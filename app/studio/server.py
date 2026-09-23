@@ -334,6 +334,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     input_path=input_path,
                     output_path=body.get("output_path"),
                     job_id=body.get("job_id"),
+                    source_language=body.get("source_language", "auto"),
+                    target_language=body.get("target_language", "fa"),
                     voice=body.get("voice", "fa-narrator-01"),
                     gender=body.get("gender", "auto"),
                     context=body.get("context", "auto"),
@@ -358,6 +360,12 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path.startswith("/api/jobs/"):
             parts = [p for p in path.split("/") if p]
+            if len(parts) == 4 and parts[3] == "pause":
+                job_id = parts[2]
+                success = self.studio_app.pause_job(job_id)
+                self._send_json({"paused": success, "job_id": job_id})
+                return
+
             if len(parts) == 4 and parts[3] == "cancel":
                 job_id = parts[2]
                 success = self.studio_app.cancel_job(job_id)

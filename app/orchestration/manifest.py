@@ -109,10 +109,11 @@ def create_job(
     job_dir = job_dir_for(Path(base), jid)
     for sub in JOB_SUBDIRS:
         (job_dir / sub).mkdir(parents=True, exist_ok=True)
+    p_in = Path(input_path) if input_path else None
     manifest = JobManifest(
         job_id=jid,
-        input_path=str(input_path) if input_path else "",
-        input_sha256=sha256_file(input_path) if input_path and input_path.exists() else "",
+        input_path=str(p_in) if p_in else "",
+        input_sha256=sha256_file(p_in) if p_in and p_in.exists() else "",
         source_language=source_language,
         target_language=target_language,
         models=models or JobManifest(job_id=jid).models,

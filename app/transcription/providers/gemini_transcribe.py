@@ -211,12 +211,13 @@ class GeminiTranscribeProvider:
         should_upload = self._should_upload(audio_path)
         audio_bytes = None if should_upload else audio_path.read_bytes()
 
+        lang_code = None if (not language or str(language).strip().lower() in ("auto", "detect", "none")) else str(language).strip()
         config = types.GenerateContentConfig(
             audio_transcription_config=types.AudioTranscriptionConfig(
                 diarization=True,
                 word_timestamp=True,
                 mode="VERBATIM",
-                language_codes=[language] if language else None,
+                language_codes=[lang_code] if lang_code else None,
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )

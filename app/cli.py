@@ -335,6 +335,8 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         input_path=args.input,
         output_path=args.output,
         job_dir=args.job_dir or args.output.with_suffix(".job"),
+        source_language=args.source_lang or getattr(config, "source_language", "auto"),
+        target_language=args.target_lang or getattr(config, "target_language", "fa"),
         voice=args.voice,
         gender=args.gender,
         context=args.context or config.context,

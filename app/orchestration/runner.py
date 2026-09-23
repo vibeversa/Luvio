@@ -72,7 +72,12 @@ async def run_stages(
     job_id: str | None = None,
 ) -> list[str]:
     """Execute pending stages in order, skipping manifest-completed ones."""
-    from app.util.process_manager import current_cancel_token, current_job_id
+    from app.util.process_manager import (
+        JobCancelledError,
+        JobPausedError,
+        current_cancel_token,
+        current_job_id,
+    )
 
     tok_cancel = current_cancel_token.set(cancel_token)
     tok_job = current_job_id.set(job_id)
@@ -94,11 +99,25 @@ async def run_stages(
             try:
                 await fn(job_dir)
             except Exception as exc:
+                is_paused = (
+                    isinstance(exc, JobPausedError)
+                    or (cancel_token and hasattr(cancel_token, "is_paused") and cancel_token.is_paused())
+                )
                 is_cancelled = (
                     isinstance(exc, (JobCancelledError, asyncio.CancelledError))
                     or (cancel_token and hasattr(cancel_token, "is_cancelled") and cancel_token.is_cancelled())
                 )
-                if is_cancelled:
+                if is_paused:
+                    try:
+                        manifest = v2manifest.load_manifest(job_dir)
+                        manifest.status = "PAUSED"
+                        manifest.error = None
+                        manifest.failed_stage = None
+                        v2manifest.save_manifest(job_dir, manifest)
+                        v2manifest._notify_stage_listeners(job_dir, "PAUSED", manifest)
+                    except Exception:
+                        pass
+                elif is_cancelled:
                     v2manifest.mark_failed(job_dir, stage, "Cancelled by user")
                     try:
                         manifest = v2manifest.load_manifest(job_dir)
@@ -403,8 +422,13 @@ async def run_studio_job(
         v2manifest.mark_stage_complete(job_dir, "SOURCE_READY", {"audio": "source/audio.wav"})
 
     async def h_transcribed(_: Path) -> None:
+        source_lang = (
+            None
+            if (not ctx.source_language or ctx.source_language.strip().lower() in ("auto", "detect", "none"))
+            else ctx.source_language.strip()
+        )
         words = await ctx.source_transcriber.transcribe(
-            job_dir / "source" / "audio.wav", language=ctx.source_language
+            job_dir / "source" / "audio.wav", language=source_lang
         )
         save_transcript(words, job_dir / "transcript" / "words.json")
         if hasattr(ctx.source_transcriber, "model_used") and ctx.source_transcriber.model_used:
