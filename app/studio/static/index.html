@@ -243,6 +243,7 @@
                 <span id="active-job-badge" class="status-pill status-idle">Idle</span>
               </div>
               <p id="active-job-sub" class="dim">Select a job from history or start a new dubbing job</p>
+              <div id="active-job-caption" class="active-job-caption" style="display:none;"></div>
             </div>
             <div id="monitor-controls" class="monitor-controls" style="display:none;">
               <span id="stream-indicator" class="stream-indicator">
@@ -267,13 +268,25 @@
 
           <!-- Error Alert Banner -->
           <div id="job-error-banner" class="alert-banner alert-error" style="display:none;">
-            <strong>Job Failed</strong>
+            <div class="error-banner-header">
+              <span class="error-badge-icon">⚠️</span>
+              <strong>Pipeline Execution Failed</strong>
+            </div>
             <p id="job-error-text"></p>
+            <div id="job-error-jump-targets" class="error-jump-targets" style="display:none;">
+              <span class="jump-targets-label">Jump to failing segment:</span>
+              <div id="job-error-jump-buttons" class="jump-buttons-list"></div>
+            </div>
           </div>
 
           <!-- Stage Machine Stepper (10 Stages) -->
           <div class="stage-stepper-container">
-            <h3 class="section-title">V2 Pipeline Stages</h3>
+            <div class="stepper-header-row">
+              <h3 class="section-title">V2 Pipeline Stages</h3>
+              <button type="button" id="btn-toggle-completed-stages" class="btn btn-ghost btn-xs" style="display:none;">
+                Show Details
+              </button>
+            </div>
             <div id="stage-stepper" class="stage-stepper">
               <!-- Rendered via JS -->
             </div>
@@ -338,6 +351,9 @@
               </div>
               <div class="inspector-actions">
                 <span id="low-conf-badge" class="badge badge-warning" style="display:none;">0 Low Conf</span>
+                <button type="button" id="btn-toggle-expand-all" class="btn btn-ghost btn-sm" style="display:none;">
+                  Expand All
+                </button>
                 <button type="button" id="btn-filter-flagged" class="btn btn-ghost btn-sm" style="display:none;">
                   Show Flagged Only
                 </button>
@@ -352,13 +368,19 @@
             </div>
           </div>
 
-          <!-- Active Artifacts -->
-          <div class="artifacts-section">
-            <h3 class="section-title">Verified Artifacts</h3>
+          <!-- Active Artifacts (Disclosure Section) -->
+          <details class="artifacts-disclosure" id="artifacts-disclosure">
+            <summary class="artifacts-summary">
+              <div class="flex-align-gap">
+                <span class="summary-arrow">▶</span>
+                <span class="section-title" style="margin-bottom:0;">Verified Artifacts &amp; File Paths</span>
+              </div>
+              <span id="artifacts-count" class="badge">0</span>
+            </summary>
             <div id="artifacts-list" class="artifacts-grid">
               <span class="dim">No artifacts verified yet</span>
             </div>
-          </div>
+          </details>
         </div>
       </section>
     </main>

@@ -401,6 +401,16 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 
+            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "regenerate":  # /api/jobs/<job_id>/segments/<seg_id>/regenerate
+                job_id = parts[2]
+                segment_id = parts[4]
+                try:
+                    result = self.studio_app.regenerate_segment(job_id, segment_id)
+                    self._send_json(result)
+                except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
             if len(parts) == 5 and parts[3] == "segments":  # /api/jobs/<job_id>/segments/<seg_id>
                 job_id = parts[2]
                 segment_id = parts[4]

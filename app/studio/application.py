@@ -632,6 +632,77 @@ class StudioApplication:
         )
         return record
 
+    def regenerate_segment(
+        self, job_id: str, segment_id: str, base_dir: Path | None = None
+    ) -> dict[str, Any]:
+        """Invalidate TTS chunk and alignment artifacts for this segment to force re-synthesis and re-alignment."""
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} manifest not found")
+
+        project = load_project(job_dir)
+        target_chunk_id = None
+        if project and project.segments:
+            from app.tts.chunking import plan_chunks
+            chunks = plan_chunks(project.segments)
+            target_chunk = next((c for c in chunks if segment_id in c.segments), None)
+            if target_chunk:
+                target_chunk_id = target_chunk.chunk_id
+                tts_dir = job_dir / "tts"
+                if tts_dir.is_dir():
+                    chunk_wav = tts_dir / f"{target_chunk.chunk_id}.wav"
+                    chunk_key = tts_dir / f"{target_chunk.chunk_id}.key"
+                    for f in (chunk_wav, chunk_key):
+                        if f.exists():
+                            try:
+                                f.unlink()
+                            except OSError as exc:
+                                logger.warning("Could not delete chunk file %s: %s", f, exc)
+
+        # Invalidate per-segment alignment audio & target transcript
+        for p in [
+            job_dir / "alignment" / "segments" / f"{segment_id}.wav",
+            job_dir / "alignment" / "target-transcript.json",
+            job_dir / "alignment" / "combined.wav",
+        ]:
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+        # Prune manifest stages from TTS_PARTIAL onwards and reset failure state
+        manifest = v2manifest.load_manifest(job_dir)
+        prune_stages(manifest, "TTS_PARTIAL")
+        if manifest.status in ("FAILED", "PAUSED"):
+            manifest.status = manifest.completed_stages[-1] if manifest.completed_stages else "SOURCE_READY"
+            manifest.error = None
+            manifest.failed_stage = None
+
+        # Remove any existing manual override for this segment so it gets cleanly aligned again
+        if getattr(manifest, "manual_overrides", None):
+            manifest.manual_overrides = [
+                ov for ov in manifest.manual_overrides
+                if not (ov.get("stage") == "ALIGNED" and ov.get("segment_id") == segment_id)
+            ]
+
+        v2manifest.save_manifest(job_dir, manifest)
+        self.emit_event(job_id, {
+            "type": "stages_invalidated",
+            "job_id": job_id,
+            "from_stage": "TTS_PARTIAL",
+            "reason": f"Regenerate requested for segment {segment_id}",
+            "invalidated_chunk": target_chunk_id,
+        })
+        logger.info("Regenerate requested for job %s, segment %s (chunk %s)", job_id, segment_id, target_chunk_id)
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "segment_id": segment_id,
+            "chunk_id": target_chunk_id,
+            "stage_reset_to": "TTS_PARTIAL",
+        }
+
     def inspect_media(self, input_path: Path | str) -> dict[str, Any]:
         """Inspect media file and evaluate quota requirements + warnings before starting."""
         p = Path(input_path).resolve()

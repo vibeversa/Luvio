@@ -463,3 +463,40 @@ class TestStudioServerPhase4:
         assert disk_manifest.manual_overrides[0]["segment_id"] == "s2"
         assert disk_manifest.manual_overrides[0]["original_confidence"] == pytest.approx(0.28, 0.01)
 
+    def test_api_segment_regenerate(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "job_api_regen"
+        _create_sample_project(job_dir, "job_api_regen")
+
+        # Set up failed stage with manual override and tts chunk file
+        manifest = v2manifest.load_manifest(job_dir)
+        manifest.status = "FAILED"
+        manifest.failed_stage = "ALIGNED"
+        manifest.completed_stages = ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL"]
+        manifest.error = "[ALIGNMENT_QUALITY_ERROR] Low-confidence target alignment for: s1(0.35)"
+        manifest.manual_overrides = [{"stage": "ALIGNED", "segment_id": "s1", "approved_by": "user"}]
+        v2manifest.save_manifest(job_dir, manifest)
+
+        chunk1_wav = job_dir / "tts" / "chunk-001.wav"
+        chunk1_wav.write_bytes(b"wavdata")
+
+        url = f"{base_url}/api/jobs/job_api_regen/segments/s1/regenerate"
+        req = urllib.request.Request(url, data=b"{}", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+            assert data["segment_id"] == "s1"
+            assert data["chunk_id"] == "chunk-001"
+            assert data["stage_reset_to"] == "TTS_PARTIAL"
+
+        # Check chunk file was deleted and stages pruned
+        assert not chunk1_wav.exists()
+        reloaded = v2manifest.load_manifest(job_dir)
+        assert "TTS_PARTIAL" not in reloaded.completed_stages
+        assert reloaded.error is None
+        assert reloaded.failed_stage is None
+        # Manual override should be removed so it can be re-evaluated
+        assert len(reloaded.manual_overrides) == 0
+
+

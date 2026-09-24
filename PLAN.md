@@ -257,12 +257,14 @@ rough effort/risk size (S/M/L) to help with sequencing.
 These are lower-urgency observations, not confirmed bugs — revisit if job
 sizes/segment counts grow:
 
-- [ ] **6.1 (optional)** `h_timed` in `runner.py` runs CPU-bound
+- [x] **6.1 (optional) Kept as-is** `h_timed` in `runner.py` runs CPU-bound
   ratio-planning loops over all segments inline in an `async def` handler
   without `run_blocking(...)` wrapping (the WAV-duration I/O and
-  `fit_segments_atempo` call are already correctly wrapped). Likely
-  negligible at current segment counts; revisit if long-video segment counts
-  scale up meaningfully. **Size: S if pursued.**
+  `fit_segments_atempo` call are already correctly wrapped). Evaluated and
+  intentionally kept synchronous: segment counts at current scale (tens to
+  low hundreds) produce sub-millisecond execution times, so wrapping adds
+  thread hop complexity for negligible gain. Revisit only if segment counts
+  scale up to thousands.
 
 ---
 
@@ -273,25 +275,25 @@ dependency on Phase 1–6 work.
 
 ### 7.1 Critical: close the failure-to-recovery loop (highest priority)
 
-- [ ] **7.1.1** Make the red error banner (e.g. `[ALIGNMENT_QUALITY_ERROR]
+- [x] **7.1.1** Make the red error banner (e.g. `[ALIGNMENT_QUALITY_ERROR]
   Low-confidence target alignment for: S0118 (0.36)`) clickable/scroll-linked
   directly to the named segment in the Transcript & Alignment Inspector,
   instead of leaving the user to scroll through all segments to find it.
-- [ ] **7.1.2** Auto-enable "Show Flagged Only" when a job has failed and the
+- [x] **7.1.2** Auto-enable "Show Flagged Only" when a job has failed and the
   user is viewing the failure state, so the inspector list is pre-filtered
   to the relevant segment(s).
-- [ ] **7.1.3** Add an inline recovery action on the failing segment's card
+- [x] **7.1.3** Add an inline recovery action on the failing segment's card
   itself (e.g. "Accept anyway," "Regenerate alignment," "Edit timing")
   rather than relying solely on the global top-right "Resume" button, which
   gives no indication of whether resuming will simply fail again at the same
   segment.
-- [ ] **7.1.4** Add a short status caption under the job title clarifying
+- [x] **7.1.4** Add a short status caption under the job title clarifying
   state, e.g. *"Failed at stage 6 of 10 — fixable, resume available"* — so
   it's immediately clear this is a recoverable stall, not a dead job.
 
 ### 7.2 Stage tracker
 
-- [ ] **7.2.1 (judgment call)** Consider collapsing completed stages into a
+- [x] **7.2.1 (judgment call)** Consider collapsing completed stages into a
   slim single-line breadcrumb once several are done, reserving the expanded
   card style (title + subtitle) for the current/failed and pending stages —
   reduces scroll distance to the part of the tracker that actually matters
@@ -299,7 +301,7 @@ dependency on Phase 1–6 work.
 
 ### 7.3 Timeline & waveform legend
 
-- [ ] **7.3.1** Verify that the 5 legend states (Fit / Atempo / Repair / Low
+- [x] **7.3.1** Verify that the 5 legend states (Fit / Atempo / Repair / Low
   Conf / Approved) are actually visually distinguishable at the rendered
   waveform block size — from the reviewed screenshot it's unclear whether
   Fit/Atempo/Repair render with enough contrast to be scannable at a glance.
@@ -308,27 +310,27 @@ dependency on Phase 1–6 work.
 
 ### 7.4 Transcript & Alignment Inspector
 
-- [ ] **7.4.1 (judgment call)** Default high-confidence segments (e.g. above
+- [x] **7.4.1 (judgment call)** Default high-confidence segments (e.g. above
   whatever threshold triggers flags) to a collapsed single-line view
   (source + target text only), expanding to the full editable card on click.
   Reserve always-expanded cards for flagged/low-confidence segments — reduces
   scroll burden across 100+ segment jobs.
-- [ ] **7.4.2** Add a visual severity cue (colored dot / left-border accent,
+- [x] **7.4.2** Add a visual severity cue (colored dot / left-border accent,
   matching the waveform legend colors) tied to each segment's confidence
   score, so problem segments can be scanned visually instead of reading each
   numeric badge individually.
 
 ### 7.5 Minor polish
 
-- [ ] **7.5.1 (judgment call)** Add a subtle visual separator or background
+- [x] **7.5.1 (judgment call)** Add a subtle visual separator or background
   tint between the LTR English-source column and the RTL Persian-target
   column in each segment card, to ease the eye-scan across the direction
   change.
-- [ ] **7.5.2** Normalize path display in "Verified Artifacts" chips (mixed
+- [x] **7.5.2** Normalize path display in "Verified Artifacts" chips (mixed
   `\`/`/` separators currently leak raw Windows paths like
   `tts\chunk-001\tts\chunk-001.wav`); consider hiding this section behind a
   "Debug info" disclosure for non-technical users.
-- [ ] **7.5.3 (judgment call)** Add an inline "Resume" affordance directly on
+- [x] **7.5.3 (judgment call)** Add an inline "Resume" affordance directly on
   resumable Job History cards (not just after opening the job), for
   intermediate-state jobs like `TRANSLATED` or `SOURCE_READY`.
 

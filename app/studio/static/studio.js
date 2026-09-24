@@ -28,6 +28,14 @@ let timelineInstance = null;
 let currentSegments = [];
 let filterFlaggedOnly = false;
 
+// Phase 7 UI/UX state
+let activeJobFailedSegmentIds = [];
+let lastAutoFilteredJobId = null;
+let stepperDetailsExpanded = false;
+let expandedSegmentIds = new Set();
+let expandAllState = false;
+let activeJobSnapshot = null;
+
 document.addEventListener("DOMContentLoaded", () => {
   initUI();
   loadJobHistory();
@@ -305,6 +313,31 @@ function initUI() {
       renderTranscriptInspector(currentSegments);
     });
   }
+
+  const btnToggleExpand = document.getElementById("btn-toggle-expand-all");
+  if (btnToggleExpand) {
+    btnToggleExpand.addEventListener("click", () => {
+      expandAllState = !expandAllState;
+      btnToggleExpand.textContent = expandAllState ? "Collapse All" : "Expand All";
+      if (expandAllState) {
+        currentSegments.forEach((s) => expandedSegmentIds.add(s.id));
+      } else {
+        expandedSegmentIds.clear();
+      }
+      renderTranscriptInspector(currentSegments);
+    });
+  }
+
+  const btnToggleCompletedStages = document.getElementById("btn-toggle-completed-stages");
+  if (btnToggleCompletedStages) {
+    btnToggleCompletedStages.addEventListener("click", () => {
+      stepperDetailsExpanded = !stepperDetailsExpanded;
+      btnToggleCompletedStages.textContent = stepperDetailsExpanded ? "Collapse Completed" : "Show Details";
+      if (activeJobSnapshot) {
+        renderStepper(activeJobSnapshot);
+      }
+    });
+  }
 }
 
 /**
@@ -368,12 +401,32 @@ async function loadJobHistory() {
         const dateStr = job.updated_at ? new Date(job.updated_at * 1000).toLocaleTimeString() : "";
         const durSec = job.source_duration_ms ? (job.source_duration_ms / 1000).toFixed(1) + "s" : "";
         const statusClass = `status-${(job.status || "idle").toLowerCase()}`;
+        const isResumable = !job.is_running && job.status !== "COMPLETED";
+
+        const resumeBtnHtml = isResumable
+          ? `
+            <button
+              type="button"
+              class="btn btn-xs btn-history-resume"
+              onclick="event.stopPropagation(); resumeJobDirectly('${job.job_id}')"
+              title="Resume job ${job.job_id} directly"
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              Resume
+            </button>
+          `
+          : "";
 
         return `
           <div class="job-item ${isActive}" onclick="selectJob('${job.job_id}')">
             <div class="job-item-header">
               <span class="job-item-id">${job.job_id}</span>
-              <span class="status-pill ${statusClass}">${job.status}</span>
+              <div class="job-item-header-actions">
+                <span class="status-pill ${statusClass}">${job.status}</span>
+                ${resumeBtnHtml}
+              </div>
             </div>
             <div class="job-item-meta">
               <span>${filename} (${durSec})</span>
@@ -591,10 +644,13 @@ async function pollJobStatus(jobId) {
  * Update monitor view with fresh job snapshot
  */
 function updateJobView(job) {
+  activeJobSnapshot = job;
   const badge = document.getElementById("active-job-badge");
   const sub = document.getElementById("active-job-sub");
   const errBanner = document.getElementById("job-error-banner");
   const errText = document.getElementById("job-error-text");
+  const jumpTargets = document.getElementById("job-error-jump-targets");
+  const jumpButtons = document.getElementById("job-error-jump-buttons");
   const btnPause = document.getElementById("btn-pause-job");
   const btnResume = document.getElementById("btn-resume-job");
   const btnCancel = document.getElementById("btn-cancel-job");
@@ -612,12 +668,76 @@ function updateJobView(job) {
   const dur = job.source_duration_ms ? (job.source_duration_ms / 1000).toFixed(1) + "s" : "-";
   sub.textContent = `Input: ${job.input_path || "N/A"} • Duration: ${dur} • Lang: ${job.source_language || "auto"} → ${job.target_language || "fa"}`;
 
-  // Error banner
+  // Stage progress & caption under title (Phase 7.1.4)
+  const totalStages = PIPELINE_STAGES.length;
+  let stageIndex = -1;
+  if (job.failed_stage) {
+    stageIndex = PIPELINE_STAGES.findIndex((s) => s.id === job.failed_stage);
+  }
+  if (stageIndex === -1 && job.completed_stages) {
+    stageIndex = job.completed_stages.length;
+  }
+  if (stageIndex === -1) {
+    stageIndex = 0;
+  }
+  const stageNum = Math.min(totalStages, stageIndex + 1);
+  const stageObj = PIPELINE_STAGES[stageIndex] || { name: job.failed_stage || "Stage " + stageNum };
+
+  const captionEl = document.getElementById("active-job-caption");
+  if (captionEl) {
+    if (isFailed) {
+      captionEl.style.display = "inline-flex";
+      captionEl.className = "active-job-caption status-caption-failed";
+      captionEl.innerHTML = `<span class="caption-icon">⚡</span> Failed at stage ${stageNum} of ${totalStages} (${stageObj.name}) — fixable, resume available`;
+    } else if (isPaused) {
+      captionEl.style.display = "inline-flex";
+      captionEl.className = "active-job-caption status-caption-paused";
+      captionEl.innerHTML = `<span class="caption-icon">⏸</span> Paused at stage ${stageNum} of ${totalStages} (${stageObj.name}) — resume available`;
+    } else if (isRunning) {
+      captionEl.style.display = "inline-flex";
+      captionEl.className = "active-job-caption status-caption-running";
+      captionEl.innerHTML = `<span class="dot-blink"></span> Running stage ${stageNum} of ${totalStages}: ${stageObj.name}...`;
+    } else if (isCompleted) {
+      captionEl.style.display = "inline-flex";
+      captionEl.className = "active-job-caption status-caption-completed";
+      captionEl.innerHTML = `<span class="caption-icon">✓</span> Completed all ${totalStages} pipeline stages — media ready`;
+    } else {
+      captionEl.style.display = "none";
+    }
+  }
+
+  // Error banner & segment reference links (Phase 7.1.1 & 7.1.2)
   if ((isFailed || job.error) && !isPaused) {
     errBanner.style.display = "block";
-    errText.textContent = job.error || "An unknown error occurred.";
+    const rawError = job.error || "An unknown error occurred during pipeline execution.";
+    activeJobFailedSegmentIds = extractSegmentIdsFromError(rawError);
+
+    errText.innerHTML = linkifySegmentErrorText(rawError);
+
+    if (activeJobFailedSegmentIds.length > 0 && jumpTargets && jumpButtons) {
+      jumpTargets.style.display = "flex";
+      jumpButtons.innerHTML = activeJobFailedSegmentIds.map((sid) => `
+        <button type="button" class="btn btn-jump-to-seg" onclick="scrollToAndHighlightSegment('${sid}')" title="Scroll to and focus Segment #${sid}">
+          🎯 Segment #${sid}
+        </button>
+      `).join("");
+    } else if (jumpTargets) {
+      jumpTargets.style.display = "none";
+    }
+
+    // Auto-enable "Show Flagged Only" filter on failed job (Phase 7.1.2)
+    if (isFailed && lastAutoFilteredJobId !== job.job_id) {
+      filterFlaggedOnly = true;
+      lastAutoFilteredJobId = job.job_id;
+      const btnFilter = document.getElementById("btn-filter-flagged");
+      if (btnFilter) {
+        btnFilter.textContent = "Show All Segments";
+      }
+    }
   } else {
     errBanner.style.display = "none";
+    if (jumpTargets) jumpTargets.style.display = "none";
+    activeJobFailedSegmentIds = [];
   }
 
   // Monitor buttons visibility
@@ -639,42 +759,8 @@ function updateJobView(job) {
     if (btnCancel) btnCancel.style.display = "none";
   }
 
-  // Update Stepper
-  const completedSet = new Set(job.completed_stages || []);
-  const currentStatus = job.status;
-
-  const stepperEl = document.getElementById("stage-stepper");
-  stepperEl.innerHTML = PIPELINE_STAGES.map((stage, idx) => {
-    let stateClass = "pending";
-    let icon = "○";
-
-    if (completedSet.has(stage.id)) {
-      stateClass = "completed";
-      icon = "✓";
-    } else if (isFailed && job.failed_stage === stage.id) {
-      stateClass = "failed";
-      icon = "✕";
-    } else if (isRunning && currentStatus === stage.id) {
-      stateClass = "in-progress";
-      icon = "⟳";
-    } else if (isRunning && !completedSet.has(stage.id)) {
-      const firstIncomplete = PIPELINE_STAGES.find((s) => !completedSet.has(s.id));
-      if (firstIncomplete && firstIncomplete.id === stage.id) {
-        stateClass = "in-progress";
-        icon = "⟳";
-      }
-    }
-
-    return `
-      <div class="step-card ${stateClass}">
-        <div class="step-icon">${icon}</div>
-        <div class="step-content">
-          <div class="step-title">${idx + 1}. ${stage.name} (${stage.id})</div>
-          <div class="step-desc">${stage.desc}</div>
-        </div>
-      </div>
-    `;
-  }).join("");
+  // Render Stepper with collapsible completed breadcrumbs (Phase 7.2)
+  renderStepper(job);
 
   // Media Player Display & Setup (Phase 2)
   const artifacts = job.artifacts || {};
@@ -708,23 +794,26 @@ function updateJobView(job) {
     playerSec.style.display = "none";
   }
 
-  // Update Artifacts List with clickable media items
+  // Update Artifacts List with normalized forward-slash paths (Phase 7.5.2)
   const artEl = document.getElementById("artifacts-list");
+  const artCount = document.getElementById("artifacts-count");
   const entries = Object.entries(artifacts);
+  if (artCount) artCount.textContent = entries.length;
 
   if (entries.length === 0) {
     artEl.innerHTML = '<span class="dim">No artifacts verified yet</span>';
   } else {
     artEl.innerHTML = entries
       .map(([k, v]) => {
-        const isMedia = v.endsWith(".mp4") || v.endsWith(".wav") || v.endsWith(".mkv");
-        const clickAttr = isMedia ? `onclick="playMediaArtifact('${v}')"` : "";
+        const normPath = String(v).replace(/\\/g, "/");
+        const isMedia = normPath.endsWith(".mp4") || normPath.endsWith(".wav") || normPath.endsWith(".mkv");
+        const clickAttr = isMedia ? `onclick="playMediaArtifact('${normPath}')"` : "";
         const clickClass = isMedia ? "clickable" : "";
         const playBadge = isMedia ? '<span style="color:var(--accent);margin-right:4px;">▶</span>' : "";
         return `
-          <div class="artifact-pill ${clickClass}" ${clickAttr} title="${isMedia ? 'Click to play in Studio player' : ''}">
+          <div class="artifact-pill ${clickClass}" ${clickAttr} title="${isMedia ? 'Click to play in Studio player' : normPath}">
             <span class="key">${playBadge}${k}</span>
-            <span class="val">${v}</span>
+            <span class="val">${normPath}</span>
           </div>
         `;
       })
@@ -735,6 +824,84 @@ function updateJobView(job) {
   if (job.job_id === activeJobId) {
     loadJobSegments(job.job_id, job.source_duration_ms);
   }
+}
+
+/**
+ * Render stepper with compact breadcrumb row for completed stages (Phase 7.2)
+ */
+function renderStepper(job) {
+  const stepperEl = document.getElementById("stage-stepper");
+  const toggleBtn = document.getElementById("btn-toggle-completed-stages");
+  if (!stepperEl) return;
+
+  const completedSet = new Set(job.completed_stages || []);
+  const currentStatus = job.status;
+  const isRunning = job.is_running;
+  const isFailed = job.status === "FAILED";
+  const isCompleted = job.status === "COMPLETED";
+
+  const shouldCollapseBreadcrumbs = completedSet.size >= 3 && !isCompleted && !stepperDetailsExpanded;
+
+  if (toggleBtn) {
+    if (completedSet.size >= 3 && !isCompleted) {
+      toggleBtn.style.display = "inline-flex";
+      toggleBtn.textContent = stepperDetailsExpanded ? "Collapse Completed" : "Show All Stages";
+    } else {
+      toggleBtn.style.display = "none";
+    }
+  }
+
+  let html = "";
+  if (shouldCollapseBreadcrumbs) {
+    const completedStages = PIPELINE_STAGES.filter((s) => completedSet.has(s.id));
+    html += `
+      <div class="completed-stages-breadcrumbs" title="Completed Stages (${completedStages.length})">
+        ${completedStages.map((s) => {
+          const originalIdx = PIPELINE_STAGES.findIndex((st) => st.id === s.id);
+          return `<span class="breadcrumb-chip"><span class="chip-check">✓</span> ${originalIdx + 1}. ${s.name}</span>`;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  const remainingStages = shouldCollapseBreadcrumbs
+    ? PIPELINE_STAGES.filter((s) => !completedSet.has(s.id))
+    : PIPELINE_STAGES;
+
+  html += remainingStages.map((stage) => {
+    const idx = PIPELINE_STAGES.findIndex((s) => s.id === stage.id);
+    let stateClass = "pending";
+    let icon = "○";
+
+    if (completedSet.has(stage.id)) {
+      stateClass = "completed";
+      icon = "✓";
+    } else if (isFailed && job.failed_stage === stage.id) {
+      stateClass = "failed";
+      icon = "✕";
+    } else if (isRunning && currentStatus === stage.id) {
+      stateClass = "in-progress";
+      icon = "⟳";
+    } else if (isRunning && !completedSet.has(stage.id)) {
+      const firstIncomplete = PIPELINE_STAGES.find((s) => !completedSet.has(s.id));
+      if (firstIncomplete && firstIncomplete.id === stage.id) {
+        stateClass = "in-progress";
+        icon = "⟳";
+      }
+    }
+
+    return `
+      <div class="step-card ${stateClass}">
+        <div class="step-icon">${icon}</div>
+        <div class="step-content">
+          <div class="step-title">${idx + 1}. ${stage.name} (${stage.id})</div>
+          <div class="step-desc">${stage.desc}</div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  stepperEl.innerHTML = html;
 }
 
 /**
@@ -787,7 +954,7 @@ async function loadJobSegments(jobId, durationMs) {
 }
 
 /**
- * Render the side-by-side Transcript & Alignment Inspector (Phase 4b)
+ * Render the side-by-side Transcript & Alignment Inspector (Phase 4b + Phase 7)
  */
 function renderTranscriptInspector(segments) {
   const container = document.getElementById("transcript-inspector-section");
@@ -795,6 +962,7 @@ function renderTranscriptInspector(segments) {
   const countBadge = document.getElementById("inspector-count-badge");
   const lowConfBadge = document.getElementById("low-conf-badge");
   const btnFilterFlagged = document.getElementById("btn-filter-flagged");
+  const btnToggleExpand = document.getElementById("btn-toggle-expand-all");
 
   if (!container || !listEl) return;
 
@@ -806,15 +974,22 @@ function renderTranscriptInspector(segments) {
   container.style.display = "block";
   countBadge.textContent = `${segments.length} Segments`;
 
-  // Count flagged segments (conf < 0.50 without override, or action regenerate/rewrite)
+  if (btnToggleExpand) {
+    btnToggleExpand.style.display = segments.length > 0 ? "inline-block" : "none";
+    btnToggleExpand.textContent = expandAllState ? "Collapse All" : "Expand All";
+  }
+
+  // Count flagged segments (conf < 0.50 without override, or action regenerate/rewrite, or named in active error)
   const lowConfCount = segments.filter(
-    (s) => s.alignment_confidence !== null && s.alignment_confidence !== undefined && s.alignment_confidence < 0.50 && !s.manual_override
+    (s) =>
+      (s.alignment_confidence !== null && s.alignment_confidence !== undefined && s.alignment_confidence < 0.50 && !s.manual_override) ||
+      activeJobFailedSegmentIds.includes(s.id)
   ).length;
 
   if (lowConfBadge) {
     if (lowConfCount > 0) {
       lowConfBadge.style.display = "inline-block";
-      lowConfBadge.textContent = `⚠ ${lowConfCount} Low Conf`;
+      lowConfBadge.textContent = `⚠ ${lowConfCount} Flagged`;
     } else {
       lowConfBadge.style.display = "none";
     }
@@ -822,16 +997,22 @@ function renderTranscriptInspector(segments) {
 
   if (btnFilterFlagged) {
     const hasAnyFlagged = segments.some(
-      (s) => (s.alignment_confidence !== null && s.alignment_confidence < 0.50) || (s.timing_outcome && s.timing_outcome.action !== "accept" && s.timing_outcome.action !== "fit")
+      (s) =>
+        (s.alignment_confidence !== null && s.alignment_confidence < 0.50) ||
+        (s.timing_outcome && s.timing_outcome.action !== "accept" && s.timing_outcome.action !== "fit") ||
+        activeJobFailedSegmentIds.includes(s.id)
     );
     btnFilterFlagged.style.display = hasAnyFlagged ? "inline-block" : "none";
+    btnFilterFlagged.textContent = filterFlaggedOnly ? "Show All Segments" : "Show Flagged Only";
   }
 
   let displaySegments = segments;
   if (filterFlaggedOnly) {
     displaySegments = segments.filter(
-      (s) => (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
-             (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite"))
+      (s) =>
+        (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
+        (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite")) ||
+        activeJobFailedSegmentIds.includes(s.id)
     );
   }
 
@@ -850,28 +1031,52 @@ function renderTranscriptInspector(segments) {
     const hasOverride = !!s.manual_override;
     const conf = s.alignment_confidence;
     const isLowConf = conf !== null && conf !== undefined && conf < 0.50;
+    const isFailingSeg = activeJobFailedSegmentIds.includes(s.id);
     const timing = s.timing_outcome;
 
-    let cardClass = "segment-card";
+    // Severity calculation (Phase 7.4.2)
+    let severity = "fit";
+    if (isFailingSeg || (isLowConf && !hasOverride)) {
+      severity = "warning";
+    } else if (hasOverride) {
+      severity = "approved";
+    } else if (timing && (timing.action === "regenerate" || timing.action === "rewrite")) {
+      severity = "repair";
+    } else if (timing && timing.action === "atempo") {
+      severity = "atempo";
+    } else if (conf !== null && conf !== undefined && conf < 0.70) {
+      severity = "repair";
+    }
+
+    // Default collapse logic (Phase 7.4.1):
+    // Reserve always-expanded cards for flagged, low-conf, failing, approved, or user-expanded segments
+    const isAlwaysExpanded =
+      isFailingSeg ||
+      (isLowConf && !hasOverride) ||
+      hasOverride ||
+      (timing && (timing.action === "regenerate" || timing.action === "rewrite")) ||
+      expandAllState ||
+      expandedSegmentIds.has(s.id);
+    const isCollapsed = !isAlwaysExpanded;
+
+    let cardClass = `segment-card severity-${severity}`;
     if (hasOverride) cardClass += " is-approved";
-    else if (isLowConf) cardClass += " is-flagged";
+    else if (isLowConf || isFailingSeg) cardClass += " is-flagged";
+    if (isCollapsed) cardClass += " is-collapsed";
 
     // Badges
     const badgesHtml = [];
-
-    // 1. Manual override
     if (hasOverride) {
       const origConf = s.manual_override.original_confidence != null ? s.manual_override.original_confidence.toFixed(2) : "N/A";
-      badgesHtml.push(`<span class="badge badge-approved" title="Manual audit approved by ${s.manual_override.approved_by || 'user'}: ${s.manual_override.reason || ''}">⚡ Manually Approved (conf: ${origConf})</span>`);
+      badgesHtml.push(`<span class="badge badge-approved" title="Manual audit approved by ${s.manual_override.approved_by || 'user'}: ${s.manual_override.reason || ''}">⚡ Approved (${origConf})</span>`);
     } else if (conf !== null && conf !== undefined) {
-      if (isLowConf) {
-        badgesHtml.push(`<span class="badge badge-danger badge-pulse" title="Below threshold MIN_ALIGNMENT_CONFIDENCE (0.50)">⚠ Alignment confidence: ${conf.toFixed(2)}</span>`);
+      if (isLowConf || isFailingSeg) {
+        badgesHtml.push(`<span class="badge badge-danger badge-pulse" title="Below threshold MIN_ALIGNMENT_CONFIDENCE (0.50)">⚠ Conf: ${conf.toFixed(2)}</span>`);
       } else {
-        badgesHtml.push(`<span class="badge badge-success" title="Alignment confidence score">✓ Confidence: ${conf.toFixed(2)}</span>`);
+        badgesHtml.push(`<span class="badge badge-success" title="Alignment confidence score">✓ Conf: ${conf.toFixed(2)}</span>`);
       }
     }
 
-    // 2. Timing outcome
     if (timing) {
       if (timing.action === "regenerate") {
         badgesHtml.push(`<span class="badge badge-danger" title="Overlong >20%: requires TTS chunk regeneration">🔄 Action: Regenerate</span>`);
@@ -881,35 +1086,73 @@ function renderTranscriptInspector(segments) {
         const ratio = timing.ratio ? timing.ratio.toFixed(2) : "1.05";
         badgesHtml.push(`<span class="badge badge-info" title="Local atempo stretch applied">⏱ Atempo ${ratio}x</span>`);
       } else {
-        badgesHtml.push(`<span class="badge badge-success" title="Source vs target timing fits safely (≤5%)">✓ Timing: Fit</span>`);
+        badgesHtml.push(`<span class="badge badge-success" title="Timing fits cleanly">✓ Fit</span>`);
       }
     }
 
-    // 3. Chunk
     const cid = s.chunk_id || "chunk-001";
     const cCount = s.chunk_segment_count || 1;
     badgesHtml.push(`<span class="badge" title="TTS Chunk covering this segment">Chunk #${cid} (${cCount} segs)</span>`);
 
     const currentText = (s.id === activeSegId && activeValue !== null) ? activeValue : (s.target_text || "");
 
+    // Collapsed single-line card rendering (Phase 7.4.1)
+    if (isCollapsed) {
+      return `
+        <div class="${cardClass}" id="segment-card-${s.id}" data-id="${s.id}" onclick="toggleSegmentExpand('${s.id}')" title="Click to expand segment card">
+          <div class="segment-card-compact-row">
+            <div class="compact-id-group">
+              <span class="severity-dot severity-${severity}"></span>
+              <span class="segment-id-tag">#${s.id}</span>
+              <span class="segment-time-tag">[${startS}s → ${endS}s]</span>
+            </div>
+            <div class="compact-preview-text">
+              <span class="compact-source-snippet" title="${escapeHtml(s.source_text || '')}">${escapeHtml(s.source_text || '')}</span>
+              <span class="compact-target-snippet" title="${escapeHtml(currentText)}">${escapeHtml(currentText)}</span>
+            </div>
+            <div class="compact-meta-group">
+              ${conf !== null && conf !== undefined ? `<span class="badge badge-success">✓ ${conf.toFixed(2)}</span>` : ""}
+              <span class="compact-chevron">▶</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Full editable card rendering
     return `
       <div class="${cardClass}" id="segment-card-${s.id}" data-id="${s.id}">
-        <div class="segment-card-header">
+        ${isFailingSeg ? `
+          <div class="failing-segment-alert">
+            <span>⚠️ <strong>Failing segment:</strong> Low-confidence alignment caused pipeline stall. Accept alignment to proceed, or click Regenerate to re-synthesize.</span>
+          </div>
+        ` : ""}
+        <div class="segment-card-header" onclick="toggleSegmentExpand('${s.id}')" style="cursor:pointer;" title="Click header to collapse/expand">
           <div class="flex-align-gap">
+            <span class="severity-dot severity-${severity}"></span>
             <span class="segment-id-tag">Segment #${s.id}</span>
             <span class="segment-time-tag">[${startS}s → ${endS}s] (${durS}s)</span>
           </div>
-          <div class="segment-badges">
-            ${badgesHtml.join("")}
+          <div class="flex-align-gap">
+            <div class="segment-badges">
+              ${badgesHtml.join("")}
+            </div>
+            <span class="compact-chevron" style="transform:rotate(90deg);">▶</span>
           </div>
         </div>
         <div class="segment-grid">
           <div class="source-box">
-            <span class="box-label">English Source Transcript</span>
+            <div class="box-label-row">
+              <span class="box-label">English Source Transcript</span>
+              <span class="direction-badge dir-ltr">LTR</span>
+            </div>
             <div class="source-text-content" dir="ltr">${escapeHtml(s.source_text || "")}</div>
           </div>
           <div class="target-box">
-            <span class="box-label">Persian Target Translation (Editable)</span>
+            <div class="box-label-row">
+              <span class="box-label">Persian Target Translation</span>
+              <span class="direction-badge dir-rtl">RTL</span>
+            </div>
             <textarea
               class="target-text-editor"
               id="editor-${s.id}"
@@ -928,7 +1171,7 @@ function renderTranscriptInspector(segments) {
           </div>
         </div>
         <div class="segment-card-actions">
-          ${isLowConf && !hasOverride ? `
+          ${(isLowConf || isFailingSeg) && !hasOverride ? `
             <button
               type="button"
               class="btn btn-sm btn-approve-alignment"
@@ -936,7 +1179,18 @@ function renderTranscriptInspector(segments) {
               onclick="handleApproveAlignment('${s.id}')"
               title="Audit this segment and accept the alignment past the quality gate"
             >
-              ⚡ Approve &amp; Continue
+              ⚡ Accept Alignment Anyway
+            </button>
+          ` : ""}
+          ${(isLowConf || isFailingSeg) ? `
+            <button
+              type="button"
+              class="btn btn-sm btn-regen-segment"
+              id="btn-regen-${s.id}"
+              onclick="handleRegenerateSegment('${s.id}')"
+              title="Invalidate TTS chunk and alignment audio to re-synthesize this segment on resume"
+            >
+              🔄 Regenerate Alignment
             </button>
           ` : ""}
           <button
@@ -1031,7 +1285,7 @@ async function handleSaveSegment(segId) {
 }
 
 /**
- * Manual override ("Approve & Continue") for low-confidence alignment gate
+ * Manual override ("Accept Alignment Anyway") for low-confidence alignment gate (Phase 7.1.3)
  */
 async function handleApproveAlignment(segId) {
   if (!activeJobId) return;
@@ -1061,7 +1315,7 @@ async function handleApproveAlignment(segId) {
       alert("Failed to record manual override: " + (data.error || "Unknown error"));
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "⚡ Approve & Continue";
+        btn.textContent = "⚡ Accept Alignment Anyway";
       }
     }
   } catch (err) {
@@ -1069,7 +1323,46 @@ async function handleApproveAlignment(segId) {
     alert("Error recording override: " + err.message);
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "⚡ Approve & Continue";
+      btn.textContent = "⚡ Accept Alignment Anyway";
+    }
+  }
+}
+
+/**
+ * Regenerate alignment for segment: invalidate chunk & downstream stages (Phase 7.1.3)
+ */
+async function handleRegenerateSegment(segId) {
+  if (!activeJobId) return;
+  const btn = document.getElementById(`btn-regen-${segId}`);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Invalidating...";
+  }
+
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/regenerate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      alert(`Segment #${segId} invalidated (chunk: ${data.chunk_id || 'TTS'}). Click Resume to re-synthesize and re-align.`);
+      loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } else {
+      alert("Failed to regenerate segment: " + (data.error || "Unknown error"));
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🔄 Regenerate Alignment";
+      }
+    }
+  } catch (err) {
+    console.error("Regenerate segment error:", err);
+    alert("Error regenerating segment: " + err.message);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Regenerate Alignment";
     }
   }
 }
@@ -1092,10 +1385,117 @@ function highlightAndScrollSegmentCard(segId) {
   document.querySelectorAll(".segment-card").forEach((card) => {
     card.classList.toggle("is-selected", card.dataset.id === segId);
   });
-  const targetCard = document.getElementById(`segment-card-${segId}`);
-  if (targetCard) {
-    targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  scrollToAndHighlightSegment(segId);
+}
+
+/**
+ * Scroll directly to segment card with glowing pulse highlight (Phase 7.1.1)
+ */
+function scrollToAndHighlightSegment(segId) {
+  if (!segId) return;
+
+  // If currently filtering flagged only and this segment is not in current list, disable filter
+  if (filterFlaggedOnly) {
+    const isVisible = currentSegments.some(
+      (s) =>
+        s.id === segId && (
+          (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
+          (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite")) ||
+          activeJobFailedSegmentIds.includes(s.id)
+        )
+    );
+    if (!isVisible) {
+      filterFlaggedOnly = false;
+      const btnFilter = document.getElementById("btn-filter-flagged");
+      if (btnFilter) btnFilter.textContent = "Show Flagged Only";
+    }
   }
+
+  // Ensure card is expanded
+  expandedSegmentIds.add(segId);
+  renderTranscriptInspector(currentSegments);
+
+  setTimeout(() => {
+    const card = document.getElementById(`segment-card-${segId}`);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      card.classList.remove("segment-card-targeted");
+      void card.offsetWidth; // trigger reflow
+      card.classList.add("segment-card-targeted");
+      setTimeout(() => {
+        card.classList.remove("segment-card-targeted");
+      }, 3200);
+    }
+  }, 60);
+}
+
+/**
+ * Toggle collapsed / expanded state of segment card (Phase 7.4.1)
+ */
+function toggleSegmentExpand(segId) {
+  if (expandedSegmentIds.has(segId)) {
+    expandedSegmentIds.delete(segId);
+  } else {
+    expandedSegmentIds.add(segId);
+  }
+  renderTranscriptInspector(currentSegments);
+}
+
+/**
+ * Resume job directly from Job History without opening first (Phase 7.5.3)
+ */
+async function resumeJobDirectly(jobId) {
+  if (!jobId) return;
+  try {
+    selectJob(jobId);
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      alert("Resume failed: " + (data.error || "Unknown error"));
+    }
+    pollJobStatus(jobId);
+    loadJobHistory();
+  } catch (err) {
+    console.error("Resume job error:", err);
+    alert("Error resuming job: " + err.message);
+  }
+}
+
+/**
+ * Extract segment IDs from pipeline error string (Phase 7.1.1)
+ */
+function extractSegmentIdsFromError(errorStr) {
+  if (!errorStr) return [];
+  const ids = new Set();
+  const pattern1 = /\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g;
+  let match;
+  while ((match = pattern1.exec(errorStr)) !== null) {
+    ids.add(match[1]);
+  }
+  const pattern2 = /\b(?:for|segment|seg)[\s:]+([A-Za-z0-9_-]+)\b/gi;
+  while ((match = pattern2.exec(errorStr)) !== null) {
+    ids.add(match[1]);
+  }
+  const pattern3 = /\b(S\d{3,})\b/g;
+  while ((match = pattern3.exec(errorStr)) !== null) {
+    ids.add(match[1]);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Linkify segment IDs in error banner text (Phase 7.1.1)
+ */
+function linkifySegmentErrorText(rawText) {
+  if (!rawText) return "";
+  let escaped = escapeHtml(rawText);
+  return escaped.replace(/\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g, (full, segId, conf) => {
+    return `<a href="javascript:void(0)" class="err-seg-link" onclick="scrollToAndHighlightSegment('${segId}')" title="Scroll to and focus Segment #${segId}">${segId}(${conf})</a>`;
+  });
 }
 
 /**
