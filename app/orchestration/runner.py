@@ -358,10 +358,14 @@ async def run_studio_job(
             Path(base_dir),
             job_id=job_id,
             input_path=ctx.input_path,
+            output_path=ctx.final_destination,
             source_language=ctx.source_language,
             target_language=ctx.target_language,
         )
     job_dir = v2manifest.job_dir_for(Path(base_dir), job_id)
+    if ctx.final_destination and not getattr(manifest, "output_path", None):
+        manifest.output_path = str(ctx.final_destination)
+        v2manifest.save_manifest(job_dir, manifest)
     if ctx.force_stage:
         prune_stages(manifest, ctx.force_stage)
         v2manifest.save_manifest(job_dir, manifest)

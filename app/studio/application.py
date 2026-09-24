@@ -9,8 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import queue
 import re
+import shutil
+import stat
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -321,6 +324,7 @@ class StudioApplication:
             "failed_stage": manifest.failed_stage,
             "error": manifest.error,
             "input_path": manifest.input_path,
+            "output_path": getattr(manifest, "output_path", ""),
             "source_language": manifest.source_language,
             "target_language": manifest.target_language,
             "source_duration_ms": manifest.source_duration_ms,
@@ -985,6 +989,179 @@ class StudioApplication:
         )
         logger.info("Job %s cancelled (terminated %d subprocesses)", job_id, killed_procs)
         return True
+
+    def delete_job(self, job_id: str, base_dir: Path | None = None) -> dict[str, Any]:
+        """Permanently delete a job and all associated data on disk.
+
+        This removes:
+        - Running background processes and cancellation tokens
+        - Source video file (manifest.input_path and any matching upload)
+        - Target dubbed video file(s) (output_path, final.mp4, and <input>_dubbed.*)
+        - Entire job directory and all intermediate stage artifacts
+        - Empty parent .job container directories if applicable
+        """
+        if not job_id or not isinstance(job_id, str):
+            raise ValueError("Invalid job_id: must be a non-empty string")
+        if ".." in job_id or "/" in job_id or "\\" in job_id:
+            raise ValueError(f"Invalid job_id (path traversal prohibited): {job_id!r}")
+
+        # 1. If job is currently running or paused, cancel and terminate it
+        self.cancel_job(job_id)
+        task = self._active_tasks.pop(job_id, None)
+        if task and hasattr(task, "cancel"):
+            task.cancel()
+        self._cancel_tokens.pop(job_id, None)
+        SubprocessManager.terminate_job(job_id)
+
+        # 2. Locate the job directory
+        job_dir = self.get_job_dir(job_id, base_dir)
+        has_dir = job_dir.exists()
+        has_manifest = (job_dir / "manifest.json").exists()
+
+        if not has_dir and not has_manifest:
+            raise FileNotFoundError(f"Job {job_id} not found in {job_dir.parent}")
+
+        # 3. Read manifest to identify all associated files
+        manifest: v2manifest.JobManifest | None = None
+        if has_manifest:
+            try:
+                manifest = v2manifest.load_manifest(job_dir)
+            except Exception as exc:
+                logger.warning("Could not read manifest for job %s prior to deletion: %s", job_id, exc)
+
+        deleted_files: list[str] = []
+        deleted_dirs: list[str] = []
+
+        def _safe_unlink(p: Path) -> bool:
+            try:
+                if p.exists() and p.is_file():
+                    try:
+                        p.unlink(missing_ok=True)
+                        return True
+                    except PermissionError:
+                        os.chmod(p, stat.S_IWRITE)
+                        p.unlink(missing_ok=True)
+                        return True
+            except Exception as exc:
+                logger.warning("Could not delete file %s: %s", p, exc)
+            return False
+
+        # 4. Delete source video
+        input_path_str = getattr(manifest, "input_path", None) if manifest else None
+        if input_path_str:
+            src_p = Path(input_path_str)
+            if not src_p.is_absolute():
+                src_p = (Path.cwd() / src_p).resolve()
+            else:
+                src_p = src_p.resolve()
+            if _safe_unlink(src_p):
+                deleted_files.append(str(src_p))
+
+        # Check for uploads in base_dir / "uploads"
+        uploads_dir = Path(self.base_dir) / "uploads"
+        if uploads_dir.exists():
+            try:
+                for up_file in uploads_dir.iterdir():
+                    if up_file.is_file():
+                        matches_id = up_file.stem == job_id or up_file.stem.startswith(f"{job_id}_")
+                        matches_name = bool(input_path_str and up_file.name == Path(input_path_str).name)
+                        if matches_id or matches_name:
+                            if _safe_unlink(up_file):
+                                deleted_files.append(str(up_file))
+            except Exception as exc:
+                logger.warning("Error scanning uploads dir during job deletion: %s", exc)
+
+        # 5. Delete target dubbed video(s)
+        # Check explicit output_path in manifest if present
+        output_path_str = getattr(manifest, "output_path", None) if manifest else None
+        if output_path_str:
+            out_p = Path(output_path_str)
+            if not out_p.is_absolute():
+                out_p = (Path.cwd() / out_p).resolve()
+            else:
+                out_p = out_p.resolve()
+            if _safe_unlink(out_p):
+                deleted_files.append(str(out_p))
+
+        # Check default dubbed target file next to source video
+        if input_path_str:
+            src_p = Path(input_path_str)
+            if not src_p.is_absolute():
+                src_p = (Path.cwd() / src_p).resolve()
+            else:
+                src_p = src_p.resolve()
+            for ext in [".mp4", ".mkv", ".webm", ".mov", ".avi"]:
+                cand = src_p.parent / f"{src_p.stem}_dubbed{ext}"
+                if _safe_unlink(cand):
+                    deleted_files.append(str(cand))
+
+        # Check any other artifacts outside job_dir
+        if manifest and manifest.artifacts:
+            for art_key, art_val in manifest.artifacts.items():
+                if not art_val:
+                    continue
+                art_p = Path(art_val)
+                if not art_p.is_absolute():
+                    art_p = (job_dir / art_p).resolve()
+                else:
+                    art_p = art_p.resolve()
+                try:
+                    if not art_p.is_relative_to(job_dir.resolve()):
+                        if _safe_unlink(art_p):
+                            deleted_files.append(str(art_p))
+                except (ValueError, OSError):
+                    pass
+
+        # 6. Delete the entire job directory
+        def _remove_readonly(func: Any, path: str, exc_info: Any) -> None:
+            try:
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+            except Exception:
+                pass
+
+        if job_dir.exists():
+            try:
+                shutil.rmtree(job_dir, onerror=_remove_readonly)
+                deleted_dirs.append(str(job_dir))
+            except Exception as exc:
+                logger.warning("Error removing job_dir %s: %s", job_dir, exc)
+
+        # 7. Clean up empty parent .job containers if applicable
+        parent_jobs = job_dir.parent
+        if parent_jobs.name == "jobs" and parent_jobs.exists():
+            try:
+                if not any(parent_jobs.iterdir()):
+                    parent_container = parent_jobs.parent
+                    shutil.rmtree(parent_jobs, ignore_errors=True)
+                    if parent_container.name.endswith(".job") and parent_container.exists():
+                        if not any(parent_container.iterdir()):
+                            shutil.rmtree(parent_container, ignore_errors=True)
+            except Exception:
+                pass
+
+        # 8. Notify subscribers and log
+        self.emit_event(
+            job_id,
+            {
+                "event": "job_deleted",
+                "type": "job_deleted",
+                "job_id": job_id,
+            },
+        )
+
+        logger.info(
+            "Job %s deleted successfully (removed %d files, %d dirs)",
+            job_id,
+            len(deleted_files),
+            len(deleted_dirs),
+        )
+
+        return {
+            "job_id": job_id,
+            "deleted_files": deleted_files,
+            "deleted_dirs": deleted_dirs,
+        }
 
     async def run_job_async(self, req: StudioJobRequest) -> Path:
         """Run job as an awaitable coroutine to completion (returns final video path)."""

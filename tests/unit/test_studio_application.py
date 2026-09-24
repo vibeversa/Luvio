@@ -250,4 +250,81 @@ class TestStudioApplication:
         (job_dir / "mix" / "segment-timing.json").write_text("[]", encoding="utf-8")
         assert v2manifest.is_stage_complete(job_dir, "TIMED") is True
 
+    def test_delete_job_success(self, tmp_path):
+        with StudioApplication(base_dir=tmp_path) as app:
+            uploads_dir = tmp_path / "uploads"
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            source_video = uploads_dir / "my_video.mp4"
+            source_video.write_bytes(b"source_mp4_bytes")
+            target_video = uploads_dir / "my_video_dubbed.mp4"
+            target_video.write_bytes(b"dubbed_mp4_bytes")
+
+            job_dir = tmp_path / "jobs" / "job_delete_test"
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / "output").mkdir(parents=True, exist_ok=True)
+            (job_dir / "output" / "final.mp4").write_bytes(b"final_mp4_bytes")
+            (job_dir / "source").mkdir(parents=True, exist_ok=True)
+            (job_dir / "source" / "audio.wav").write_bytes(b"audio_bytes")
+
+            manifest = v2manifest.JobManifest(
+                job_id="job_delete_test",
+                input_path=str(source_video),
+                output_path=str(target_video),
+                status="COMPLETED",
+                artifacts={"final": "output/final.mp4", "audio": "source/audio.wav"},
+            )
+            v2manifest.save_manifest(job_dir, manifest)
+
+            # Pre-condition: files exist and job is listed
+            assert source_video.exists()
+            assert target_video.exists()
+            assert job_dir.exists()
+            assert len(app.list_jobs()) == 1
+
+            # Delete the job
+            result = app.delete_job("job_delete_test")
+
+            # Post-condition: everything is deleted
+            assert not job_dir.exists()
+            assert not source_video.exists()
+            assert not target_video.exists()
+            assert len(app.list_jobs()) == 0
+            assert result["job_id"] == "job_delete_test"
+            assert str(source_video) in result["deleted_files"]
+            assert str(target_video) in result["deleted_files"]
+            assert str(job_dir) in result["deleted_dirs"]
+
+    def test_delete_job_not_found(self, tmp_path):
+        import pytest
+        with StudioApplication(base_dir=tmp_path) as app:
+            with pytest.raises(FileNotFoundError):
+                app.delete_job("non_existent_job_123")
+
+    def test_delete_job_path_traversal(self, tmp_path):
+        import pytest
+        with StudioApplication(base_dir=tmp_path) as app:
+            with pytest.raises(ValueError):
+                app.delete_job("../../etc/passwd")
+
+    def test_delete_job_cancels_running_task(self, tmp_path):
+        from unittest.mock import MagicMock
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_running"
+            job_dir.mkdir(parents=True, exist_ok=True)
+            manifest = v2manifest.JobManifest(
+                job_id="job_running",
+                input_path="running.mp4",
+                status="SOURCE_READY",
+            )
+            v2manifest.save_manifest(job_dir, manifest)
+
+            mock_task = MagicMock()
+            app._active_tasks["job_running"] = mock_task
+
+            result = app.delete_job("job_running")
+            assert mock_task.cancel.called
+            assert not job_dir.exists()
+            assert "job_running" not in app._active_tasks
+
+
 

@@ -20,7 +20,7 @@ from app.providers.retry import execute_with_retry
 logger = logging.getLogger("app.transcription.gemini_transcribe")
 
 MODEL_ID = "gemini-3.5-transcribe"
-INLINE_BYTE_THRESHOLD = 20 * 1024 * 1024
+INLINE_BYTE_THRESHOLD = 90 * 1024 * 1024
 
 
 def _parse_offset(value: object) -> int:
@@ -225,24 +225,32 @@ class GeminiTranscribeProvider:
         def _execute(model: str, api_key: str) -> list[WordTimestamp]:
             client = genai.Client(api_key=api_key)
             contents: list = []
-            if should_upload:
-                logger.info("uploading %s via Files API", audio_path)
-                uploaded = client.files.upload(file=str(audio_path))
-                contents.append(uploaded)
-            else:
+            uploaded = None
+            try:
+                if should_upload:
+                    logger.info("uploading %s via Files API", audio_path)
+                    uploaded = client.files.upload(file=str(audio_path))
+                    contents.append(uploaded)
+                else:
+                    contents.append(
+                        types.Part.from_bytes(data=audio_bytes, mime_type=mime)
+                    )
                 contents.append(
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime)
+                    "Transcribe verbatim with word-level timestamps and speaker diarization."
                 )
-            contents.append(
-                "Transcribe verbatim with word-level timestamps and speaker diarization."
-            )
-            response = client.models.generate_content(
-                model=model, contents=contents, config=config
-            )
-            words = words_from_response(response)
-            if not words:
-                raise GeminiError(f"Transcription returned no words from {model}")
-            return words
+                response = client.models.generate_content(
+                    model=model, contents=contents, config=config
+                )
+                words = words_from_response(response)
+                if not words:
+                    raise GeminiError(f"Transcription returned no words from {model}")
+                return words
+            finally:
+                if uploaded is not None:
+                    try:
+                        client.files.delete(name=uploaded.name)
+                    except Exception:
+                        pass
 
         return execute_with_retry(
             key_pool=self.key_pool,

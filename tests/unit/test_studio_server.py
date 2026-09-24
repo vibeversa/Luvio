@@ -318,4 +318,60 @@ class TestStudioServer:
             urllib.request.urlopen(req)
         assert exc_info.value.code == 400
 
+    def test_api_options_contains_delete(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(f"{base_url}/api/jobs", method="OPTIONS")
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 204
+            allowed = resp.headers.get("Access-Control-Allow-Methods", "")
+            assert "DELETE" in allowed
+
+    def test_api_delete_job_success(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "job_to_delete"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(job_id="job_to_delete", input_path="dummy.mp4")
+        v2manifest.save_manifest(job_dir, manifest)
+
+        assert job_dir.exists()
+
+        req = urllib.request.Request(f"{base_url}/api/jobs/job_to_delete", method="DELETE")
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data.get("deleted") is True
+            assert data.get("job_id") == "job_to_delete"
+
+        assert not job_dir.exists()
+
+    def test_api_delete_job_post_fallback(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "job_post_delete"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(job_id="job_post_delete", input_path="dummy.mp4")
+        v2manifest.save_manifest(job_dir, manifest)
+
+        assert job_dir.exists()
+
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs/job_post_delete/delete",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data.get("deleted") is True
+
+        assert not job_dir.exists()
+
+    def test_api_delete_job_not_found(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(f"{base_url}/api/jobs/nonexistent_123", method="DELETE")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 404
+
+
 

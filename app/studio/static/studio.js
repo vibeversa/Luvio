@@ -290,6 +290,16 @@ function initUI() {
     });
   }
 
+  // Delete job
+  const btnDelete = document.getElementById("btn-delete-job");
+  if (btnDelete) {
+    btnDelete.addEventListener("click", () => {
+      if (activeJobId) {
+        deleteJobDirectly(activeJobId);
+      }
+    });
+  }
+
   // Initialize Timeline & Waveform visualizers (Phase 4a)
   const video = document.getElementById("studio-video");
   if (window.StudioWaveform) {
@@ -419,6 +429,21 @@ async function loadJobHistory() {
           `
           : "";
 
+        const deleteBtnHtml = `
+          <button
+            type="button"
+            class="btn btn-xs btn-history-delete"
+            onclick="event.stopPropagation(); deleteJobDirectly('${job.job_id}')"
+            title="Delete job ${job.job_id} and all files"
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+            Delete
+          </button>
+        `;
+
         return `
           <div class="job-item ${isActive}" onclick="selectJob('${job.job_id}')">
             <div class="job-item-header">
@@ -426,6 +451,7 @@ async function loadJobHistory() {
               <div class="job-item-header-actions">
                 <span class="status-pill ${statusClass}">${job.status}</span>
                 ${resumeBtnHtml}
+                ${deleteBtnHtml}
               </div>
             </div>
             <div class="job-item-meta">
@@ -454,6 +480,8 @@ function selectJob(jobId) {
   renderInitialStepper();
   document.getElementById("active-job-title").textContent = jobId;
   document.getElementById("monitor-controls").style.display = "flex";
+  const btnDelete = document.getElementById("btn-delete-job");
+  if (btnDelete) btnDelete.style.display = "inline-flex";
 
   // Re-highlight history list
   document.querySelectorAll(".job-item").forEach((el) => {
@@ -533,6 +561,18 @@ function connectSSE(jobId) {
         loadJobHistory();
       } catch (err) {
         console.error("Error parsing job_paused event:", err);
+      }
+    });
+
+    activeEventSource.addEventListener("job_deleted", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.job_id === activeJobId) {
+          resetActiveJobView();
+          loadJobHistory();
+        }
+      } catch (err) {
+        console.error("Error parsing job_deleted event:", err);
       }
     });
 
@@ -654,6 +694,7 @@ function updateJobView(job) {
   const btnPause = document.getElementById("btn-pause-job");
   const btnResume = document.getElementById("btn-resume-job");
   const btnCancel = document.getElementById("btn-cancel-job");
+  const btnDelete = document.getElementById("btn-delete-job");
 
   // Status badge
   const isRunning = job.is_running;
@@ -758,6 +799,7 @@ function updateJobView(job) {
     if (btnResume) btnResume.style.display = "none";
     if (btnCancel) btnCancel.style.display = "none";
   }
+  if (btnDelete) btnDelete.style.display = "inline-flex";
 
   // Render Stepper with collapsible completed breadcrumbs (Phase 7.2)
   renderStepper(job);
@@ -1462,6 +1504,120 @@ async function resumeJobDirectly(jobId) {
   } catch (err) {
     console.error("Resume job error:", err);
     alert("Error resuming job: " + err.message);
+  }
+}
+
+/**
+ * Release media elements and playback locks
+ */
+function clearActiveJobMedia() {
+  const video = document.getElementById("studio-video");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+/**
+ * Reset active job view and monitor back to clean idle state
+ */
+function resetActiveJobView() {
+  if (activeEventSource) {
+    activeEventSource.close();
+    activeEventSource = null;
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  activeJobId = null;
+  activeJobSnapshot = null;
+  activeJobFailedSegmentIds = [];
+
+  const title = document.getElementById("active-job-title");
+  if (title) title.textContent = "No Active Job";
+
+  const badge = document.getElementById("active-job-badge");
+  if (badge) {
+    badge.className = "status-pill status-idle";
+    badge.textContent = "Idle";
+  }
+
+  const sub = document.getElementById("active-job-sub");
+  if (sub) sub.textContent = "Select a job from history or start a new dubbing job";
+
+  const caption = document.getElementById("active-job-caption");
+  if (caption) caption.style.display = "none";
+
+  const controls = document.getElementById("monitor-controls");
+  if (controls) controls.style.display = "none";
+
+  const errBanner = document.getElementById("job-error-banner");
+  if (errBanner) errBanner.style.display = "none";
+
+  const playerSec = document.getElementById("media-player-section");
+  if (playerSec) playerSec.style.display = "none";
+
+  const timelineSec = document.getElementById("timeline-waveform-section");
+  if (timelineSec) timelineSec.style.display = "none";
+
+  const segCard = document.querySelector(".segment-editor-card");
+  if (segCard) segCard.style.display = "none";
+
+  const stepper = document.getElementById("stage-stepper");
+  if (stepper) stepper.innerHTML = "";
+
+  clearActiveJobMedia();
+}
+
+/**
+ * Permanently delete a job and all associated files (source, output, cache)
+ */
+async function deleteJobDirectly(jobId) {
+  if (!jobId) return;
+
+  const confirmMsg =
+    `Are you sure you want to permanently delete job "${jobId}"?\n\n` +
+    `This will completely erase all data, including:\n` +
+    `• Source video file\n` +
+    `• Dubbed / target output video file\n` +
+    `• All transcripts, translations, TTS chunks, alignments, and job files.`;
+
+  if (!confirm(confirmMsg)) {
+    return;
+  }
+
+  // If deleting the active job, immediately release media and video file locks
+  if (activeJobId === jobId) {
+    clearActiveJobMedia();
+  }
+
+  try {
+    let res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+      method: "DELETE",
+    });
+
+    if (!res.ok && (res.status === 405 || res.status === 404)) {
+      res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/delete`, {
+        method: "POST",
+      });
+    }
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(`Delete failed: ${data.error || res.statusText || "Unknown error"}`);
+      return;
+    }
+
+    if (activeJobId === jobId) {
+      resetActiveJobView();
+    }
+
+    await loadJobHistory();
+  } catch (err) {
+    console.error("Delete job error:", err);
+    alert("Error deleting job: " + err.message);
   }
 }
 

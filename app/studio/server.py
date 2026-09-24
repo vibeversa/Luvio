@@ -189,7 +189,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:8765")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         self.end_headers()
 
@@ -299,6 +299,28 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
 
+    def do_DELETE(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path.startswith("/api/jobs/"):
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 3:  # DELETE /api/jobs/<job_id>
+                job_id = parts[2]
+                try:
+                    deleted_info = self.studio_app.delete_job(job_id)
+                    self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                except Exception as exc:
+                    logger.exception("Error deleting job %s: %s", job_id, exc)
+                    self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+
+        self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -387,6 +409,20 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json({"status": "resumed", "job": status}, status=HTTPStatus.ACCEPTED)
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if len(parts) == 4 and parts[3] == "delete":
+                job_id = parts[2]
+                try:
+                    deleted_info = self.studio_app.delete_job(job_id)
+                    self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                except Exception as exc:
+                    logger.exception("Error deleting job %s: %s", job_id, exc)
+                    self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
             if len(parts) == 6 and parts[3] == "segments" and parts[5] == "override":  # /api/jobs/<job_id>/segments/<seg_id>/override
