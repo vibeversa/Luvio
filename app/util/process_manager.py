@@ -147,7 +147,6 @@ class SubprocessManager:
         if cancel_token and cancel_token.is_cancelled():
             raise JobCancelledError("Job was cancelled before subprocess execution")
 
-        check = kwargs.pop("check", False)
         text = kwargs.pop("text", True)
         capture_output = kwargs.pop("capture_output", True)
         stdout = subprocess.PIPE if capture_output else kwargs.pop("stdout", None)
@@ -182,8 +181,6 @@ class SubprocessManager:
                 out, err = proc.communicate()
 
             retcode = proc.returncode if proc.returncode is not None else (proc.poll() or 0)
-            if check and retcode != 0:
-                raise subprocess.CalledProcessError(retcode, cmd, output=out, stderr=err)
             return subprocess.CompletedProcess(cmd, retcode, stdout=out, stderr=err)
         finally:
             if job_id:

@@ -15,14 +15,15 @@ import json
 import logging
 import shutil
 import wave
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from app.domain.enums import STAGE_ORDER, PipelineState
 from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegment, VoiceProfile
 from app.errors import ConfigurationError
+from app.keys import ApiKeyPool
 from app.orchestration import manifest as v2manifest
 from app.util.process_manager import (
     JobCancelledError,
@@ -205,7 +206,6 @@ def default_studio_context(
     job_id: str = "",
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
-    from app.keys import ApiKeyPool
     from app.transcription.providers.gemini_transcribe import GeminiTranscribeProvider
     from app.translation.providers.gemini_flash import GeminiFlashTranslator
     from app.translation.providers.gemini_flash_lite import GeminiFlashLiteRepair

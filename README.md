@@ -54,7 +54,7 @@ python dub.py --input video.mp4 --output dubbed.mp4 [options]
 - `--output` / `-o` — output MP4 path
 
 **Execution mode:**
-- `--mode studio` (default) — full segmented pipeline (STT → translate → TTS → align → mix → mux)
+- `--mode studio` (default) — full segmented pipeline (STT → translate → TTS → align → time → mix → mux)
 - `--mode fast` — live-stream preview + global audio stretch
 
 **Job control:**
@@ -100,7 +100,7 @@ python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 ```
 
 Notes:
-- The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → mix → mux).
+- The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → time → mix → mux).
 - `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
 - By default the background bed is the attenuated original mix (`--bed-db`, default `-28.0`). Neural vocal stem separation is supported via Demucs (`--vocal-removal demucs` or `--vocal-removal auto`).
 - The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running with `--resume` resumes from the last completed stage (stages reuse cached artifacts on disk).
@@ -128,7 +128,7 @@ Done.
 - English to Persian only
 - No perfect synchronization guarantee
 - No voice cloning
-- Resuming interrupted jobs is available in `--mode studio` (not supported in `--mode fast` preview)
+- Fast preview mode does not support session resume (resuming interrupted jobs via `--resume` is supported in `--mode studio`)
 
 ## Error Behavior
 

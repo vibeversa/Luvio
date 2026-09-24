@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from app.domain.models import VoiceProfile
 from app.keys import ApiKeyPool

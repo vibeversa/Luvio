@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 import struct
 import wave
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 
 from app.domain.models import (
     DEFAULT_FEMALE_VOICE_PROFILE,

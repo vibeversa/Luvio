@@ -78,7 +78,7 @@ class DemucsVocalSeparator:
         ]
 
         try:
-            res = SubprocessManager.run_tracked(cmd, check=False)
+            res = SubprocessManager.run_tracked(cmd)
             if res.returncode != 0:
                 logger.warning("Demucs process exited with code %d: %s", res.returncode, res.stderr[:500])
                 return SeparationResult(None, None, False, "error")
