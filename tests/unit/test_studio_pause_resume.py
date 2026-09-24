@@ -74,14 +74,13 @@ class TestStudioPauseResume:
         words_file.write_text("[]", encoding="utf-8")
         v2manifest.mark_stage_complete(job_dir, "TRANSCRIBED", {"transcript": "transcript/words.json"})
 
-        app = StudioApplication(base_dir=base_dir)
+        with StudioApplication(base_dir=base_dir) as app:
+            # 2. Pause the job
+            events = []
+            app.add_event_listener(lambda jid, d: events.append((jid, d)))
 
-        # 2. Pause the job
-        events = []
-        app.add_event_listener(lambda jid, d: events.append((jid, d)))
-
-        success = app.pause_job(job_id)
-        assert success is True
+            success = app.pause_job(job_id)
+            assert success is True
 
         manifest_paused = v2manifest.load_manifest(job_dir)
         assert manifest_paused.status == "PAUSED"
@@ -104,24 +103,24 @@ class TestStudioPauseResume:
         dummy_video = tmp_path / "input.mp4"
         dummy_video.write_bytes(b"\x00" * 1024)
 
-        app = StudioApplication(base_dir=base_dir)
-        req = StudioJobRequest(
-            input_path=dummy_video,
-            job_dir=base_dir,
-            job_id="lang_prop_job",
-            source_language="fr",
-            target_language="de",
-        )
-        assert req.source_language == "fr"
-        assert req.target_language == "de"
+        with StudioApplication(base_dir=base_dir) as app:
+            req = StudioJobRequest(
+                input_path=dummy_video,
+                job_dir=base_dir,
+                job_id="lang_prop_job",
+                source_language="fr",
+                target_language="de",
+            )
+            assert req.source_language == "fr"
+            assert req.target_language == "de"
 
-        d = req.to_dict()
-        assert d["source_language"] == "fr"
-        assert d["target_language"] == "de"
+            d = req.to_dict()
+            assert d["source_language"] == "fr"
+            assert d["target_language"] == "de"
 
-        base_dir_resolved, job_id, ctx = app._build_context(req)
-        assert ctx.source_language == "fr"
-        assert ctx.target_language == "de"
+            base_dir_resolved, job_id, ctx = app._build_context(req)
+            assert ctx.source_language == "fr"
+            assert ctx.target_language == "de"
 
     def test_source_language_auto_default(self, tmp_path: Path):
         dummy_video = tmp_path / "input.mp4"
@@ -144,6 +143,7 @@ def studio_server(tmp_path: Path):
 
     server.shutdown()
     server.server_close()
+    app.close()
 
 
 class TestServerPauseAndLanguageEndpoints:

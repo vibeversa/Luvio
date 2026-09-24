@@ -120,7 +120,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
 
 ## Phase 3 — Resilience & Consistency Gaps
 
-- [ ] **3.1 Route all ffmpeg/ffprobe subprocess calls through `SubprocessManager`**
+- [x] **3.1 Route all ffmpeg/ffprobe subprocess calls through `SubprocessManager`**
   Only 2 of ~10 subprocess call sites (`app/media/timing.py`,
   `app/media/separation.py`) use the cancellation-aware, tracked
   `SubprocessManager.run_tracked`. Everything else — `app/ffmpeg.py`
@@ -136,7 +136,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   add a configurable timeout as a safety net independent of cancellation.
   **Size: M.**
 
-- [ ] **3.2 Fix `StudioApplication` stage-listener leak**
+- [x] **3.2 Fix `StudioApplication` stage-listener leak**
   `app/orchestration/manifest.py`'s `_stage_listeners` is a process-global
   list; `StudioApplication.__init__` calls `add_stage_listener(...)` but
   `remove_stage_listener` (which exists) is never called anywhere in the app
@@ -147,7 +147,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   **Fix:** add explicit cleanup (context manager or `close()`/`__del__` on
   `StudioApplication`) that calls `remove_stage_listener`. **Size: S–M.**
 
-- [ ] **3.3 Stop `app/config.py` from mutating global state at import time**
+- [x] **3.3 Stop `app/config.py` from mutating global state at import time**
   `_load_dotenv()` runs unconditionally at module scope — `import
   app.config` has the side effect of writing into `os.environ` process-wide,
   making config hard to reset between tests and surprising for any
@@ -155,7 +155,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   `load_config()` rather than a module-import side effect. **Size: S.**
   (Pairs naturally with 2.1.)
 
-- [ ] **3.4 Declare `demucs` as an optional dependency**
+- [x] **3.4 Declare `demucs` as an optional dependency**
   `app/media/separation.py` conditionally imports `demucs`, but
   `pyproject.toml` has no `[project.optional-dependencies]` entry for it. A
   fresh `pip install -e .` user gets silent `is_available() == False` with
@@ -163,14 +163,14 @@ rough effort/risk size (S/M/L) to help with sequencing.
   CLI option. **Fix:** add a `demucs` extra to `pyproject.toml` and reference
   `pip install -e ".[demucs]"` from the README. **Size: S.**
 
-- [ ] **3.5 Add a dependency lockfile / version ceiling**
+- [x] **3.5 Add a dependency lockfile / version ceiling**
   Only `google-genai>=2.24.0` is pinned, no upper bound, no lockfile. A
   future breaking `google-genai` release could silently break every
   provider. **Fix:** add an upper bound and/or a lockfile
   (`uv.lock`/`requirements.txt` with hashes) for reproducible installs.
   **Size: S.**
 
-- [ ] **3.6 Standardize path-traversal checks on `Path.is_relative_to()`**
+- [x] **3.6 Standardize path-traversal checks on `Path.is_relative_to()`**
   `app/studio/server.py`'s static-file handler uses a string-prefix check
   (`str(target).startswith(str(STATIC_DIR))`) while
   `app/studio/application.py::resolve_media_artifact` correctly uses
@@ -178,7 +178,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   `/static/` prefix, but worth standardizing for defense-in-depth and
   consistency. **Size: S.**
 
-- [ ] **3.7 Sanitize `job_id` before building paths (defense-in-depth)**
+- [x] **3.7 Sanitize `job_id` before building paths (defense-in-depth)**
   `job_dir_for(base, job_id)` does `Path(base) / "jobs" / job_id` with no
   validation. A `job_id` of literal `".."` resolves one directory level up
   from `base/jobs/`; bounded by the fact `job_id` is a single URL segment

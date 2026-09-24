@@ -78,6 +78,10 @@ class JobManifest:
 
 
 def job_dir_for(base: Path, job_id: str) -> Path:
+    if not job_id or not isinstance(job_id, str):
+        raise ValueError("Invalid job_id: must be a non-empty string")
+    if ".." in job_id or "/" in job_id or "\\" in job_id:
+        raise ValueError(f"Invalid job_id (path traversal prohibited): {job_id!r}")
     return Path(base) / "jobs" / job_id
 
 

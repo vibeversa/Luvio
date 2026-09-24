@@ -331,7 +331,6 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     """Studio pipeline: STT -> segments -> translation -> TTS -> align -> mix -> mux."""
     from app.studio.application import StudioApplication, StudioJobRequest
 
-    app = StudioApplication(config=config)
     req = StudioJobRequest(
         input_path=args.input,
         output_path=args.output,
@@ -356,11 +355,12 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     )
     if args.resume:
         print("Resuming job (completed stages reuse cached artifacts)")
-    try:
-        final = app.run_job_sync(req)
-    except Exception as e:
-        _exit_for_error(e)
-    print(f"Studio dub complete: {final}")
+    with StudioApplication(config=config) as app:
+        try:
+            final = app.run_job_sync(req)
+        except Exception as e:
+            _exit_for_error(e)
+        print(f"Studio dub complete: {final}")
 
 
 if __name__ == "__main__":

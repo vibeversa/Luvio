@@ -1,9 +1,10 @@
-from pathlib import Path
-import subprocess
 import json
 import shutil
+from pathlib import Path
+
+from app.errors import FFmpegNotFoundError, InputMediaError, MuxError, ProbeError
 from app.models import MediaInfo
-from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError, MuxError
+from app.util.process_manager import SubprocessManager
 
 
 def find_ffmpeg() -> Path:
@@ -38,7 +39,7 @@ def probe_media(path: Path) -> MediaInfo:
         str(path)
     ]
     
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = SubprocessManager.run_tracked(cmd)
     
     if result.returncode != 0:
         raise ProbeError(f"FFprobe failed: {result.stderr}")
@@ -178,7 +179,7 @@ def stretch_audio_to_duration(
         str(output_audio_path),
     ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = SubprocessManager.run_tracked(cmd)
     if result.returncode != 0:
         raise MuxError(f"FFmpeg audio stretch failed: {result.stderr}")
 
@@ -269,7 +270,7 @@ def mux_video_and_audio(
             ]
         
         # Execute FFmpeg command
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = SubprocessManager.run_tracked(cmd)
         
         if result.returncode != 0:
             raise MuxError(f"FFmpeg mux failed: {result.stderr}")

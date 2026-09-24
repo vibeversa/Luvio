@@ -44,3 +44,14 @@ class TestManifest:
     def test_cache_key_stable_and_sensitive(self):
         assert cache_key("a", "b") == cache_key("a", "b")
         assert cache_key("a", "b") != cache_key("a", "c")
+
+    @pytest.mark.parametrize("bad_id", ["..", "../evil", "foo/bar", "foo\\bar", "", None])
+    def test_job_dir_for_sanitization(self, tmp_path, bad_id):
+        from app.orchestration.manifest import job_dir_for as v2_job_dir_for
+        from app.manifest import job_dir_for as v1_job_dir_for
+
+        with pytest.raises(ValueError):
+            v2_job_dir_for(tmp_path, bad_id)
+        with pytest.raises(ValueError):
+            v1_job_dir_for(tmp_path, bad_id)
+

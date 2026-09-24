@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 from app.errors import AudioExtractionError, FFmpegNotFoundError, InputMediaError
@@ -41,7 +40,9 @@ def extract_source_audio(
         "-f", "wav",
         "-y", str(out_path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    from app.util.process_manager import SubprocessManager
+
+    result = SubprocessManager.run_tracked(cmd)
     if result.returncode != 0:
         raise AudioExtractionError(f"Audio extraction failed: {result.stderr}")
     if not out_path.exists() or out_path.stat().st_size == 0:

@@ -41,9 +41,6 @@ def _load_dotenv(path: str = ".env") -> None:
             break
 
 
-_load_dotenv()
-
-
 @dataclass(frozen=True)
 class AppConfig:
     """Application configuration."""
@@ -71,6 +68,7 @@ class AppConfig:
     mute_speech: bool = False
     bed_db: float = -28.0
     dialogue_db: float = 4.0
+    subprocess_timeout: float = 3600.0
 
 
 def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -93,6 +91,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         ConfigurationError: If required configuration is missing or invalid.
     """
     if env is None:
+        _load_dotenv()
         env = os.environ
 
     # Get API keys (required): checks GOOGLE_API_KEYS and GOOGLE_API_KEY
@@ -214,6 +213,11 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     except ValueError:
         dialogue_db = 4.0
 
+    try:
+        subprocess_timeout = float(env.get("DUB_SUBPROCESS_TIMEOUT", "3600.0"))
+    except ValueError:
+        subprocess_timeout = 3600.0
+
     return AppConfig(
         google_api_key=api_key,
         google_api_keys=api_keys,
@@ -238,4 +242,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         mute_speech=mute_speech,
         bed_db=bed_db,
         dialogue_db=dialogue_db,
+        subprocess_timeout=subprocess_timeout,
     )

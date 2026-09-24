@@ -116,27 +116,27 @@ def _create_sample_project(job_dir: Path, job_id: str) -> DubbingProject:
 class TestStudioPhase4:
     def test_chunk_impact_calculation(self, tmp_path: Path):
         """get_segment_chunk_impact correctly identifies the covering chunk and quota cost."""
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_impact"
-        project = _create_sample_project(job_dir, "job_impact")
-        chunks = plan_chunks(project.segments)
-        assert len(chunks) >= 2
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_impact"
+            project = _create_sample_project(job_dir, "job_impact")
+            chunks = plan_chunks(project.segments)
+            assert len(chunks) >= 2
 
-        impact_s1 = app.get_segment_chunk_impact("job_impact", "s1")
-        assert impact_s1["segment_id"] == "s1"
-        assert impact_s1["chunk_id"] == chunks[0].chunk_id
-        assert impact_s1["segment_count"] == len(chunks[0].segments)
-        assert impact_s1["quota_cost"] == 1
-        assert "consumes 1 TTS quota call" in impact_s1["warning"] or "consume 1 TTS quota call" in impact_s1["warning"]
+            impact_s1 = app.get_segment_chunk_impact("job_impact", "s1")
+            assert impact_s1["segment_id"] == "s1"
+            assert impact_s1["chunk_id"] == chunks[0].chunk_id
+            assert impact_s1["segment_count"] == len(chunks[0].segments)
+            assert impact_s1["quota_cost"] == 1
+            assert "consumes 1 TTS quota call" in impact_s1["warning"] or "consume 1 TTS quota call" in impact_s1["warning"]
 
-        impact_s3 = app.get_segment_chunk_impact("job_impact", "s3")
-        assert impact_s3["segment_id"] == "s3"
-        assert impact_s3["chunk_id"] == chunks[1].chunk_id
+            impact_s3 = app.get_segment_chunk_impact("job_impact", "s3")
+            assert impact_s3["segment_id"] == "s3"
+            assert impact_s3["chunk_id"] == chunks[1].chunk_id
 
     def test_chunk_scoped_invalidation(self, tmp_path: Path):
         """Editing segment s1 deletes ONLY chunk-001's artifacts; chunk-002 remains untouched."""
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_inval"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_inval"
         project = _create_sample_project(job_dir, "job_inval")
         chunks = plan_chunks(project.segments)
         assert len(chunks) == 2
@@ -170,8 +170,8 @@ class TestStudioPhase4:
 
     def test_manual_override_manifest_persistence(self, tmp_path: Path):
         """override_alignment records a durable, visible audit trail in JobManifest."""
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_override"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_override"
         _create_sample_project(job_dir, "job_override")
 
         # Set low confidence in manifest error
@@ -199,8 +199,8 @@ class TestStudioPhase4:
 
     def test_get_segments_enriched(self, tmp_path: Path):
         """get_segments returns chunk_id, alignment_confidence, timing_outcome, and manual_override."""
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_enriched"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_enriched"
         _create_sample_project(job_dir, "job_enriched")
 
         # Add segment timing file
@@ -371,6 +371,7 @@ def studio_server(tmp_path: Path):
 
     server.shutdown()
     server.server_close()
+    app.close()
 
 
 class TestStudioServerPhase4:

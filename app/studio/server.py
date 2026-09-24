@@ -209,7 +209,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         if path.startswith("/static/"):
             rel_file = path[len("/static/"):]
             target = (STATIC_DIR / rel_file).resolve()
-            if not str(target).startswith(str(STATIC_DIR)) or not target.is_file():
+            if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
                 self._send_error_json("Static file not found", HTTPStatus.NOT_FOUND)
                 return
             self._serve_static_file(target)
@@ -234,6 +234,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json({"job": status})
                 except FileNotFoundError:
                     self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 except Exception as exc:
                     logger.exception("Error getting job status for %s: %s", job_id, exc)
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -244,6 +246,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 try:
                     segments = self.studio_app.get_segments(job_id)
                     self._send_json({"job_id": job_id, "segments": segments})
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
@@ -553,6 +559,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         except FileNotFoundError:
             self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
             return
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+            return
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
             return
@@ -602,6 +611,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
         except FileNotFoundError as exc:
             self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
+            return
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
             return
         except Exception as exc:
             logger.exception("Media resolution failed: %s", exc)
@@ -738,6 +750,7 @@ def run_studio_server(
     except (KeyboardInterrupt, SystemExit):
         print("\nShutting down Studio server...")
     finally:
+        studio_app.close()
         server.shutdown()
         server.server_close()
         loop.close()

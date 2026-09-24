@@ -10,13 +10,13 @@ timing IR.
 from __future__ import annotations
 
 import struct
-import subprocess
 import wave
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.errors import InputMediaError, MuxError
 from app.timing import TimingPlan
+from app.util.process_manager import SubprocessManager
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ def ffmpeg_mix(
         f"[1:a]volume={bed_db}dB[bed];[0:a][bed]amix=inputs=2:duration=longest:dropout_transition=0",
         "-y", "-f", "wav", str(tmp),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = SubprocessManager.run_tracked(cmd)
     if result.returncode != 0:
         raise MuxError(f"FFmpeg mix failed: {result.stderr}")
     try:

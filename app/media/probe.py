@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError
@@ -29,7 +28,9 @@ def probe_media(path: Path) -> MediaInfo:
         "-show_streams",
         str(path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    from app.util.process_manager import SubprocessManager
+
+    result = SubprocessManager.run_tracked(cmd)
     if result.returncode != 0:
         raise ProbeError(f"FFprobe failed: {result.stderr}")
     try:

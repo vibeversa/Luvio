@@ -1,22 +1,30 @@
 import json
-import pytest
-from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from app.domain.enums import PipelineState
 from app.domain.models import DubbingProject, DubbingSegment
 from app.orchestration import manifest as v2manifest
-from app.studio.application import StudioApplication, StudioJobRequest
+from app.studio.application import StudioApplication
 
 
 class TestStudioApplication:
+    def test_studio_application_cleans_up_stage_listener(self, tmp_path):
+        initial_count = len(v2manifest._stage_listeners)
+        with StudioApplication(base_dir=tmp_path):
+            assert len(v2manifest._stage_listeners) == initial_count + 1
+        assert len(v2manifest._stage_listeners) == initial_count
+
+        app2 = StudioApplication(base_dir=tmp_path)
+        assert len(v2manifest._stage_listeners) == initial_count + 1
+        app2.close()
+        assert len(v2manifest._stage_listeners) == initial_count
+
     def test_list_jobs_empty(self, tmp_path):
-        app = StudioApplication(base_dir=tmp_path)
-        assert app.list_jobs() == []
+        with StudioApplication(base_dir=tmp_path) as app:
+            assert app.list_jobs() == []
 
     def test_get_status_defensive_verification(self, tmp_path):
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_test"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_test"
         job_dir.mkdir(parents=True, exist_ok=True)
         (job_dir / "output").mkdir(parents=True, exist_ok=True)
 
@@ -47,8 +55,8 @@ class TestStudioApplication:
         assert "missing" not in status_after["artifacts"]
 
     def test_update_segment_text(self, tmp_path):
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "job_edit"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "job_edit"
         job_dir.mkdir(parents=True, exist_ok=True)
         (job_dir / "translation").mkdir(parents=True, exist_ok=True)
 
@@ -78,8 +86,8 @@ class TestStudioApplication:
         assert updated_tr["segments"][0]["target"] == "درود"
 
     def test_inspect_media_quota_warning(self, tmp_path):
-        app = StudioApplication(base_dir=tmp_path)
-        dummy_video = tmp_path / "video.mp4"
+        with StudioApplication(base_dir=tmp_path) as app:
+            dummy_video = tmp_path / "video.mp4"
         dummy_video.write_bytes(b"dummy")
 
         mock_info = MagicMock()
@@ -100,8 +108,8 @@ class TestStudioApplication:
 
     def test_partial_tts_chunks_not_verified(self, tmp_path):
         import wave
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "partial_tts_job"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "partial_tts_job"
         job_dir.mkdir(parents=True, exist_ok=True)
         tts_dir = job_dir / "tts"
         tts_dir.mkdir(parents=True, exist_ok=True)
@@ -160,8 +168,8 @@ class TestStudioApplication:
         assert "TTS_PARTIAL" in status_now["completed_stages"]
 
     def test_update_segment_text_prunes_downstream_stages(self, tmp_path):
-        app = StudioApplication(base_dir=tmp_path)
-        job_dir = tmp_path / "jobs" / "prune_test"
+        with StudioApplication(base_dir=tmp_path) as app:
+            job_dir = tmp_path / "jobs" / "prune_test"
         job_dir.mkdir(parents=True, exist_ok=True)
         (job_dir / "translation").mkdir(parents=True, exist_ok=True)
 

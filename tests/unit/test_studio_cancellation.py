@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.orchestration import manifest as v2manifest
-from app.studio.application import StudioApplication, StudioJobRequest
+from app.studio.application import StudioApplication
 from app.util.process_manager import (
     CancellationToken,
     JobCancelledError,
@@ -137,6 +137,29 @@ class TestSubprocessManager:
         assert duration < 3.0
         assert len(SubprocessManager.get_processes(job_id)) == 0
 
+    def test_run_tracked_timeout_expired(self):
+        cmd = [sys.executable, "-c", "import time; time.sleep(5)"]
+        start_t = time.time()
+        with pytest.raises(subprocess.TimeoutExpired):
+            SubprocessManager.run_tracked(cmd, timeout=0.25)
+        duration = time.time() - start_t
+        assert duration < 2.0
+
+    def test_run_tracked_timeout_via_env(self, monkeypatch):
+        monkeypatch.setenv("DUB_SUBPROCESS_TIMEOUT", "0.25")
+        cmd = [sys.executable, "-c", "import time; time.sleep(5)"]
+        start_t = time.time()
+        with pytest.raises(subprocess.TimeoutExpired):
+            SubprocessManager.run_tracked(cmd)
+        duration = time.time() - start_t
+        assert duration < 2.0
+
+    def test_run_tracked_check_true_raises(self):
+        cmd = [sys.executable, "-c", "import sys; sys.exit(42)"]
+        with pytest.raises(subprocess.CalledProcessError) as exc_info:
+            SubprocessManager.run_tracked(cmd, check=True)
+        assert exc_info.value.returncode == 42
+
 
 class TestStudioApplicationCancellation:
     @pytest.fixture
@@ -144,8 +167,11 @@ class TestStudioApplicationCancellation:
         loop = asyncio.new_event_loop()
         app = StudioApplication(base_dir=tmp_path)
         app.set_loop(loop)
-        yield app, loop, tmp_path
-        loop.close()
+        try:
+            yield app, loop, tmp_path
+        finally:
+            app.close()
+            loop.close()
 
     def test_cancel_job_cooperative(self, app_with_loop):
         app, loop, tmp_path = app_with_loop
@@ -203,28 +229,22 @@ class TestStudioApplicationCancellation:
             except Exception:
                 pass
 
-    def test_cancellation_during_ffmpeg_stage_demonstrates_untracked_gap(self, tmp_path: Path):
-        """Demonstrate that job cancellation during an untracked FFmpeg stage does not stop the child process.
+    def test_cancellation_during_ffmpeg_stage_terminates_child_process(self, tmp_path: Path):
+        """Demonstrate that job cancellation during an FFmpeg stage terminates the child process.
 
-        KNOWN GAP (to be resolved in Phase 3, item 3.1):
+        Resolved in Phase 3, item 3.1:
         FFmpeg/FFprobe call sites in app/media/extract.py (extract_source_audio),
         app/ffmpeg.py (probe_media, mux_video_and_audio), and app/media/probe.py
-        use raw subprocess.run(...) rather than SubprocessManager.run_tracked.
-        Because these subprocesses are never registered in SubprocessManager._active_procs,
-        invoking StudioApplication.cancel_job() terminates 0 subprocesses and has no
-        effect on the running FFmpeg process.
-
-        This test reflects current reality: the subprocess continues running despite
-        job cancellation. Once Phase 3 item 3.1 routes all FFmpeg subprocesses through
-        SubprocessManager.run_tracked, this test will prove that cancellation terminates
-        the underlying subprocess promptly.
+        use SubprocessManager.run_tracked.
+        Because these subprocesses are registered in SubprocessManager._active_procs,
+        invoking StudioApplication.cancel_job() terminates the running FFmpeg process promptly.
         """
         import threading
         from unittest.mock import patch
         from app.media.extract import extract_source_audio
 
         app = StudioApplication(base_dir=tmp_path)
-        job_id = "job_ffmpeg_untracked_gap"
+        job_id = "job_ffmpeg_tracked_cancellation"
         job_dir = tmp_path / "jobs" / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -245,15 +265,18 @@ class TestStudioApplicationCancellation:
         proc_started = threading.Event()
         proc_holder: list[subprocess.Popen] = []
 
-        def fake_subprocess_run(cmd, *args, **kwargs):
-            # Simulates the actual subprocess call site in app/media/extract.py line 44:
-            # result = subprocess.run(cmd, capture_output=True, text=True)
-            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        original_popen = subprocess.Popen
+
+        def fake_popen(*args, **kwargs):
+            # Spawns a real sleeping child process via SubprocessManager
+            p = original_popen(
+                [sys.executable, "-c", "import time; time.sleep(10)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
             proc_holder.append(p)
             proc_started.set()
-            p.wait()
-            out_audio.write_bytes(b"RIFF dummy")
-            return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+            return p
 
         def run_extract_in_thread():
             tok_job = current_job_id.set(job_id)
@@ -267,7 +290,7 @@ class TestStudioApplicationCancellation:
                 current_cancel_token.reset(tok_cancel)
 
         with patch("app.media.extract.find_ffmpeg", return_value=Path("ffmpeg")), \
-             patch("app.media.extract.subprocess.run", side_effect=fake_subprocess_run):
+             patch("app.util.process_manager.subprocess.Popen", side_effect=fake_popen):
             t = threading.Thread(target=run_extract_in_thread)
             t.start()
 
@@ -276,27 +299,26 @@ class TestStudioApplicationCancellation:
                 assert proc_started.wait(timeout=3.0), "Subprocess failed to start in time"
                 proc = proc_holder[0]
 
-                # Check SubprocessManager: the process is NOT registered
+                # Check SubprocessManager: the process IS registered
                 active_procs = SubprocessManager.get_processes(job_id)
-                assert len(active_procs) == 0, (
-                    "Untracked subprocess should not be registered in SubprocessManager"
+                assert len(active_procs) == 1, (
+                    "Tracked subprocess should be registered in SubprocessManager"
                 )
 
                 # Cancel the job through StudioApplication
                 cancelled = app.cancel_job(job_id)
                 assert cancelled is True
 
-                # Give cancellation logic a moment
-                time.sleep(0.2)
+                # Give cancellation and process termination a brief moment
+                time.sleep(0.5)
 
-                # DEMONSTRATION OF CURRENT GAP:
-                # The subprocess is STILL running because cancel_job had no way to track
-                # or terminate it (it was launched via raw subprocess.run).
-                assert proc.poll() is None, (
-                    "Known gap: subprocess is still alive because it was not tracked "
-                    "by SubprocessManager"
+                # Subprocess IS terminated promptly
+                assert proc.poll() is not None, (
+                    "Subprocess should be terminated promptly by SubprocessManager"
                 )
+                assert len(SubprocessManager.get_processes(job_id)) == 0
             finally:
+                app.close()
                 if proc_holder and proc_holder[0].poll() is None:
                     proc_holder[0].kill()
                     proc_holder[0].wait(timeout=2.0)

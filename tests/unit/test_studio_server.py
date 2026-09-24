@@ -23,6 +23,7 @@ def studio_server(tmp_path):
 
     server.shutdown()
     server.server_close()
+    app.close()
 
 
 class TestStudioServer:
@@ -296,4 +297,25 @@ class TestStudioServer:
         assert "SEGMENTED" in data_line
 
         conn.close()
+
+    def test_invalid_job_id_returns_bad_request(self, studio_server):
+        base_url, _, _ = studio_server
+        # 1. Job status with path traversal
+        req = urllib.request.Request(f"{base_url}/api/jobs/invalid..id")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
+        # 2. Job segments with path traversal
+        req = urllib.request.Request(f"{base_url}/api/jobs/invalid..id/segments")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
+        # 3. Media artifact with path traversal in job_id
+        req = urllib.request.Request(f"{base_url}/media/invalid..id/final")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
 

@@ -155,3 +155,27 @@ class TestAppConfigDefaults:
         assert config.bed_db == -35.5
         assert config.dialogue_db == 6.0
 
+    def test_default_subprocess_timeout(self) -> None:
+        """Default subprocess_timeout is 3600.0."""
+        config = load_config({"GOOGLE_API_KEY": "test-key"})
+        assert config.subprocess_timeout == 3600.0
+
+    def test_custom_subprocess_timeout(self) -> None:
+        """Custom DUB_SUBPROCESS_TIMEOUT is loaded."""
+        config = load_config({
+            "GOOGLE_API_KEY": "test-key",
+            "DUB_SUBPROCESS_TIMEOUT": "7200",
+        })
+        assert config.subprocess_timeout == 7200.0
+
+    def test_import_has_no_dotenv_side_effect(self, monkeypatch) -> None:
+        """import app.config should not write into os.environ."""
+        import importlib
+        import os
+        import app.config
+
+        monkeypatch.delenv("SOME_TEST_ENV_VAR", raising=False)
+        importlib.reload(app.config)
+        assert "SOME_TEST_ENV_VAR" not in os.environ
+
+

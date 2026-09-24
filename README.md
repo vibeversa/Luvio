@@ -75,7 +75,7 @@ python dub.py --input video.mp4 --output dubbed.mp4 [options]
 **Audio processing:**
 - `--bed-db <dB>` — background bed attenuation (default: `-28.0`)
 - `--dialogue-db <dB>` — dubbed dialogue volume boost (default: `4.0`)
-- `--vocal-removal <auto|demucs|none>` — vocal isolation (default: `auto`)
+- `--vocal-removal <auto|demucs|none>` — vocal isolation (default: `auto`, requires `pip install -e ".[demucs]"`)
 - `--mute-speech` — mute original audio under speech windows (instead of ducking)
 
 **Model overrides:**
@@ -102,7 +102,7 @@ python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 Notes:
 - The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → time → mix → mux).
 - `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
-- By default the background bed is the attenuated original mix (`--bed-db`, default `-28.0`). Neural vocal stem separation is supported via Demucs (`--vocal-removal demucs` or `--vocal-removal auto`).
+- By default the background bed is the attenuated original mix (`--bed-db`, default `-28.0`). Neural vocal stem separation is supported via Demucs (`--vocal-removal demucs` or `--vocal-removal auto`; requires `pip install -e ".[demucs]"`).
 - The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running with `--resume` resumes from the last completed stage (stages reuse cached artifacts on disk).
 
 ## Expected Output

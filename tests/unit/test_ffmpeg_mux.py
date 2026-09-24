@@ -27,7 +27,7 @@ class TestMuxVideoAndAudio:
             dubbed_audio.touch()
             temp_output = output.with_suffix(output.suffix + '.tmp')
             temp_output.touch()  # Create temp file so atomic_replace works
-            with patch('subprocess.run') as mock_run:
+            with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                 mock_run.return_value = Mock(returncode=0)
                 with patch('app.ffmpeg.probe_media', side_effect=[_media(10.0), _media(10.0), _media(10.0)]):
                     mux_video_and_audio(Path('/fake/ffmpeg'), input_video, dubbed_audio, output)
@@ -45,7 +45,7 @@ class TestMuxVideoAndAudio:
             dubbed_audio.touch()
             temp_output = output.with_suffix(output.suffix + '.tmp')
             temp_output.touch()  # Create temp file so atomic_replace works
-            with patch('subprocess.run') as mock_run:
+            with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                 mock_run.return_value = Mock(returncode=0)
                 with patch('app.ffmpeg.probe_media', side_effect=[_media(10.0), _media(10.0), _media(10.0)]):
                     mux_video_and_audio(Path('/fake/ffmpeg'), input_video, dubbed_audio, output)
@@ -64,7 +64,7 @@ class TestMuxVideoAndAudio:
             dubbed_audio.touch()
             temp_output = output.with_suffix(output.suffix + '.tmp')
             temp_output.touch()
-            with patch('subprocess.run') as mock_run:
+            with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                 mock_run.return_value = Mock(returncode=0)
                 with patch('app.ffmpeg.probe_media', side_effect=[_media(10.0), _media(15.0), _media(15.0)]):
                     mux_video_and_audio(Path('/fake/ffmpeg'), input_video, dubbed_audio, output)
@@ -90,7 +90,7 @@ class TestMuxVideoAndAudio:
             output = tmp_path / "output.mp4"
             input_video.touch()
             dubbed_audio.touch()
-            with patch('subprocess.run') as mock_run:
+            with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                 mock_run.return_value = Mock(returncode=1, stderr="error")
                 with patch('app.ffmpeg.probe_media', side_effect=[_media(10.0), _media(10.0)]):
                     with pytest.raises(MuxError):

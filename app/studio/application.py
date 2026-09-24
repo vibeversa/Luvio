@@ -90,6 +90,26 @@ class StudioApplication:
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
         v2manifest.add_stage_listener(self._on_manifest_stage_transition)
 
+    def close(self) -> None:
+        """Release resources and unregister global manifest stage listener."""
+        v2manifest.remove_stage_listener(self._on_manifest_stage_transition)
+
+    def shutdown(self) -> None:
+        """Alias for close()."""
+        self.close()
+
+    def __enter__(self) -> "StudioApplication":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def _on_manifest_stage_transition(
         self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest
     ) -> None:

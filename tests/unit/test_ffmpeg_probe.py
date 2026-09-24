@@ -39,7 +39,7 @@ class TestMediaProbe:
         fake_path = Path('/fake/file.mp4')
         with patch.object(Path, 'exists', return_value=True):
             with patch('app.ffmpeg.find_ffprobe', return_value=Path('/usr/bin/ffprobe')):
-                with patch('subprocess.run') as mock_run:
+                with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                     mock_run.return_value.returncode = 0
                     mock_run.return_value.stdout = '''{"format": {"duration": "123.45"}, "streams": [{"codec_type": "video", "codec_name": "h264"}, {"codec_type": "audio", "codec_name": "aac", "sample_rate": "44100", "channels": "2"}]}'''
                     result = probe_media(fake_path)
@@ -51,7 +51,7 @@ class TestMediaProbe:
         fake_path = Path('/fake/file.mp4')
         with patch.object(Path, 'exists', return_value=True):
             with patch('app.ffmpeg.find_ffprobe', return_value=Path('/usr/bin/ffprobe')):
-                with patch('subprocess.run') as mock_run:
+                with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                     mock_run.return_value.returncode = 0
                     mock_run.return_value.stdout = '{"format": {"duration": "123.45"}, "streams": [{"codec_type": "video", "codec_name": "h264"}]}'
                     result = probe_media(fake_path)
@@ -61,7 +61,7 @@ class TestMediaProbe:
         fake_path = Path('/fake/file.mp4')
         with patch.object(Path, 'exists', return_value=True):
             with patch('app.ffmpeg.find_ffprobe', return_value=Path('/usr/bin/ffprobe')):
-                with patch('subprocess.run') as mock_run:
+                with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                     mock_run.return_value.returncode = 0
                     mock_run.return_value.stdout = '{ invalid json }'
                     with pytest.raises(ProbeError):
@@ -71,7 +71,7 @@ class TestMediaProbe:
         fake_path = Path('/fake/file.mp4')
         with patch.object(Path, 'exists', return_value=True):
             with patch('app.ffmpeg.find_ffprobe', return_value=Path('/usr/bin/ffprobe')):
-                with patch('subprocess.run') as mock_run:
+                with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                     mock_run.return_value.returncode = 1
                     mock_run.return_value.stderr = 'Some error'
                     with pytest.raises(ProbeError):
@@ -81,7 +81,7 @@ class TestMediaProbe:
         fake_path = Path('/fake/file.mp4')
         with patch.object(Path, 'exists', return_value=True):
             with patch('app.ffmpeg.find_ffprobe', return_value=Path('/usr/bin/ffprobe')):
-                with patch('subprocess.run') as mock_run:
+                with patch('app.ffmpeg.SubprocessManager.run_tracked') as mock_run:
                     mock_run.return_value.returncode = 0
                     mock_run.return_value.stdout = '{"format": {"duration": "100"}, "streams": []}'
                     result = probe_media(fake_path)

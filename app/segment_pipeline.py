@@ -188,7 +188,7 @@ def stretch_segment_wavs(
     (caller decides whether to block on the QA warnings).
     """
     from app.ffmpeg import _build_atempo_chain
-    import subprocess
+    from app.util.process_manager import SubprocessManager
 
     work_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
@@ -206,7 +206,7 @@ def stretch_segment_wavs(
             str(ffmpeg_path), "-nostdin", "-loglevel", "error",
             "-i", str(src), "-filter:a", chain, "-y", "-f", "wav", str(dst),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = SubprocessManager.run_tracked(cmd)
         if result.returncode != 0:
             raise OutputError(f"segment {seg.id}: atempo failed: {result.stderr}")
         out[seg.id] = dst
