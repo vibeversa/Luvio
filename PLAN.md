@@ -190,7 +190,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
 
 ## Phase 4 — Duplication Reduction
 
-- [ ] **4.1 Extract the shared provider retry/fallback loop**
+- [x] **4.1 Extract the shared provider retry/fallback loop**
   `app/translation/providers/gemini_flash.py`, `gemini_flash_lite.py`,
   `app/transcription/providers/gemini_transcribe.py`,
   `app/tts/providers/gemini_flash_tts.py`, and
