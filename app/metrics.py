@@ -1,5 +1,12 @@
+from dataclasses import dataclass
 from typing import Any, Dict
-from app.pipeline import AudioJobResult
+from app.models import TranslationStats, PipelineStage
+
+
+@dataclass
+class AudioJobResult:
+    stats: TranslationStats
+    stage_history: list[PipelineStage]
 
 
 def calculate_rtf(input_duration_seconds: float, processing_seconds: float) -> float:

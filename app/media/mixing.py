@@ -25,15 +25,6 @@ DEFAULT_TARGET_PEAK = 30000
 DEFAULT_DIALOGUE_DB = 4.0
 
 
-def mix_ducked(
-    dialogue_wav: Path, background_wav: Path, out_path: Path, *, bed_db: float = -24.0
-) -> Path:
-    """Legacy uniform-bed mix (kept for compatibility)."""
-    from app.segment_pipeline import mix_with_background_bed
-
-    return mix_with_background_bed(dialogue_wav, background_wav, out_path, bed_db=bed_db)
-
-
 def _unpack(pcm: bytes) -> list[int]:
     count = len(pcm) // 2
     return list(struct.unpack(f"<{count}h", pcm[: count * 2])) if count else []
@@ -54,10 +45,15 @@ def read_wav(path: Path) -> tuple[bytes, int]:
 
 
 def write_wav(path: Path, pcm: bytes, sample_rate: int) -> Path:
-    from app.mixing import write_mono_s16_wav
+    from app.wav import WavWriter
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_mono_s16_wav(path, pcm, sample_rate)
+    writer = WavWriter(path, sample_rate=sample_rate, channels=1, sample_width=2)
+    try:
+        if pcm:
+            writer.write(pcm)
+    finally:
+        writer.close()
     return path
 
 

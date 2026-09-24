@@ -31,12 +31,6 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 - **`--input` / `-i`** – Path to the input MP4 video file (required).
 - **`--output` / `-o`** – Path to the output dubbed MP4 file (required).
 
-#### Pipeline & execution options
-
-- **`--mode`** – Choose between `studio` (full pipeline) or `fast` (live-stream preview + global stretch).
-  - `studio` – Segmented quality pipeline: STT → translate → TTS → align → mix → mux.
-  - `fast` – Live-translate streaming preview plus global audio stretching.
-
 #### Job management
 
 - **`--job-dir`** – Durable job directory for manifest and cached artifacts (default: `<output>.job`).
@@ -87,9 +81,6 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --vocal-removal demucs -
 
 # Resuming an interrupted studio job
 python -m app.cli --input video.mp4 --output dubbed.mp4 --resume
-
-# Fast live-translate preview
-python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
 ```
 
 ## Testing instructions
@@ -99,7 +90,7 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
 - Run a single test file: `pytest tests/unit/test_config.py`
 - Run tests matching a keyword: `pytest -k "test_name"`
 - Integration tests (live/external-service) are marked `integration` and skipped without credentials: `pytest -m "not integration"` to exclude them.
-- The `tests/` directory is organized as `unit/`, `integration/`, and `spike/`.
+- The `tests/` directory is organized as `unit/`, `integration/`, `spike/`, and `manual/`.
 - Ensure the suite is green before committing.
 
 ## Code style
@@ -107,13 +98,12 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
 - Python project following standard conventions. No explicit linter/formatter config file exists (no `.flake8`, `.prettierrc`, `ruff.toml`, etc.).
 - Use `pytest` for tests; `pytest-asyncio` with `asyncio_mode = "auto"` is configured, so async tests need no explicit decorator for async test functions.
 - Test file naming convention: `test_*.py`.
-- Package layout: `app/` contains all application modules; `app/domain/`, `app/tts/`, `app/alignment/`, `app/transcription/`, `app/translation/`, `app/quality/`, `app/media/`, `app/orchestration/` are subpackages.
+- Package layout: `app/` contains all application modules; `app/domain/`, `app/tts/`, `app/alignment/`, `app/transcription/`, `app/translation/`, `app/quality/`, `app/media/`, `app/orchestration/`, `app/studio/` are subpackages.
 
 ## PR / commit instructions
 
 - No formal PR template or branch convention documented yet.
 - Always run `pytest` before committing to confirm the suite is green.
-- Update `verify_done.py` if you add new source files to the `app/` package.
 
 ## Security considerations
 
@@ -129,11 +119,10 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
 | `dub.py` | CLI entry point |
 | `app/cli.py` | Argument parsing and main loop |
 | `app/config.py` | Environment variable loading |
-| `app/pipeline.py` | Core dubbing pipeline |
-| `app/segment_pipeline.py` | Segment-mode pipeline |
+| `app/studio/application.py` | Studio application facade |
 | `app/orchestration/runner.py` | Orchestration runner |
+| `app/media/mixing.py` | Audio mixing and ducking engine |
 | `app/tts/service.py` | TTS service abstraction |
 | `app/translation/service.py` | Translation service |
 | `app/transcription/service.py` | Transcription service |
 | `pyproject.toml` | Package manifest, pytest config, dependencies |
-| `verify_done.py` | Verification script for required files |

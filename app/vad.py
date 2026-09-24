@@ -1,9 +1,9 @@
 """Minimal energy-based voice activity detection.
 
 Not a replacement for a real ASR/diarization stage: it finds
-speech-like regions (RMS above threshold) so the segment pipeline has a
+speech-like regions (RMS above threshold) so the dubbing pipeline has a
 timestamped timeline without a network provider. Real transcription text
-still comes from a TranscriptionProvider (see segment_pipeline.py).
+comes from a TranscriptionProvider.
 """
 
 from __future__ import annotations

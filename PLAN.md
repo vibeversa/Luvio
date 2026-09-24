@@ -211,7 +211,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
 
 ## Phase 5 — Resolve Pipeline Duality (biggest change; do last)
 
-- [ ] **5.1 Decide the fate of `--mode fast` / the legacy pipeline**
+- [x] **5.1 Decide the fate of `--mode fast` / the legacy pipeline**
   Two full, independently-tested pipelines coexist: "v1"
   (`app/pipeline.py`, `app/segment_pipeline.py`, `app/mixing.py`,
   `app/timing.py`, `app/manifest.py`, wired to `--mode fast`) and "v2"
@@ -221,20 +221,22 @@ rough effort/risk size (S/M/L) to help with sequencing.
   and defines a dead `mix_ducked()` function (zero callers) explicitly
   commented "Legacy uniform-bed mix (kept for compatibility)" that reaches
   into `app.segment_pipeline`.
-  **Decision needed (judgment call):**
-  - **(a) Retire `--mode fast`:** delete `pipeline.py` (175 lines),
-    `segment_pipeline.py` (233), `mixing.py` (149), `timing.py` (120),
-    `manifest.py` (150), plus their dedicated tests — remove the
-    `media/mixing.py` cross-imports and inline the trivial
-    `write_mono_s16_wav` wrapper directly. **Size: M**, net negative ~800
-    lines.
-  - **(b) Keep `--mode fast`:** sever the cross-pipeline imports so "v2" has
-    zero dependency on "v1" internals; document clearly why both exist.
-    **Size: S–M.**
-  Recommend (a) unless there's a concrete reason external users still rely
-  on `--mode fast` — check usage/issue history before deciding.
+  **Decision executed: Option (a) — Retired `--mode fast` entirely.**
+  - Deleted legacy pipeline files: `pipeline.py`, `segment_pipeline.py`,
+    `mixing.py`, `timing.py`, `manifest.py`.
+  - Deleted dedicated test files: `test_pipeline.py`, `test_segment_pipeline.py`,
+    `test_mixing.py`, `test_timing.py`, `test_manifest_cache.py`.
+  - Removed cross-imports in `app/media/mixing.py`, deleted dead `mix_ducked()`,
+    inlined `WavWriter` in `write_wav()`.
+  - Removed `--mode fast` branch and dead CLI wiring from `app/cli.py`.
+  - Updated `README.md` and `AGENTS.md`.
 
-- [ ] **5.2 Clean up orphaned tooling and docs**
+- [x] **5.2 Clean up orphaned tooling and docs**
+  - Deleted stale `verify_done.py` and removed references from `AGENTS.md`.
+  - Moved ad-hoc scripts `scratch/test_picker.py` and `scratch/test_subprocess_picker.py`
+    to `tests/manual/` with clear manual script docstrings. Removed `scratch/` directory.
+  - Preserved historical reports in `docs/` and `spike-notes.md` pending explicit
+    decision on consolidation or archiving.
   `verify_done.py` (referenced only in `AGENTS.md` prose, never run by
   CI/pytest) lists only the legacy v1 file set and is already stale relative
   to `app/orchestration/`, `app/media/`, `app/studio/`. `scratch/` (ad-hoc

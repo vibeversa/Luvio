@@ -29,7 +29,6 @@ needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="ffmpeg not installed")
 
 def test_parser_defaults():
     args = build_parser().parse_args(["--input", "a.mp4", "--output", "b.mp4"])
-    assert args.mode == "studio"
     assert args.tts_strategy == "balanced"
     assert args.voice == "fa-narrator-01"
     assert args.resume is False
@@ -38,12 +37,11 @@ def test_parser_defaults():
 
 def test_parser_aliases():
     args = build_parser().parse_args(
-        ["--input", "a.mp4", "--output", "b.mp4", "--mode", "fast",
+        ["--input", "a.mp4", "--output", "b.mp4",
          "--source-language", "en-US", "--target-language", "fa-IR",
          "--tts-strategy", "quality", "--voice", "narrator",
          "--resume", "--force-stage", "TRANSLATED"]
     )
-    assert args.mode == "fast"
     assert args.source_lang == "en-US" and args.target_lang == "fa-IR"
     assert args.tts_strategy == "quality" and args.voice == "narrator"
     assert args.resume is True and args.force_stage == "TRANSLATED"

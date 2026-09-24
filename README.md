@@ -53,9 +53,10 @@ python dub.py --input video.mp4 --output dubbed.mp4 [options]
 - `--input` / `-i` — input MP4 path
 - `--output` / `-o` — output MP4 path
 
-**Execution mode:**
-- `--mode studio` (default) — full segmented pipeline (STT → translate → TTS → align → time → mix → mux)
-- `--mode fast` — live-stream preview + global audio stretch
+**Web Studio UI:**
+- `--studio` — launch the local Web Studio UI server on `http://127.0.0.1:8765`
+- `--port <port>` — port for Web Studio server (default: `8765`)
+- `--no-browser` — do not open browser automatically
 
 **Job control:**
 - `--job-dir <dir>` — durable job directory (default: `<output>.job`)
@@ -94,16 +95,12 @@ python dub.py --input video.mp4 --output dubbed.mp4 --gender male --context tech
 
 # Resume interrupted job
 python dub.py --input video.mp4 --output dubbed.mp4 --resume
-
-# Fast preview
-python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 ```
 
 Notes:
-- The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → time → mix → mux).
-- `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
+- The dubbing pipeline runs a segmented pipeline (STT → translate → TTS → align → time → mix → mux).
 - By default the background bed is the attenuated original mix (`--bed-db`, default `-28.0`). Neural vocal stem separation is supported via Demucs (`--vocal-removal demucs` or `--vocal-removal auto`; requires `pip install -e ".[demucs]"`).
-- The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running with `--resume` resumes from the last completed stage (stages reuse cached artifacts on disk).
+- The job dir holds `manifest.json` + `project.json` + `segment-timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running with `--resume` resumes from the last completed stage (stages reuse cached artifacts on disk).
 
 ## Expected Output
 
@@ -128,7 +125,7 @@ Done.
 - English to Persian only
 - No perfect synchronization guarantee
 - No voice cloning
-- Fast preview mode does not support session resume (resuming interrupted jobs via `--resume` is supported in `--mode studio`)
+- Resuming interrupted jobs via `--resume` is supported using cached artifacts in the job directory
 
 ## Error Behavior
 

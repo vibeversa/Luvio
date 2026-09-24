@@ -1,6 +1,13 @@
+"""Manual/interactive test script for subprocess GUI file dialog.
+
+NOTE: This is a manual test script, not intended to be run by pytest.
+Run manually with: python tests/manual/test_subprocess_picker.py
+"""
+
 import subprocess
 import sys
 import json
+
 
 def pick_file_subprocess():
     code = """
@@ -30,13 +37,14 @@ except Exception as e:
             [sys.executable, "-c", code],
             capture_output=True,
             text=True,
-            timeout=120
+            timeout=120,
         )
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         return data.get("path")
     except Exception as e:
         print("Subprocess picker failed:", e)
         return None
+
 
 if __name__ == "__main__":
     print("Testing pick_file_subprocess import only")

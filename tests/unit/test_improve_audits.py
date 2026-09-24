@@ -31,6 +31,7 @@ from app.orchestration.manifest import (
     _validate_artifact,
     create_job,
     is_stage_complete,
+    job_dir_for,
     load_manifest,
     mark_stage_complete,
     save_manifest,
@@ -160,3 +161,8 @@ class TestImprovementAudits:
 
     def test_bug6_pad_tolerance_constant(self):
         assert PAD_TOLERANCE_SECONDS == 0.5
+
+    @pytest.mark.parametrize("bad_id", ["..", "../evil", "foo/bar", "foo\\bar", "", None])
+    def test_v2_job_dir_for_sanitization(self, tmp_path: Path, bad_id):
+        with pytest.raises(ValueError):
+            job_dir_for(tmp_path, bad_id)

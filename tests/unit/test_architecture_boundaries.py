@@ -74,3 +74,22 @@ class TestArchitectureBoundaries:
                 check_no_runner_import(dummy_file)
         else:
             check_no_runner_import(dummy_file)
+
+    def test_no_legacy_v1_modules_imported_in_app(self):
+        """Confirm no module in app/ imports any deleted legacy v1 module."""
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        app_dir = repo_root / "app"
+        legacy_prefixes = (
+            "app.pipeline",
+            "app.segment_pipeline",
+            "app.mixing",
+            "app.timing",
+            "app.manifest",
+        )
+        for py_file in app_dir.rglob("*.py"):
+            imported = get_imports_from_file(py_file)
+            for imp in imported:
+                for prefix in legacy_prefixes:
+                    assert not (imp == prefix or imp.startswith(f"{prefix}.")), (
+                        f"{py_file} imports retired legacy module: {imp}"
+                    )

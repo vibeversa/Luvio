@@ -3,14 +3,10 @@ from typing import NoReturn
 import argparse
 import logging
 import sys
-import asyncio
-import time
 from app.config import load_config
 from app.logging import setup_logging
-from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio, mux_video_and_audio, stretch_audio_to_duration
-from app.pipeline import AudioJobRequest, run_audio_translation_job, PipelineDependencies
+from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio
 from app.progress import ExitCode, format_progress
-from app.metrics import summarize_job
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,13 +26,10 @@ Examples:
 
   Re-running starting from translation stage (discarding TTS, mix, render):
     python -m app.cli --input video.mp4 --output dubbed.mp4 --resume --force-stage TRANSLATED
-
-  Fast live-translate preview:
-    python -m app.cli --input video.mp4 --output dubbed.mp4 --mode fast
 """
 
     parser = argparse.ArgumentParser(
-        description="YouTube Video Dubbing Studio (V2 Pipeline & Fast Live Preview)\n"
+        description="YouTube Video Dubbing Studio\n"
                     "Automated speech-to-speech dubbing into Persian (Farsi) and other languages.",
         epilog=epilog_text,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -66,22 +59,16 @@ Examples:
         help="Do not open browser automatically when launching studio"
     )
 
-    pipe_group = parser.add_argument_group("Pipeline & Execution Options")
-    pipe_group.add_argument(
-        "--mode", choices=("fast", "studio"), default="studio",
-        help="Pipeline execution mode (default: studio):\n"
-             "  studio: Segmented quality pipeline (STT -> Translate -> TTS -> Align -> Mix -> Mux)\n"
-             "  fast:   Live-translate streaming preview + global stretch"
-    )
-    pipe_group.add_argument(
+    job_group = parser.add_argument_group("Job Management & Execution Options")
+    job_group.add_argument(
         "--job-dir", type=Path, default=None,
         help="Durable job directory for manifest and cached stage artifacts (default: <output>.job)"
     )
-    pipe_group.add_argument(
+    job_group.add_argument(
         "--resume", action="store_true",
         help="Resume an existing job from its last completed stage (reuses cached artifacts)"
     )
-    pipe_group.add_argument(
+    job_group.add_argument(
         "--force-stage", default=None,
         help="Re-run from this stage onwards (e.g. TRANSLATED, TTS_PARTIAL, MIXED);\n"
              "drops this stage and all subsequent stages from the manifest cache"
@@ -242,84 +229,10 @@ def main():
             print("Error: Input duration exceeds maximum allowed", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
 
-        if args.mode == "studio":
-            _run_studio_mode(args, config, ffmpeg_path, media_info)
-            print("Done.")
-            sys.exit(ExitCode.SUCCESS)
-        
-        temp_audio_path = args.output.with_suffix('.dub.wav.tmp')
-        final_audio_path = args.output.with_suffix('.dub.wav')
-        stretched_audio_path = args.output.with_suffix('.dub.stretched.wav')
-        
-        try:
-            active_keys = args.api_keys if args.api_keys else config.google_api_keys
-            print(format_progress(3, 5, "Translating with Gemini"))
-            request = AudioJobRequest(
-                input_path=args.input,
-                output_wav_path=temp_audio_path,
-                api_key=active_keys,
-                max_duration_seconds=config.max_duration_seconds,
-                chunk_ms=config.chunk_ms
-            )
-            
-            deps = PipelineDependencies(
-                ffmpeg_path=ffmpeg_path,
-                gemini_model=config.gemini_model,
-                target_language=config.target_language,
-            )
-            job_start = time.monotonic()
-            result = asyncio.run(run_audio_translation_job(request, deps))
-            job_seconds = time.monotonic() - job_start
-            summary = summarize_job(result, wall_clock_seconds=job_seconds)
-            logging.getLogger("app").info(
-                "translation complete: chunks_sent=%s chunks_received=%s "
-                "input_bytes=%s output_bytes=%s rtf=%.2f wall_clock=%.1fs",
-                summary.get("chunks_sent"), summary.get("chunks_received"),
-                summary.get("input_bytes"), summary.get("output_bytes"),
-                summary.get("rtf", 0.0), summary.get("wall_clock_seconds", job_seconds),
-            )
-            
-            temp_audio_path.rename(final_audio_path)
-            
-            print(format_progress(4, 5, "Finalizing Persian audio"))
+        _run_studio_mode(args, config, ffmpeg_path, media_info)
+        print("Done.")
+        sys.exit(ExitCode.SUCCESS)
 
-            # Time-stretch the dubbed audio to match the original video's
-            # duration exactly (global sync fix — corrects overall length
-            # drift; does not correct mid-video sentence-level drift).
-            stretch_audio_to_duration(
-                ffmpeg_path=ffmpeg_path,
-                input_audio_path=final_audio_path,
-                target_duration_seconds=media_info.duration_seconds,
-                output_audio_path=stretched_audio_path,
-            )
-            
-            print(format_progress(5, 5, "Muxing video"))
-            mux_video_and_audio(
-                ffmpeg_path=ffmpeg_path,
-                input_video_path=args.input,
-                dubbed_audio_path=stretched_audio_path,
-                output_path=args.output,
-                audio_bitrate=config.output_audio_bitrate
-            )
-            
-            if final_audio_path.exists():
-                final_audio_path.unlink()
-            if stretched_audio_path.exists():
-                stretched_audio_path.unlink()
-            
-            print("Done.")
-            sys.exit(ExitCode.SUCCESS)
-            
-        except Exception as e:
-            if temp_audio_path.exists():
-                temp_audio_path.unlink()
-            if final_audio_path.exists():
-                final_audio_path.unlink()
-            if stretched_audio_path.exists():
-                stretched_audio_path.unlink()
-            
-            _exit_for_error(e)
-    
     except SystemExit:
         raise
     except Exception as e:
