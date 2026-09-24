@@ -28,12 +28,24 @@ _ARABIC_TO_PERSIAN = str.maketrans(
         "\u064a": "\u06cc",  # Arabic Yeh -> Persian Yeh
         "\u0643": "\u06a9",  # Arabic Kaf -> Persian Keh
         "\u0629": "\u0647",  # Teh Marbuta -> Heh
+        "\u0649": "\u06cc",  # Alef Maksura -> Persian Yeh
+        "\u06c0": "\u0647",  # Heh with Yeh above -> Heh
+        "\u0624": "\u0648",  # Waw with Hamza -> Waw
+        "\u0626": "\u06cc",  # Yeh with Hamza -> Yeh
+        "\u0625": "\u0627",  # Alef with Hamza below -> Alef
+        "\u0623": "\u0627",  # Alef with Hamza above -> Alef
     }
 )
+
+# Invisible formatting characters (ZWNJ, ZWJ, BOM, LRM, RLM, etc.)
+# STT models emit words without ZWNJ (e.g. 'میکنیم' vs 'می‌کنیم'),
+# so stripping these ensures accurate lexical alignment.
+_ZERO_WIDTH_CHARS = re.compile(r"[\u200b-\u200f\ufeff\u00ad]")
 
 
 def normalize_token(tok: str) -> str:
     tok = strip_diacritics(tok)
+    tok = _ZERO_WIDTH_CHARS.sub("", tok)
     tok = unicodedata.normalize("NFKC", tok.strip().lower())
     tok = tok.translate(_ARABIC_TO_PERSIAN)
     tok = re.sub(r"^[\W_]+|[\W_]+$", "", tok)

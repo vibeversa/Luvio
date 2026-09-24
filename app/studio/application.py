@@ -517,6 +517,18 @@ class StudioApplication:
                 seg_wav.unlink()
             except OSError:
                 pass
+        target_tr = job_dir / "alignment" / "target-transcript.json"
+        if target_tr.exists():
+            try:
+                target_tr.unlink()
+            except OSError:
+                pass
+        comb_wav = job_dir / "alignment" / "combined.wav"
+        if comb_wav.exists():
+            try:
+                comb_wav.unlink()
+            except OSError:
+                pass
 
         # Invalidate downstream stages so pipeline progression triggers re-synthesis of the invalid chunk
         manifest_file = job_dir / "manifest.json"
@@ -744,6 +756,32 @@ class StudioApplication:
             raise FileNotFoundError(f"Job {job_id} manifest not found")
 
         manifest = v2manifest.load_manifest(job_dir)
+        # If resuming a job that failed at ALIGNED stage due to low alignment confidence,
+        # register manual overrides for the flagged segments so resuming continues past the gate.
+        if manifest.status == "FAILED" and manifest.failed_stage == "ALIGNED" and manifest.error:
+            matches = re.findall(r"([A-Za-z0-9_]+)\((\d+(?:\.\d+)?)\)", manifest.error)
+            existing_overrides = {
+                ov.get("segment_id")
+                for ov in getattr(manifest, "manual_overrides", [])
+                if ov.get("stage") == "ALIGNED"
+            }
+            for seg_id, conf_str in matches:
+                if seg_id not in existing_overrides:
+                    try:
+                        c_val = float(conf_str)
+                    except ValueError:
+                        c_val = None
+                    v2manifest.add_manual_override(
+                        job_dir=job_dir,
+                        stage="ALIGNED",
+                        segment_id=seg_id,
+                        original_confidence=c_val,
+                        approved_by="user",
+                        reason="Resumed job past alignment quality check",
+                    )
+            # Reload manifest to reflect recorded overrides
+            manifest = v2manifest.load_manifest(job_dir)
+
         # Reset paused/failed/cancelled states before restarting
         if manifest.status in ("PAUSED", "FAILED", "CANCELLED"):
             if not manifest.completed_stages:

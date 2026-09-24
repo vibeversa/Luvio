@@ -310,6 +310,7 @@ async def run_studio_job(
     """
     from app.alignment.matcher import align_segments, apply_alignment
     from app.alignment.transcriber import (
+        load_target_transcript,
         save_target_transcript,
         transcribe_target_audio,
     )
@@ -561,10 +562,20 @@ async def run_studio_job(
         chunks = plan_chunks(ctx.project.segments)
         chunk_paths = [job_dir / "tts" / chunk_filename(c.chunk_id) for c in chunks]
         combined = segment_audio.concat_wavs(chunk_paths, job_dir / "alignment" / "combined.wav")
-        words = await transcribe_target_audio(
-            combined, language=ctx.target_language, provider=ctx.target_transcriber
-        )
-        save_target_transcript(words, job_dir / "alignment" / "target-transcript.json")
+        target_tr_file = job_dir / "alignment" / "target-transcript.json"
+        words = None
+        if target_tr_file.is_file() and target_tr_file.stat().st_size > 10:
+            try:
+                words = load_target_transcript(target_tr_file)
+            except Exception as exc:
+                logger.warning("Could not load cached target transcript: %s", exc)
+                words = None
+
+        if not words:
+            words = await transcribe_target_audio(
+                combined, language=ctx.target_language, provider=ctx.target_transcriber
+            )
+            save_target_transcript(words, target_tr_file)
         timings = align_segments(
             [(s.id, s.target_text or "") for s in ctx.project.segments], words
         )

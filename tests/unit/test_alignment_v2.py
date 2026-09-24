@@ -55,6 +55,20 @@ def test_normalize_persian_variants():
     assert tokenize("  a  b ") == ["a", "b"]
 
 
+def test_normalize_persian_zwnj_and_variants():
+    assert normalize_token("می‌کنیم") == normalize_token("میکنیم")
+    assert normalize_token("همین‌جا") == normalize_token("همینجا")
+    assert normalize_token("کتاب‌ها") == normalize_token("کتابها")
+    assert normalize_token("موسیٰ") == normalize_token("موسی")
+
+
+def test_persian_zwnj_alignment_high_confidence():
+    texts = [("S0118", "بعد اینجا اونو ارسال می‌کنیم و همین‌جا اونو تایید می‌کنیم")]
+    words = _words(["بعد", "اینجا", "اون", "رو", "ارسال", "میکنیم", "و", "همینجا", "اون", "رو", "تایید", "میکنیم"])
+    timings = align_segments(texts, words)
+    assert timings[0].confidence > 0.60
+
+
 def test_exact_match_recovers_timings():
     texts = [("S0001", "hello world"), ("S0002", "good night")]
     words = _words(["hello", "world", "good", "night"])

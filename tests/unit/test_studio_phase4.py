@@ -433,3 +433,32 @@ class TestStudioServerPhase4:
             assert data["impact"]["segment_id"] == "s1"
             assert data["impact"]["quota_cost"] == 1
 
+    def test_resume_auto_overrides_alignment_quality_error(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "job_resume_ov"
+        _create_sample_project(job_dir, "job_resume_ov")
+
+        dummy_video = job_dir / "source.mp4"
+        dummy_video.write_bytes(b"\x00" * 1024)
+
+        manifest = v2manifest.load_manifest(job_dir)
+        manifest.input_path = str(dummy_video)
+        manifest.status = "FAILED"
+        manifest.failed_stage = "ALIGNED"
+        manifest.completed_stages = ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL"]
+        manifest.error = "[ALIGNMENT_QUALITY_ERROR] Low-confidence target alignment for: s2(0.28)"
+        v2manifest.save_manifest(job_dir, manifest)
+
+        with patch.object(app, "start_job", return_value={"status": "running"}):
+            # Call resume endpoint
+            url = f"{base_url}/api/jobs/job_resume_ov/resume"
+            req = urllib.request.Request(url, data=b"{}", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 202
+
+        # Check persisted manual override in manifest
+        disk_manifest = v2manifest.load_manifest(job_dir)
+        assert len(disk_manifest.manual_overrides) == 1
+        assert disk_manifest.manual_overrides[0]["segment_id"] == "s2"
+        assert disk_manifest.manual_overrides[0]["original_confidence"] == pytest.approx(0.28, 0.01)
+
