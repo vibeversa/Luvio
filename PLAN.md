@@ -79,7 +79,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
 
 ## Phase 2 — Test Suite Hardening
 
-- [ ] **2.1 Add `tests/conftest.py` for environment isolation**
+- [x] **2.1 Add `tests/conftest.py` for environment isolation**
   Currently `pytest -m "not integration"` produces 12 failures + 19 errors
   without `GOOGLE_API_KEY` set in the environment (confirmed by running it);
   with a dummy key set, all 351 tests pass. There is no `conftest.py`
@@ -89,7 +89,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   `os.environ` with a safe default `GOOGLE_API_KEY` for unit tests, or
   refactor call sites to pass `env=` explicitly. **Size: S–M.**
 
-- [ ] **2.2 Add a real subprocess-path test for `DemucsVocalSeparator.separate()`**
+- [x] **2.2 Add a real subprocess-path test for `DemucsVocalSeparator.separate()`**
   `tests/unit/test_vocal_separation.py` only exercises the
   `is_available()==False` passthrough and the cached-file shortcut — never
   the actual `run_tracked` subprocess call, which is exactly why 1.1 shipped
@@ -97,7 +97,7 @@ rough effort/risk size (S/M/L) to help with sequencing.
   (or the underlying `Popen`) to exercise the real call path and asserts on
   the arguments passed. **Size: S.**
 
-- [ ] **2.3 Add a cancellation-during-ffmpeg-stage test**
+- [x] **2.3 Add a cancellation-during-ffmpeg-stage test**
   No current test proves that cancelling a job mid-stage (`SOURCE_READY`,
   `MIXED`, `RENDERED`) actually stops the underlying ffmpeg process — it
   currently doesn't, for the untracked call sites (see 3.1). **Fix:** write
@@ -105,13 +105,13 @@ rough effort/risk size (S/M/L) to help with sequencing.
   meaningfully once 3.1 is fixed, and passing after. **Size: S** (test now),
   depends on 3.1 for it to pass.
 
-- [ ] **2.4 Add an architectural-boundary test**
+- [x] **2.4 Add an architectural-boundary test**
   Assert via import-graph/AST inspection that `app/cli.py` and
   `app/studio/server.py` never import `app.orchestration.runner` directly —
   this boundary is currently honored (verified by hand) but nothing enforces
   it going forward. **Size: S.**
 
-- [ ] **2.5 Wire a linter into CI**
+- [x] **2.5 Wire a linter into CI**
   Add `ruff check --select F` (or `pyflakes`) as a CI step / pre-commit hook
   so classes of bugs like 1.2/1.3 are caught before merge going forward.
   **Size: S.**

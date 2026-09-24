@@ -202,3 +202,103 @@ class TestStudioApplicationCancellation:
                 loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
             except Exception:
                 pass
+
+    def test_cancellation_during_ffmpeg_stage_demonstrates_untracked_gap(self, tmp_path: Path):
+        """Demonstrate that job cancellation during an untracked FFmpeg stage does not stop the child process.
+
+        KNOWN GAP (to be resolved in Phase 3, item 3.1):
+        FFmpeg/FFprobe call sites in app/media/extract.py (extract_source_audio),
+        app/ffmpeg.py (probe_media, mux_video_and_audio), and app/media/probe.py
+        use raw subprocess.run(...) rather than SubprocessManager.run_tracked.
+        Because these subprocesses are never registered in SubprocessManager._active_procs,
+        invoking StudioApplication.cancel_job() terminates 0 subprocesses and has no
+        effect on the running FFmpeg process.
+
+        This test reflects current reality: the subprocess continues running despite
+        job cancellation. Once Phase 3 item 3.1 routes all FFmpeg subprocesses through
+        SubprocessManager.run_tracked, this test will prove that cancellation terminates
+        the underlying subprocess promptly.
+        """
+        import threading
+        from unittest.mock import patch
+        from app.media.extract import extract_source_audio
+
+        app = StudioApplication(base_dir=tmp_path)
+        job_id = "job_ffmpeg_untracked_gap"
+        job_dir = tmp_path / "jobs" / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        input_file = tmp_path / "input.mp4"
+        input_file.write_bytes(b"dummy-video-data")
+        out_audio = job_dir / "source" / "audio.wav"
+
+        manifest = v2manifest.JobManifest(
+            job_id=job_id,
+            input_path=str(input_file),
+            status="SOURCE_READY",
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+
+        token = CancellationToken()
+        app._cancel_tokens[job_id] = token
+
+        proc_started = threading.Event()
+        proc_holder: list[subprocess.Popen] = []
+
+        def fake_subprocess_run(cmd, *args, **kwargs):
+            # Simulates the actual subprocess call site in app/media/extract.py line 44:
+            # result = subprocess.run(cmd, capture_output=True, text=True)
+            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+            proc_holder.append(p)
+            proc_started.set()
+            p.wait()
+            out_audio.write_bytes(b"RIFF dummy")
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+        def run_extract_in_thread():
+            tok_job = current_job_id.set(job_id)
+            tok_cancel = current_cancel_token.set(token)
+            try:
+                extract_source_audio(input_file, out_audio)
+            except Exception:
+                pass
+            finally:
+                current_job_id.reset(tok_job)
+                current_cancel_token.reset(tok_cancel)
+
+        with patch("app.media.extract.find_ffmpeg", return_value=Path("ffmpeg")), \
+             patch("app.media.extract.subprocess.run", side_effect=fake_subprocess_run):
+            t = threading.Thread(target=run_extract_in_thread)
+            t.start()
+
+            try:
+                # Wait until the child process is actively running inside extract_source_audio
+                assert proc_started.wait(timeout=3.0), "Subprocess failed to start in time"
+                proc = proc_holder[0]
+
+                # Check SubprocessManager: the process is NOT registered
+                active_procs = SubprocessManager.get_processes(job_id)
+                assert len(active_procs) == 0, (
+                    "Untracked subprocess should not be registered in SubprocessManager"
+                )
+
+                # Cancel the job through StudioApplication
+                cancelled = app.cancel_job(job_id)
+                assert cancelled is True
+
+                # Give cancellation logic a moment
+                time.sleep(0.2)
+
+                # DEMONSTRATION OF CURRENT GAP:
+                # The subprocess is STILL running because cancel_job had no way to track
+                # or terminate it (it was launched via raw subprocess.run).
+                assert proc.poll() is None, (
+                    "Known gap: subprocess is still alive because it was not tracked "
+                    "by SubprocessManager"
+                )
+            finally:
+                if proc_holder and proc_holder[0].poll() is None:
+                    proc_holder[0].kill()
+                    proc_holder[0].wait(timeout=2.0)
+                t.join(timeout=3.0)
+
