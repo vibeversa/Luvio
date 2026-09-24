@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from app.domain.models import VoiceProfile
+from app.keys import ApiKeyPool
 
 logger = logging.getLogger("app.content_classifier")
 
@@ -296,7 +298,6 @@ def classify_content_gemini(
     from google import genai
     from google.genai import types
     from app.errors import is_429_or_quota_error
-    from app.keys import ApiKeyPool
 
     key_pool = ApiKeyPool.ensure(api_key)
 

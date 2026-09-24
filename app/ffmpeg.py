@@ -1,10 +1,9 @@
 from pathlib import Path
 import subprocess
-from typing import Optional
 import json
 import shutil
 from app.models import MediaInfo
-from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError, FFmpegError, MuxError
+from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError, MuxError
 
 
 def find_ffmpeg() -> Path:

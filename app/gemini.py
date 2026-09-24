@@ -9,7 +9,7 @@ from app.keys import ApiKeyPool
 from app.models import TranslationStats
 from app.errors import (
     AuthenticationError, InvalidModelError, RateLimitError,
-    QuotaExceededError, SessionError, ConnectionError,
+    QuotaExceededError, ConnectionError,
     InvalidAudioError, GeminiError
 )
 

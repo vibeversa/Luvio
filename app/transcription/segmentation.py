@@ -102,7 +102,6 @@ def build_segments(
     )
 
     def push_word(w: WordTimestamp) -> None:
-        nonlocal cur
         if not cur.words:
             cur.start_ms = w.start_ms
             cur.speaker = w.speaker

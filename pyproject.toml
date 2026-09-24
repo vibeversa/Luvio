@@ -16,6 +16,9 @@ dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
 ]
+demucs = [
+    "demucs>=4.0.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

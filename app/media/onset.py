@@ -12,7 +12,6 @@ import logging
 import struct
 import wave
 from pathlib import Path
-from typing import Any
 
 from app.domain.models import DubbingProject, WordTimestamp
 

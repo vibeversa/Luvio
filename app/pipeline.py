@@ -1,4 +1,3 @@
-import asyncio
 import tempfile
 import os
 from pathlib import Path
@@ -9,10 +8,7 @@ from app.ffmpeg import probe_media, require_audio, find_ffmpeg
 from app.audio import calculate_chunk_bytes, iter_pcm_chunks
 from app.wav import WavWriter
 from app.gemini import GeminiTranslator
-from app.errors import (
-    InputMediaError, DurationExceededError, 
-    FFmpegError, GeminiError, OutputError
-)
+from app.errors import InputMediaError, DurationExceededError
 from dataclasses import dataclass
 
 

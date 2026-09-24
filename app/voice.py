@@ -9,14 +9,12 @@ Provides:
 
 from __future__ import annotations
 
-import json
 import logging
-import math
 import struct
 import wave
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from app.domain.models import (
     DEFAULT_FEMALE_VOICE_PROFILE,
@@ -24,6 +22,7 @@ from app.domain.models import (
     VoiceProfile,
 )
 from app.errors import ConfigurationError
+from app.keys import ApiKeyPool
 
 logger = logging.getLogger("app.voice")
 
@@ -274,7 +273,6 @@ def detect_speaker_voice_gemini(
     from google import genai
     from google.genai import types
     from app.errors import is_429_or_quota_error
-    from app.keys import ApiKeyPool
 
     key_pool = ApiKeyPool.ensure(api_key)
 

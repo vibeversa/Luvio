@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 import mimetypes
-import os
 import queue
 import re
 import subprocess
@@ -722,10 +721,10 @@ def run_studio_server(
     server_thread.start()
 
     url = f"http://127.0.0.1:{port}"
-    print(f"\n=======================================================")
+    print("\n=======================================================")
     print(f"  [Studio] youtube-dub Local Web Studio running at: {url}")
-    print(f"  Press Ctrl+C to stop.")
-    print(f"=======================================================\n")
+    print("  Press Ctrl+C to stop.")
+    print("=======================================================\n")
 
     if open_browser:
         try:

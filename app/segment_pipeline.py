@@ -17,7 +17,7 @@ from typing import Protocol
 
 from app.dubbing import DubbingProject, DubbingSegment
 from app.errors import InputMediaError, OutputError
-from app.manifest import cache_key, is_stage_complete, mark_stage_complete
+from app.manifest import cache_key
 from app.mixing import assemble_dialogue_track, attenuate_pcm, mix_dialogue_with_bed, write_mono_s16_wav
 from app.timing import TimingPlan, plan_segment
 
@@ -187,7 +187,7 @@ def stretch_segment_wavs(
     Segments needing regeneration or with ratio==1 are copied unchanged
     (caller decides whether to block on the QA warnings).
     """
-    from app.ffmpeg import _build_atempo_chain, probe_media
+    from app.ffmpeg import _build_atempo_chain
     import subprocess
 
     work_dir.mkdir(parents=True, exist_ok=True)

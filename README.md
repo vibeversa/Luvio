@@ -4,7 +4,7 @@ A Python CLI tool that dubs MP4 videos by translating the audio to Persian using
 
 ## Prerequisites
 
-- Python 3.8+
+- Python 3.11+
 - FFmpeg installed and available in PATH
 - Google API key with access to Gemini Live Translation
 
@@ -12,14 +12,15 @@ A Python CLI tool that dubs MP4 videos by translating the audio to Persian using
 
 - Linux
 - macOS
-- Windows (with Git Bash or similar POSIX environment)
+- Windows (with Git Bash, PowerShell, or command prompt)
 
 ## Installation
 
 1. Clone the repository
 2. Install the package in editable mode: `pip install -e .`
 3. Install dev dependencies: `pip install -e ".[dev]"` (this adds pytest and pytest-asyncio)
-4. Set up your Google API key (see below)
+4. (Optional) Install Demucs for vocal isolation: `pip install -e ".[demucs]"`
+5. Set up your Google API key (see below)
 
 ## Environment Configuration
 
@@ -101,9 +102,8 @@ python dub.py --input video.mp4 --output dubbed.mp4 --mode fast
 Notes:
 - The default `--mode` is `studio`, which runs the full segmented pipeline (STT → translate → TTS → align → mix → mux).
 - `--mode fast` is a live-stream preview path that translates in a continuous stream and applies a single global audio stretch.
-- The background bed is the attenuated original mix (`--bed-db`, default `-28.0`). True dialogue/background stem separation is future work.
-- The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running resumes completed stages (stage = complete only if its artifact exists on disk).
-- The real TTS voice is implemented via `SegmentTTS.synthesize()` in `app/segment_pipeline.py`; the old `--tts tone` stand-in is no longer available.
+- By default the background bed is the attenuated original mix (`--bed-db`, default `-28.0`). Neural vocal stem separation is supported via Demucs (`--vocal-removal demucs` or `--vocal-removal auto`).
+- The job dir holds `manifest.json` + `project.json` + `timing.json` + `tts/` + `dialogue.wav`/`mixed.wav`; re-running with `--resume` resumes from the last completed stage (stages reuse cached artifacts on disk).
 
 ## Expected Output
 
@@ -128,7 +128,7 @@ Done.
 - English to Persian only
 - No perfect synchronization guarantee
 - No voice cloning
-- No resume after session loss
+- Resuming interrupted jobs is available in `--mode studio` (not supported in `--mode fast` preview)
 
 ## Error Behavior
 

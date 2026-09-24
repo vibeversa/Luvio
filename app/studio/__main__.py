@@ -1,7 +1,6 @@
 """Main entry point for running the Web Studio UI server directly: python -m app.studio"""
 
 import argparse
-import sys
 from pathlib import Path
 
 from app.studio.server import run_studio_server

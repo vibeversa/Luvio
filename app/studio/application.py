@@ -12,7 +12,7 @@ import logging
 import queue
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -36,7 +36,7 @@ from app.orchestration.runner import (
     save_project,
     StudioContext,
 )
-from app.util.process_manager import CancellationToken, JobCancelledError, SubprocessManager
+from app.util.process_manager import CancellationToken, SubprocessManager
 
 logger = logging.getLogger("app.studio.application")
 

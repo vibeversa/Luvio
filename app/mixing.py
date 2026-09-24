@@ -15,7 +15,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.errors import FFmpegError, InputMediaError, MuxError
+from app.errors import InputMediaError, MuxError
 from app.timing import TimingPlan
 
 
@@ -80,8 +80,6 @@ def assemble_dialogue_track(
 
 
 def attenuate_pcm(pcm: bytes, db: float) -> bytes:
-    import math
-
     gain = 10.0 ** (db / 20.0)
     count = len(pcm) // 2
     samples = struct.unpack(f"<{count}h", pcm[: count * 2])

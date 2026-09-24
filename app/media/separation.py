@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,11 +43,10 @@ class DemucsVocalSeparator:
 
     def is_available(self) -> bool:
         """Check if Demucs is installed in python or as CLI."""
-        try:
-            import demucs  # noqa: F401
+        import importlib.util
+
+        if importlib.util.find_spec("demucs") is not None:
             return True
-        except ImportError:
-            pass
         return shutil.which("demucs") is not None
 
     def separate(self, audio_path: Path, out_dir: Path) -> SeparationResult:

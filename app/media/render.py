@@ -54,7 +54,7 @@ def metadata_args(
         args += ["-metadata", f"title={title}"]
     tag = audio_language_tag(audio_language)
     if tag:
-        args += [f"-metadata:s:a:0", f"language={tag}"]
+        args += ["-metadata:s:a:0", f"language={tag}"]
     return args
 
 

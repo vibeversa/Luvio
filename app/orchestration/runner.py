@@ -15,23 +15,27 @@ import json
 import logging
 import shutil
 import wave
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.domain.enums import STAGE_ORDER, PipelineState
-from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, VoiceProfile
+from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegment, VoiceProfile
 from app.errors import ConfigurationError
 from app.orchestration import manifest as v2manifest
-from app.util.process_manager import JobCancelledError
+from app.util.process_manager import (
+    JobCancelledError,
+    JobPausedError,
+    current_cancel_token,
+    current_job_id,
+)
 
 logger = logging.getLogger("app.orchestration.runner")
 
 StageFn = Callable[[Path], Awaitable[None]]
 
 from app.voice import (
-    VOICE_PROFILES,
     detect_speaker_voice,
     resolve_voice as _voice_resolve,
 )
@@ -72,13 +76,6 @@ async def run_stages(
     job_id: str | None = None,
 ) -> list[str]:
     """Execute pending stages in order, skipping manifest-completed ones."""
-    from app.util.process_manager import (
-        JobCancelledError,
-        JobPausedError,
-        current_cancel_token,
-        current_job_id,
-    )
-
     tok_cancel = current_cancel_token.set(cancel_token)
     tok_job = current_job_id.set(job_id)
     ran: list[str] = []
@@ -327,7 +324,6 @@ async def run_studio_job(
     from app.media.timing import (
         apply_timings,
         fit_segments_atempo,
-        plan_project,
         regenerate_ids,
         rewrite_ids,
         save_timings,
@@ -374,12 +370,11 @@ async def run_studio_job(
 
     async def h_source_ready(_: Path) -> None:
         info = await run_blocking(validate_source, ctx.input_path)
-        audio = await run_blocking(extract_source_audio, ctx.input_path, job_dir / "source" / "audio.wav")
+        audio_path = await run_blocking(extract_source_audio, ctx.input_path, job_dir / "source" / "audio.wav")
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.source_duration_ms = int(info.duration_seconds * 1000)
 
         # Speaker gender detection and voice matching
-        audio_path = job_dir / "source" / "audio.wav"
         if ctx.gender in ("auto", "male", "female"):
             matched_voice = None
             if ctx.gender == "auto":
@@ -867,7 +862,7 @@ async def run_studio_job(
             tail_padding_ms=200,
             merge_gap_ms=600,
         )
-        mixed = await run_blocking(
+        await run_blocking(
             mix_final,
             dialogue, bed, job_dir / "mix" / "mixed.wav",
             windows,

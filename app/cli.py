@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import NoReturn
 import argparse
 import logging
 import sys
@@ -9,7 +10,7 @@ from app.logging import setup_logging
 from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio, mux_video_and_audio, stretch_audio_to_duration
 from app.pipeline import AudioJobRequest, run_audio_translation_job, PipelineDependencies
 from app.progress import ExitCode, format_progress
-from app.metrics import summarize_job, calculate_rtf
+from app.metrics import summarize_job
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -170,7 +171,7 @@ Examples:
     return parser
 
 
-def _exit_for_error(e: Exception) -> "NoReturn":
+def _exit_for_error(e: Exception) -> NoReturn:
     from app.errors import (
         ConfigurationError, InputMediaError, DurationExceededError,
         FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError,
@@ -230,7 +231,7 @@ def main():
         config = load_config()
         setup_logging(config.log_level)
         ffmpeg_path = find_ffmpeg()
-        ffprobe_path = find_ffprobe()
+        find_ffprobe()
         
         # Probe input
         print(format_progress(2, 5, "Probing media"))
@@ -238,7 +239,7 @@ def main():
         require_audio(media_info)
         
         if media_info.duration_seconds > config.max_duration_seconds:
-            print(f"Error: Input duration exceeds maximum allowed", file=sys.stderr)
+            print("Error: Input duration exceeds maximum allowed", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
 
         if args.mode == "studio":
@@ -354,7 +355,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         api_keys=args.api_keys if args.api_keys else config.google_api_keys,
     )
     if args.resume:
-        print(f"Resuming job (completed stages reuse cached artifacts)")
+        print("Resuming job (completed stages reuse cached artifacts)")
     try:
         final = app.run_job_sync(req)
     except Exception as e:
