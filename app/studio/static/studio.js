@@ -1085,6 +1085,17 @@ const jobDisplayId = window.studioDeleteConfirm
 const deleteConfirmMatches = window.studioDeleteConfirm
   ? window.studioDeleteConfirm.deleteConfirmMatches
   : (typed, expected) => typeof typed === "string" && typed === String(expected);
+/* Builds the confirmed delete URL. The server enforces the same exact-match
+   rule independently, so this parameter is what makes the request legal — the
+   client is not asking permission, it is supplying the proof the endpoint
+   demands. Falling back to the same string keeps a missing script from turning
+   every delete into a 400. */
+const deleteUrl = window.studioDeleteConfirm
+  ? window.studioDeleteConfirm.deleteUrl
+  : (jobId, confirmation, action) => {
+      const path = "/api/jobs/" + encodeURIComponent(jobId) + (action ? "/" + action : "");
+      return path + "?confirm=" + encodeURIComponent(confirmation);
+    };
 
 /** Close any open inline confirmation, restoring every touched control. */
 function disarmConfirm() {
@@ -2079,9 +2090,17 @@ async function deleteJob(jobId, confirmation) {
   if (activeJobId === jobId) resetJobView();
 
   try {
-    let res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+    // The confirmation is sent on the wire as well as checked in this function.
+    // The UI gate is for the human; the parameter is for the endpoint, which
+    // cannot tell a deliberate delete from a mis-aimed one.
+    const url = deleteUrl(jobId, confirmation);
+    let res = await fetch(url, { method: "DELETE" });
     if (!res.ok && [404, 405].includes(res.status)) {
-      res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/delete`, { method: "POST" });
+      // Legacy POST alias. The confirmation is re-encoded for that path rather
+      // than appended to `url`: the first "?" already started the query, so
+      // stringing "/delete" onto the end would land inside the confirmation
+      // value and corrupt it.
+      res = await fetch(deleteUrl(jobId, confirmation, "delete"), { method: "POST" });
     }
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

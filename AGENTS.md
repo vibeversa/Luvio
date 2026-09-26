@@ -104,7 +104,9 @@ The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no 
 | `GET /api/jobs/<id>/events` | SSE stage stream (snapshot first, then live events) |
 | `GET /media/<id>/<artifact>` | Artifact streaming with HTTP Range support |
 | `POST /api/jobs` | Start a job |
-| `POST /api/jobs/<id>/{pause,resume,cancel,delete}` | Job lifecycle |
+| `POST /api/jobs/<id>/{pause,resume,cancel}` | Job lifecycle |
+| `POST /api/jobs/<id>/delete?confirm=<id>` | Irreversible — requires confirmation (below) |
+| `DELETE /api/jobs/<id>?confirm=<id>` | Irreversible — requires confirmation (below) |
 | `POST /api/jobs/<id>/segments/<seg>` | Save a translation (invalidates that TTS chunk) |
 | `POST /api/jobs/<id>/segments/<seg>/{override,regenerate}` | Alignment recovery |
 | `GET /api/config` | Non-secret, editable configuration (never exposes API keys) |
@@ -162,6 +164,52 @@ Required practice:
 - A test or script that stubs the network to intercept destructive calls must
   assert that the stub was actually reached. A stub that was never called, or
   that was bypassed, is a silent pass and a future incident.
+
+### HARD RULE: deleting a job requires confirmation at the endpoint
+
+`delete_job()` hard-unlinks the job directory, the source video and the
+rendered output via `Path.unlink()` — no Recycle Bin, no undo. The browser-side
+guard above protects *one* caller (a scripted check in a page). It does not
+protect the endpoint, which is how the original incident actually happened: a
+script sent a bare `DELETE /api/jobs/<id>` and the server deleted the job.
+
+So both delete routes reject the request unless the job id is echoed back
+exactly in the `confirm` query parameter:
+
+- `DELETE /api/jobs/<id>?confirm=<id>`
+- `POST /api/jobs/<id>/delete?confirm=<id>` (the legacy alias the client falls
+  back to — gated identically, or the requirement is bypassable with `-X POST`)
+
+Rules that callers must respect:
+
+- The comparison is strict equality: **no trimming, no case folding, no prefix
+  matching**. `""`, `" "`, `"Demo"`, `"demo_job-42"` and `"Demo_Job-42 "` are all
+  refused. The server side is `delete_confirmation_matches()` in
+  `app/studio/server.py`; the client side is `studio_delete_confirm.js`. They
+  implement the same rule and must not drift, or the server will silently accept
+  confirmations the UI refused.
+- A missing parameter is a `400` with `code: "delete_confirmation_required"`; a
+  wrong one is a `400` with `code: "delete_confirmation_mismatch"`. Both are
+  checked **before** the job is looked up, so an unconfirmed caller cannot use
+  the response to discover which jobs exist.
+- **Cancel is deliberately not gated.** `POST /api/jobs/<id>/cancel` stops the
+  pipeline but leaves every completed stage cached and the job resumable. Do
+  not add friction there; only delete is irreversible.
+- The parameter name is a contract across two languages. `DELETE_CONFIRM_PARAM`
+  (Python) and `CONFIRM_PARAM` (JS) are pinned against each other by
+  `test_param_name_matches_the_client`, because a silent rename on either side
+  breaks every delete.
+- `StudioApplication.delete_job()` itself is **not** gated, on purpose: direct
+  Python callers (tests, tooling) should not need an HTTP round trip. The gate
+  belongs at the edge, in the request handler.
+
+To delete a job programmatically, send the id twice:
+`curl -X DELETE "http://127.0.0.1:8765/api/jobs/<id>?confirm=<id>"` — and
+point it at a throwaway `--job-dir` per the rule above.
+
+Coverage: `tests/unit/test_studio_delete_confirm_server.py` (endpoint, no
+browser) and `tests/unit/test_studio_delete_confirm.py` (the client rule and
+its wiring).
 
 ## Code style
 

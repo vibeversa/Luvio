@@ -335,7 +335,11 @@ class TestStudioServer:
 
         assert job_dir.exists()
 
-        req = urllib.request.Request(f"{base_url}/api/jobs/job_to_delete", method="DELETE")
+        # Delete is irreversible, so the endpoint requires the job id echoed
+        # back in ?confirm=. See test_studio_delete_confirm_server.py.
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs/job_to_delete?confirm=job_to_delete", method="DELETE"
+        )
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
@@ -354,7 +358,7 @@ class TestStudioServer:
         assert job_dir.exists()
 
         req = urllib.request.Request(
-            f"{base_url}/api/jobs/job_post_delete/delete",
+            f"{base_url}/api/jobs/job_post_delete/delete?confirm=job_post_delete",
             data=b"{}",
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -368,10 +372,30 @@ class TestStudioServer:
 
     def test_api_delete_job_not_found(self, studio_server):
         base_url, _, _ = studio_server
-        req = urllib.request.Request(f"{base_url}/api/jobs/nonexistent_123", method="DELETE")
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs/nonexistent_123?confirm=nonexistent_123", method="DELETE"
+        )
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(req)
         assert exc_info.value.code == 404
+
+    def test_api_delete_job_requires_confirmation(self, studio_server):
+        """A bare DELETE is refused outright, before the job is even looked up."""
+        base_url, _, tmp_path = studio_server
+        job_dir = tmp_path / "jobs" / "job_unconfirmed"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        v2manifest.save_manifest(
+            job_dir, v2manifest.JobManifest(job_id="job_unconfirmed", input_path="dummy.mp4")
+        )
+
+        req = urllib.request.Request(f"{base_url}/api/jobs/job_unconfirmed", method="DELETE")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+
+        assert exc_info.value.code == 400
+        body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert body["code"] == "delete_confirmation_required"
+        assert job_dir.exists(), "an unconfirmed delete destroyed the job"
 
 
 class TestStudioConfigEndpoint:

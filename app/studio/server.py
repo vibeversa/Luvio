@@ -31,6 +31,68 @@ UPLOAD_DIR_NAME = "uploads"
 UPLOAD_CHUNK_SIZE = 64 * 1024
 UPLOAD_MAX_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB guard against absurd uploads
 
+# ---- delete confirmation -------------------------------------------------
+#
+# Delete is the only irreversible action the Studio exposes. `delete_job()`
+# hard-unlinks the job directory, the source video and the rendered output via
+# `Path.unlink()`: no Recycle Bin, no undo, and the work it destroys is paid API
+# spend plus manual QA decisions that cannot be reconstructed. The browser-side
+# type-to-confirm panel and scripts/studio_destructive_guard.js both protect
+# *one* caller (a person clicking the button, a scripted check in a browser).
+# Neither protects the endpoint itself, so `curl -X DELETE` or a re-run of the
+# pattern that actually destroyed a real job would still land unguarded.
+#
+# So the endpoint demands proof of intent: the caller must echo the job id
+# back in the `confirm` query parameter. A delete request without it is
+# rejected before the job directory is even looked at, which also means an
+# unconfirmed caller cannot use the response to probe for a job's existence.
+#
+# Cancel is deliberately NOT gated: stopping a pipeline leaves every completed
+# stage cached on disk and the job resumable, so the friction is not warranted.
+DELETE_CONFIRM_PARAM = "confirm"
+
+
+def raw_query_param(query: str, name: str) -> str | None:
+    """Return one query parameter: percent-decoded, but *not* plus-folded.
+
+    `parse_qs`/`parse_qsl` turn "+" into a space. That is the HTML form-data
+    convention and is convenient there, but it means the value received is not
+    necessarily the value sent. For a confirmation this matters less for
+    exploitability than for truthfulness: the rule is an exact echo of a job id
+    the caller already put in the URL, so folding does not let a *different*
+    job be deleted — it makes what the server compares diverge from what the
+    caller believes it wrote, and makes an audit line ambiguous. So "+" is
+    always a literal plus and a space must be written "%20", which is exactly
+    what the client's `encodeURIComponent` emits. One encoding, no ambiguity.
+
+    Returns None when the parameter is absent, and "" when present-but-empty —
+    the two are distinguished because an empty confirmation must be reported as
+    a mismatch, not as a missing field.
+    """
+    for chunk in (query or "").split("&"):
+        if not chunk:
+            continue
+        key, sep, value = chunk.partition("=")
+        if urllib.parse.unquote(key) != name:
+            continue
+        return urllib.parse.unquote(value) if sep else ""
+    return None
+
+
+def delete_confirmation_matches(supplied: str | None, job_id: str) -> bool:
+    """Strict exact-match test for a delete confirmation.
+
+    Mirrors the browser-side rule in
+    `app/studio/static/studio_delete_confirm.js` exactly: no trimming, no case
+    folding, no prefix matching. The two must stay in step, because the client
+    sends what the user typed and the server decides what actually deletes —
+    a server that was looser would silently accept confirmations the UI
+    deliberately refused.
+    """
+    if not isinstance(supplied, str):
+        return False
+    return supplied == job_id
+
 
 def sanitize_upload_filename(raw: str | None) -> str:
     """Return a safe basename for an uploaded file (no directories, no reserved chars)."""
@@ -187,6 +249,60 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return {}
         return json.loads(raw)
 
+    def _require_delete_confirmation(self, job_id: str, query: str) -> bool:
+        """Gate an irreversible delete behind an exact echo of the job id.
+
+        Returns True when the caller may proceed. On refusal it writes the 4xx
+        response itself and returns False, so no delete route can forget to
+        call it before reaching `delete_job()`.
+
+        The check runs before the job is looked up, so a caller that has not
+        confirmed anything learns nothing about which jobs exist.
+        """
+        supplied = raw_query_param(query, DELETE_CONFIRM_PARAM)
+        example = f"{DELETE_CONFIRM_PARAM}=<job id>"
+
+        if supplied is None:
+            self._send_json(
+                {
+                    "error": (
+                        f"Deleting a job is irreversible and requires confirmation. "
+                        f"Send the exact job id in the '{DELETE_CONFIRM_PARAM}' query "
+                        f"parameter, e.g. ?{example}. Job id: {job_id!r}. "
+                        f"Cancel (POST /api/jobs/<id>/cancel) needs no confirmation "
+                        f"because it keeps every completed stage."
+                    ),
+                    "status": int(HTTPStatus.BAD_REQUEST),
+                    "code": "delete_confirmation_required",
+                    "parameter": DELETE_CONFIRM_PARAM,
+                    "expected": job_id,
+                },
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return False
+
+        if not delete_confirmation_matches(supplied, job_id):
+            self._send_json(
+                {
+                    "error": (
+                        f"Delete confirmation does not match. The '{DELETE_CONFIRM_PARAM}' "
+                        f"value must equal the job id character for character — no "
+                        f"trimming, no case folding. Expected {job_id!r}, got {supplied!r}."
+                    ),
+                    "status": int(HTTPStatus.BAD_REQUEST),
+                    "code": "delete_confirmation_mismatch",
+                    "parameter": DELETE_CONFIRM_PARAM,
+                    "expected": job_id,
+                },
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return False
+
+        logger.info(
+            "Delete confirmed for job %r (confirmation verified server-side)", job_id
+        )
+        return True
+
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:8765")
@@ -314,8 +430,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path.startswith("/api/jobs/"):
             parts = [p for p in path.split("/") if p]
-            if len(parts) == 3:  # DELETE /api/jobs/<job_id>
+            if len(parts) == 3:  # DELETE /api/jobs/<job_id>?confirm=<job_id>
                 job_id = parts[2]
+                if not self._require_delete_confirmation(job_id, parsed.query):
+                    return
                 try:
                     deleted_info = self.studio_app.delete_job(job_id)
                     self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})
@@ -421,7 +539,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             if len(parts) == 4 and parts[3] == "delete":
+                # The legacy POST alias for the same irreversible operation.
+                # Gated identically: otherwise the confirmation requirement
+                # would be bypassable with a one-word method change.
                 job_id = parts[2]
+                # parsed.query (the raw string), not the parse_qs dict above:
+                # the confirmation is read with `unquote`, never plus-folded.
+                if not self._require_delete_confirmation(job_id, parsed.query):
+                    return
                 try:
                     deleted_info = self.studio_app.delete_job(job_id)
                     self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})

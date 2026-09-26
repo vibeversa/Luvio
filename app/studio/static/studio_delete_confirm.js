@@ -54,10 +54,41 @@
     return deleteConfirmMatches(typed, expected);
   }
 
+  /**
+   * The query parameter the server requires on a delete request.
+   *
+   * The endpoint enforces the same rule independently of the UI, so the client
+   * has to send it. The name is declared here, on the served side of the wire
+   * contract, and the test suite pins it against DELETE_CONFIRM_PARAM in
+   * app/studio/server.py — a silent rename on either side would make every
+   * delete fail closed, so it must not be able to drift unnoticed.
+   */
+  var CONFIRM_PARAM = "confirm";
+
+  /**
+   * Build the URL for a confirmed delete.
+   *
+   * `encodeURIComponent` writes a space as "%20" and "+" as "%2B", which is
+   * exactly the decoding the server applies: it reads the parameter with
+   * `unquote`, not `unquote_plus`, so the value the server compares is the
+   * value that was sent rather than a form-data interpretation of it.
+   *
+   * @param {string} jobId
+   * @param {string} confirmation the exact text the user typed
+   * @param {string} [action] optional legacy POST alias, e.g. "delete"
+   * @returns {string}
+   */
+  function deleteUrl(jobId, confirmation, action) {
+    var path = "/api/jobs/" + encodeURIComponent(jobId) + (action ? "/" + action : "");
+    return path + "?" + encodeURIComponent(CONFIRM_PARAM) + "=" + encodeURIComponent(confirmation);
+  }
+
   scope.studioDeleteConfirm = {
     jobDisplayId: jobDisplayId,
     deleteConfirmMatches: deleteConfirmMatches,
     canCommitDelete: canCommitDelete,
+    CONFIRM_PARAM: CONFIRM_PARAM,
+    deleteUrl: deleteUrl,
   };
 
   if (typeof module !== "undefined" && module.exports) {

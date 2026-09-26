@@ -211,6 +211,58 @@ def test_no_case_folding_or_trimming_anywhere_in_the_rule() -> None:
         )
 
 
+@requires_node
+def test_delete_url_carries_the_confirmation() -> None:
+    """The client must send what the server now demands, not just check it locally.
+
+    The UI gate protects the person; the `confirm` parameter is what makes the
+    request legal at the endpoint. If the client stopped sending it, every
+    delete would fail closed with a 400 — the user would type the job name and
+    the server would refuse, with nothing in between to explain why.
+    """
+    harness = textwrap.dedent(
+        r"""
+        const confirm = require(process.argv[2]);
+        const jobId = 'Demo_Job-42';
+        const typed = 'Demo_Job-42';
+        console.log(JSON.stringify({
+          param: confirm.CONFIRM_PARAM,
+          url: confirm.deleteUrl(jobId, typed),
+          alias: confirm.deleteUrl(jobId, typed, 'delete'),
+          // A space and a plus must survive the round trip unambiguously.
+          spaced: confirm.deleteUrl('a b', 'a b'),
+          plus: confirm.deleteUrl('a+b', 'a+b'),
+        }));
+        """
+    )
+    # Payload is a dummy: the harness reads no cases, but _run_node always
+    # appends the payload path, and keeping one calling convention avoids the
+    # argv-offset difference between `node -e` and `node script.js`.
+    out = _run_node(harness, str(CONFIRM_JS), _write_payload({}))
+
+    assert out["param"] == "confirm"
+    assert out["url"] == "/api/jobs/Demo_Job-42?confirm=Demo_Job-42"
+    # The alias must put the confirmation on the query string, never after it.
+    assert out["alias"] == "/api/jobs/Demo_Job-42/delete?confirm=Demo_Job-42"
+    # A space is %20 and a plus is %2B, matching the server's `unquote` read.
+    assert out["spaced"] == "/api/jobs/a%20b?confirm=a%20b"
+    assert out["plus"] == "/api/jobs/a%2Bb?confirm=a%2Bb"
+
+
+def test_studio_js_sends_the_confirmation_on_both_routes() -> None:
+    """Both the DELETE and the POST fallback must go through deleteUrl()."""
+    source = STUDIO_JS.read_text(encoding="utf-8")
+    assert "const url = deleteUrl(jobId, confirmation);" in source, (
+        "the delete request does not build a confirmed URL"
+    )
+    assert 'deleteUrl(jobId, confirmation, "delete")' in source, (
+        "the POST fallback does not carry the confirmation"
+    )
+    assert "?confirm=${" not in source, (
+        "a confirmation is appended by hand somewhere; route it through deleteUrl()"
+    )
+
+
 def test_studio_js_delegates_to_the_shared_rule() -> None:
     """studio.js must not carry a second, divergent implementation."""
     source = STUDIO_JS.read_text(encoding="utf-8")
@@ -234,6 +286,8 @@ WIRING_HARNESS = textwrap.dedent(
     const fs = require('fs');
     const src = fs.readFileSync(process.argv[2], 'utf8');
     const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+    // The real rule file, so the URL under test is the one that ships.
+    const rule = require(process.argv[4]);
     const jobId = 'Demo_Job-42';
 
     // Extract just deleteJob's body from the real source, so the test cannot
@@ -246,11 +300,11 @@ WIRING_HARNESS = textwrap.dedent(
     const toasts = [];
     const out = {};
 
-    const deleteConfirmMatches = (typed, expected) =>
-      typeof typed === 'string' && typed === String(expected);
+    const deleteConfirmMatches = rule.deleteConfirmMatches;
 
     const sandbox = {
       deleteConfirmMatches,
+      deleteUrl: rule.deleteUrl,
       activeJobId: null,
       resetJobView: function () { out.resetCalled = true; },
       console: { error: function () { out.errored = true; } },
@@ -292,17 +346,21 @@ def test_delete_request_is_never_issued_for_a_wrong_confirmation() -> None:
         {"why": "wrong-id", "confirmation": "Demo_Job-43"},
         {"why": "undefined", "confirmation": None},
     ]
-    results = _run_node(WIRING_HARNESS, str(STUDIO_JS), _write_payload(cases))
+    results = _run_node(WIRING_HARNESS, str(STUDIO_JS), _write_payload(cases), str(CONFIRM_JS))
 
     for why in ("empty", "whitespace", "partial", "case-shifted", "trailing-space", "wrong-id", "undefined"):
         case = results[why]
         assert case["issued"] == [], f"delete request was issued for a {why} confirmation: {case['issued']}"
         assert case["toasts"], f"a {why} confirmation produced no user-visible refusal"
 
-    # The exact match is the only string that reaches the network.
+    # The exact match is the only string that reaches the network, and it must
+    # arrive carrying the confirmation the server now requires.
     exact = _run_node(
-        WIRING_HARNESS, str(STUDIO_JS), _write_payload([{"why": "exact", "confirmation": JOB_ID}])
+        WIRING_HARNESS,
+        str(STUDIO_JS),
+        _write_payload([{"why": "exact", "confirmation": JOB_ID}]),
+        str(CONFIRM_JS),
     )["exact"]
-    assert exact["issued"] == [f"DELETE /api/jobs/{JOB_ID}"], (
-        f"an exact confirmation should issue exactly one DELETE, got {exact['issued']}"
+    assert exact["issued"] == [f"DELETE /api/jobs/{JOB_ID}?confirm={JOB_ID}"], (
+        f"an exact confirmation should issue exactly one confirmed DELETE, got {exact['issued']}"
     )
