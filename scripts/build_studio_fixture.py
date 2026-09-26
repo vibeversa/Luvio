@@ -1,12 +1,26 @@
 """Build a scratch Studio fixture (running / failed / completed / fresh jobs)
 under a temp base_dir so the UI can be checked against every state without
 touching real project data. Not part of the test suite.
+
+Usage:  python scripts/build_studio_fixture.py <temp-base-dir>
+
+HARD RULE: point this at a throwaway directory. The jobs it builds are meant to
+be deleted, cancelled and clicked through freely — never against real job data.
+See the destructive-action rule in AGENTS.md.
+
+Everything is written through the app's own writers (`save_manifest`,
+`add_manual_override`, `save_project`) and every media artifact is synthesised
+here, so the fixture is self-contained: it does not copy from, or depend on,
+any existing job on disk.
 """
 import json
+import math
 import os
 import shutil
+import struct
 import sys
 import time
+import wave
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -59,14 +73,48 @@ def timing_target(i, src_ms):
     return "accept", int(src_ms * 1.01)
 
 
-def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=90000):
+def write_tone_wav(path, seconds, freq=220.0, rate=8000, cap_seconds=20.0):
+    """Synthesise a real, decodable mono WAV.
+
+    `is_stage_complete()` opens each artifact with `wave.open` and requires
+    nframes > 0, so a placeholder must be a genuine WAV rather than an empty
+    file. A quiet tone is enough: nothing renders it audibly.
+
+    Length is capped because a fixture only has to be structurally valid, and
+    synthesising 30 minutes of audio sample-by-sample is needlessly slow. The
+    sample rate is also low for the same reason.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = max(1, int(min(seconds, cap_seconds) * rate))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        # One period of the tone, tiled to length: no per-sample Python loop.
+        period = max(1, int(rate / freq))
+        cycle = b"".join(
+            struct.pack("<h", int(1200 * math.sin(2 * math.pi * k / period)))
+            for k in range(period)
+        )
+        repeats = n // period + 1
+        w.writeframes((cycle * repeats)[: n * 2])
+
+
+def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=90000,
+          approved_segments=()):
     job_dir = BASE / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
+    # A sample clip is copied INTO the scratch dir so the player has a real
+    # source. The original under videos/ is only ever read.
     src = job_dir.parent.parent / "uploads" / f"{job_id}.mp4"
     src.parent.mkdir(parents=True, exist_ok=True)
     if not src.exists():
-        shutil.copy2(REPO / "videos" / "youtube_short_1.mp4", src)
+        sample = REPO / "videos" / "youtube_short_1.mp4"
+        if sample.is_file():
+            shutil.copy2(sample, src)
+        else:
+            print(f"  note: {sample} not found; {job_id} has no source clip")
 
     m = v2manifest.JobManifest(
         job_id=job_id,
@@ -91,31 +139,60 @@ def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=
     m.artifacts = {"audio": "source/audio.wav"}
     v2manifest.save_manifest(job_dir, m)
 
-    # Write the artifacts each completed stage is verified against, so the
-    # Studio's defensive on-disk check reports them as genuinely complete.
-    def put(rel, src):
-        dst = job_dir / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+    # Synthesise the artifacts each completed stage is verified against, so the
+    # Studio's defensive on-disk check reports them as genuinely complete
+    # without borrowing anything from a real job.
+    dur_s = duration_ms / 1000.0
 
     if "SOURCE_READY" in completed:
-        put("source/audio.wav", REPO / ".dub" / "jobs" / "youtube_short_1" / "source" / "audio.wav")
+        write_tone_wav(job_dir / "source" / "audio.wav", dur_s, 180.0)
     if "TRANSCRIBED" in completed:
-        put("transcript/words.json", REPO / ".dub" / "jobs" / "youtube_short_1" / "transcript" / "words.json")
+        words = job_dir / "transcript" / "words.json"
+        words.parent.mkdir(parents=True, exist_ok=True)
+        step = duration_ms // max(1, len(SRC_EN))
+        words.write_text(
+            json.dumps(
+                {
+                    "words": [
+                        {
+                            "word": w,
+                            "start_ms": i * step + j,
+                            "end_ms": i * step + j + 180,
+                            "speaker_id": "spk_1",
+                        }
+                        for i, text in enumerate(SRC_EN)
+                        for j, w in enumerate(text.split())
+                    ]
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     if "TRANSLATED" in completed:
-        put("translation/translation.json", REPO / ".dub" / "jobs" / "youtube_short_1" / "translation" / "translation.json")
+        tr = job_dir / "translation" / "translation.json"
+        tr.parent.mkdir(parents=True, exist_ok=True)
+        tr.write_text(
+            json.dumps(
+                {f"S{i + 1:04d}": {"target_text": fa, "target_language": "fa"}
+                 for i, fa in enumerate(FA)},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     if "TTS_PARTIAL" in completed:
-        for wav in (REPO / ".dub" / "jobs" / "youtube_short_1" / "tts").glob("*.wav"):
-            put(f"tts/{wav.name}", wav)
+        # One WAV per planned chunk, which is what is_stage_complete() checks.
+        chunk_seconds = max(1.0, dur_s / 4.0)
+        for n in range(1, 5):
+            write_tone_wav(job_dir / "tts" / f"chunk-chunk-{n:03d}.wav", chunk_seconds, 200.0 + n * 20)
     if "ALIGNED" in completed or "TIMED" in completed:
-        for wav in (REPO / ".dub" / "jobs" / "youtube_short_1" / "alignment" / "segments").glob("*.wav"):
-            put(f"alignment/segments/{wav.name}", wav)
+        seg_seconds = max(0.4, dur_s / max(1, len(SRC_EN)))
+        for i in range(len(SRC_EN)):
+            write_tone_wav(job_dir / "alignment" / "segments" / f"S{i + 1:04d}.wav", seg_seconds, 240.0)
     if "MIXED" in completed:
-        put("mix/mixed.wav", REPO / ".dub" / "jobs" / "youtube_short_1" / "mix" / "mixed.wav")
-        put("mix/background.wav", REPO / ".dub" / "jobs" / "youtube_short_1" / "mix" / "background.wav")
-        put("mix/dialogue.wav", REPO / ".dub" / "jobs" / "youtube_short_1" / "mix" / "dialogue.wav")
-    if "RENDERED" in completed or "COMPLETED" in completed:
-        put("output/final.mp4", REPO / "videos" / "youtube_short_3_dubbed_1.mp4")
+        write_tone_wav(job_dir / "mix" / "mixed.wav", dur_s, 200.0)
+        write_tone_wav(job_dir / "mix" / "background.wav", dur_s, 90.0)
+        write_tone_wav(job_dir / "mix" / "dialogue.wav", dur_s * 0.6, 260.0)
 
     if "SEGMENTED" in completed or status in ("FAILED", "COMPLETED"):
         segs = []
@@ -162,11 +239,37 @@ def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=
     tf.parent.mkdir(parents=True, exist_ok=True)
     tf.write_text(json.dumps(timing, indent=2), encoding="utf-8")
 
+    # Manually approved segments, recorded through the app's own override
+    # writer. `classifySegmentFit()` reports any segment with an ALIGNED
+    # override as `approved` regardless of its timing score, which is how the
+    # UI reaches the approved fit state in a fixture.
+    for seg_id in approved_segments:
+        v2manifest.add_manual_override(
+            job_dir,
+            stage="ALIGNED",
+            segment_id=seg_id,
+            original_confidence=0.0,
+            approved_by="fixture",
+            reason="Audited in Studio player — pronunciation acceptable",
+        )
+
     return job_dir
 
 
 # Running: mid-pipeline, currently translating.
 build("pasta_tutorial", "TRANSLATED", ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED"], duration_ms=640000)
+
+# Mixed fit states in one list: a spread of good, tight, approved and overflow
+# rows, so the segment list can be reviewed with every badge and gauge visible.
+# Approved segments deliberately sit on rows that would otherwise be tight or
+# overflow, which is the real-world case — a human overrode a bad auto-fit.
+build(
+    "gauge_showcase",
+    "TIMED",
+    ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL", "ALIGNED", "TIMED"],
+    duration_ms=905000,
+    approved_segments=["S0006", "S0007", "S0008"],
+)
 # Failed at ALIGNED on the real low-confidence gate.
 build(
     "tokyo_streets",
@@ -179,12 +282,23 @@ build(
     ),
     duration_ms=905000,
 )
-# Completed, with a real renderable artifact.
+# Completed, with a real renderable artifact. The finished MP4 is copied from
+# the repo's own sample render (videos/), not from any job directory.
 done = build("keynote_2025", "COMPLETED", [s.value for s in STAGE_ORDER], duration_ms=1820000)
 mf = v2manifest.load_manifest(done)
 mf.artifacts["final"] = "output/final.mp4"
 mf.artifacts["mixed"] = "mix/mixed.wav"
 v2manifest.save_manifest(done, mf)
+_sample_render = REPO / "videos" / "youtube_short_3_dubbed_1.mp4"
+_final_dst = done / "output" / "final.mp4"
+_final_dst.parent.mkdir(parents=True, exist_ok=True)
+if _sample_render.is_file():
+    shutil.copy2(_sample_render, _final_dst)
+else:
+    # RENDERED/COMPLETED are verified against output/final.mp4, so leave a
+    # placeholder rather than claiming a stage complete with no artifact.
+    _final_dst.write_bytes(b"\x00" * 2048)
+    print(f"  note: {_sample_render.name} not found; wrote a placeholder final.mp4")
 # Never started.
 build("startup_pitch", "SOURCE_READY", ["SOURCE_READY"], duration_ms=1240000)
 

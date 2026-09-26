@@ -191,6 +191,7 @@
               <button type="button" class="btn btn-ghost btn-xs" id="btn-filter-flagged">Show flagged only</button>
             </div>
           </div>
+          <p class="filter-hint" id="segments-filter-hint"></p>
           <div class="segment-list" id="segment-list"></div>
         </section>
 
@@ -610,6 +611,10 @@
 
 <script src="/static/waveform.js"></script>
 <script src="/static/timeline.js"></script>
+<!-- The type-to-confirm rule for Delete, served from the app so the tested rule
+     and the shipped rule are the same file. studio.js delegates to it rather
+     than reimplementing the comparison. -->
+<script src="/static/studio_delete_confirm.js"></script>
 <script src="/static/studio.js"></script>
 </body>
 </html>

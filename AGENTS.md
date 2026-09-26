@@ -127,6 +127,42 @@ The UI derives a good/tight/overflow badge from the pipeline's own timing decisi
 - The `tests/` directory is organized as `unit/`, `integration/`, `spike/`, and `manual/`.
 - Ensure the suite is green before committing.
 
+### HARD RULE: never verify destructive actions against real job data
+
+Any manual or scripted verification of a destructive Studio action — **cancel,
+delete, segment regenerate, alignment override** — **must** run against a job
+created in a temporary, throwaway `--job-dir`. It is not acceptable to point one
+at a real job on disk, no matter how the check is framed (screenshot, smoke
+test, click-through, "just confirming the button works").
+
+This is a hard rule, not a guideline. `StudioApplication.delete_job()` hard-
+unlinks the job directory, the source video, and the rendered output via
+`Path.unlink()`, which does **not** go to the Recycle Bin. There is no undo and
+no `.dub.trash` fallback. A real dubbing job represents paid API spend and
+manual QA decisions that cannot be reconstructed.
+
+Required practice:
+
+- Point the server at a scratch directory: `python -m app.studio --job-dir
+  <temp-dir> --port <free-port> --no-browser`. Build the job with
+  `scripts/build_studio_fixture.py <temp-dir>`, which writes through the app's
+  own `save_manifest()` / `save_project()` writers. Delete the scratch
+  directory when finished.
+- **Fail closed, not open.** If a verification needs to intercept destructive
+  requests, use `scripts/studio_destructive_guard.js` — never a hand-rolled
+  `fetch` stub that falls through to the real network on a pattern miss. That
+  exact mistake destroyed a real job: a stub expecting `POST .../cancel` and
+  `POST .../delete` did not match the real `DELETE /api/jobs/<id>`, so the
+  request passed straight through to the server.
+  The guard requires an explicit `expect` list, intercepts what matches, and
+  **throws on anything else before it touches the network**. A destructive
+  request is always either intercepted or refused — `passthrough` is powerless
+  over destructive methods, so a broad pattern cannot smuggle one through.
+  Behaviour is covered by `tests/unit/test_studio_destructive_guard.py`.
+- A test or script that stubs the network to intercept destructive calls must
+  assert that the stub was actually reached. A stub that was never called, or
+  that was bypassed, is a silent pass and a future incident.
+
 ## Code style
 
 - Python project following standard conventions. No explicit linter/formatter config file exists (no `.flake8`, `.prettierrc`, `ruff.toml`, etc.).

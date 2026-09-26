@@ -419,6 +419,12 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("new-job-modal").hidden) closeModal();
+    if (e.key === "Escape") disarmConfirm();
+  });
+  // A click anywhere outside the armed pair disarms it, so the confirmation
+  // never lingers after the user has moved on.
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".is-confirming, .confirm-keep")) disarmConfirm();
   });
   $("new-job-form").addEventListener("submit", submitNewJob);
 
@@ -852,7 +858,22 @@ function renderThumb(job) {
 function renderJobList() {
   const list = $("job-list");
   if (!allJobs.length) {
-    list.innerHTML = '<div class="empty-state">No jobs yet. Create one with “+ New Dubbing Job”.</div>';
+    // A first-run dashboard should say what the tool is for and offer the one
+    // action that matters, rather than reporting an absence in a grey box.
+    list.innerHTML = `
+      <div class="empty-jobs">
+        <div class="empty-jobs-icon">${icon(ICONS.film)}</div>
+        <h3>No dubbing jobs yet</h3>
+        <p>Start a job by pointing the studio at a video. It is transcribed, translated into Persian,
+           dubbed with a neural voice, aligned to the original timing and muxed back into an MP4 —
+           all locally on this machine.</p>
+        <button type="button" class="btn btn-primary btn-lg" data-open-modal>
+          ${icon(ICONS.film)}New Dubbing Job
+        </button>
+        <span class="empty-jobs-hint">Jobs are stored under the job directory and can be resumed at any time.</span>
+      </div>`;
+    // Created after bindEvents() ran, so the delegated opener is wired here.
+    list.querySelectorAll("[data-open-modal]").forEach((b) => b.addEventListener("click", openModal));
     return;
   }
 
@@ -1028,6 +1049,221 @@ function renderMetaChips(job, state) {
 }
 
 /* ---- action buttons: only the actions this backend actually supports */
+
+/**
+ * Inline confirmation for the irreversible job actions.
+ *
+ * A native confirm() cannot be themed and drops light chrome into the middle of
+ * the dark surface, so both actions confirm in place instead. They are not
+ * equally dangerous, so they do not get the same friction:
+ *
+ *   cancel — recoverable. Re-arms its own button for a few seconds; a second
+ *            click commits. Cancelling stops the pipeline but leaves every
+ *            completed stage cached on disk, and the job can be resumed.
+ *
+ *   delete — unrecoverable. `delete_job()` hard-unlinks the job directory, the
+ *            source video and the rendered output; there is no Recycle Bin and
+ *            no undo. A mis-aimed click destroys paid API work and manual QA
+ *            decisions, and no amount of *speed* on the user's part is an
+ *            acceptable defence against that, so the user must type the job's
+ *            exact id first. The browser-side guard in
+ *            scripts/studio_destructive_guard.js covers scripted checks; this
+ *            covers the human clicking the button.
+ */
+
+const CONFIRM_WINDOW_MS = 5000;
+let confirmTimer = null;
+
+/* The type-to-confirm rule itself lives in studio_delete_confirm.js so the
+   suite can test the exact comparison that ships. It is loaded by index.html
+   ahead of this file; these bindings keep the rest of the controller reading
+   naturally, and the .d.ts-free fallback keeps the page working if the script
+   ever fails to load rather than throwing on an undefined global. */
+const jobDisplayId = window.studioDeleteConfirm
+  ? window.studioDeleteConfirm.jobDisplayId
+  : (job) => (job && (job.job_id || basename(job.input_path))) || "";
+const deleteConfirmMatches = window.studioDeleteConfirm
+  ? window.studioDeleteConfirm.deleteConfirmMatches
+  : (typed, expected) => typeof typed === "string" && typed === String(expected);
+
+/** Close any open inline confirmation, restoring every touched control. */
+function disarmConfirm() {
+  if (confirmTimer) { clearTimeout(confirmTimer); confirmTimer = null; }
+  document.querySelectorAll(".is-confirming").forEach((btn) => {
+    btn.classList.remove("is-confirming");
+    btn.innerHTML = btn.dataset.idleHtml || btn.innerHTML;
+    btn.title = btn.dataset.idleTitle || "";
+    if (btn.dataset.idleLabel) btn.setAttribute("aria-label", btn.dataset.idleLabel);
+    else btn.removeAttribute("aria-label");
+    delete btn.dataset.idleHtml;
+    delete btn.dataset.idleTitle;
+    delete btn.dataset.idleLabel;
+  });
+  document.querySelectorAll(".confirm-keep").forEach((el) => el.remove());
+  const panel = document.querySelector(".confirm-type-panel");
+  if (panel) panel.remove();
+  const field = document.querySelector(".confirm-type-field");
+  if (field) {
+    field.value = "";
+    field.disabled = true;
+  }
+  const commit = document.querySelector("[data-confirm-commit]");
+  if (commit) commit.disabled = true;
+}
+
+/** The lighter, two-step confirmation used by Cancel. */
+function armConfirm(btn, label, title) {
+  disarmConfirm();
+
+  btn.dataset.idleHtml = btn.innerHTML;
+  btn.dataset.idleTitle = btn.title || "";
+  btn.dataset.idleLabel = btn.getAttribute("aria-label") || "";
+  btn.classList.add("is-confirming");
+  btn.innerHTML = `${icon(ICONS.alert)}${escapeHtml(label)}`;
+  btn.title = title;
+  btn.setAttribute("aria-label", label);
+
+  const keep = document.createElement("button");
+  keep.type = "button";
+  keep.className = "confirm-keep";
+  keep.textContent = "Keep";
+  keep.title = "Dismiss — leave this job untouched";
+  keep.addEventListener("click", disarmConfirm);
+  btn.insertAdjacentElement("afterend", keep);
+
+  confirmTimer = setTimeout(disarmConfirm, CONFIRM_WINDOW_MS);
+  btn.focus();
+}
+
+/** Enable the commit button only on an exact match. */
+function syncDeleteConfirmState(panel) {
+  if (!panel) return;
+  const field = panel.querySelector(".confirm-type-field");
+  const commit = panel.querySelector("[data-confirm-commit]");
+  const hint = panel.querySelector(".confirm-type-hint");
+  if (!field || !commit) return;
+
+  const expected = panel.dataset.confirmExpected || "";
+  const typed = field.value;
+  const matches = deleteConfirmMatches(typed, expected);
+
+  commit.disabled = !matches;
+  field.classList.toggle("is-match", matches);
+  if (hint) {
+    hint.textContent = matches
+      ? "Match confirmed."
+      : `Type ${expected} exactly to enable deletion.`;
+    hint.classList.toggle("is-match", matches);
+  }
+}
+
+/**
+ * The heavier, type-to-confirm panel used by Delete.
+ *
+ * Rendered inline directly under the action row so the identifier, the warning
+ * and the field are all in one place — the user never has to scroll up to find
+ * what to type.
+ */
+function openTypeConfirm(btn, job) {
+  disarmConfirm();
+
+  const expected = jobDisplayId(job);
+  const title = job.job_id || basename(job.input_path);
+  const rows = (currentJob && currentJob.segment_count) || currentSegments.length || 0;
+
+  btn.dataset.idleHtml = btn.innerHTML;
+  btn.dataset.idleTitle = btn.title || "";
+  btn.dataset.idleLabel = btn.getAttribute("aria-label") || "";
+  btn.classList.add("is-confirming");
+  btn.innerHTML = `${icon(ICONS.trash)}Delete`;
+  btn.title = "Type the job name below to enable permanent deletion";
+  btn.setAttribute("aria-label", "Delete job — confirmation required");
+
+  const panel = document.createElement("div");
+  panel.className = "confirm-type-panel";
+  panel.dataset.confirmExpected = expected;
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", "Confirm permanent deletion");
+  panel.innerHTML = `
+    <div class="confirm-type-head">
+      ${icon(ICONS.alert)}
+      <div>
+        <div class="confirm-type-title">This permanently deletes <b>${escapeHtml(title)}</b> and all its files</div>
+        <div class="confirm-type-sub">The source video, the dubbed output, and every transcript, translation,
+          TTS chunk and alignment file. This cannot be undone.</div>
+      </div>
+    </div>
+    <div class="confirm-type-body">
+      <label class="confirm-type-label" for="confirm-type-field-${escapeHtml(expected)}">
+        Type <code class="confirm-type-id">${escapeHtml(expected)}</code> to confirm
+      </label>
+      <div class="confirm-type-row">
+        <input class="input confirm-type-field" id="confirm-type-field-${escapeHtml(expected)}"
+               type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
+               spellcheck="false" placeholder="${escapeHtml(expected)}"
+               aria-describedby="confirm-type-hint-${escapeHtml(expected)}">
+        <button type="button" class="btn" data-confirm-cancel>Keep job</button>
+        <button type="button" class="btn btn-danger" data-confirm-commit disabled>${icon(ICONS.trash)}Delete permanently</button>
+      </div>
+      <div class="confirm-type-hint" id="confirm-type-hint-${escapeHtml(expected)}">Type ${escapeHtml(expected)} exactly to enable deletion.</div>
+    </div>`;
+
+  const host = btn.closest(".job-head-actions") || btn.parentElement;
+  host.appendChild(panel);
+
+  const field = panel.querySelector(".confirm-type-field");
+  const commit = panel.querySelector("[data-confirm-commit]");
+  const cancel = panel.querySelector("[data-confirm-cancel]");
+
+  field.addEventListener("input", () => syncDeleteConfirmState(panel));
+  // Enter in the field commits, but only once the text matches exactly.
+  field.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!commit.disabled) commit.click();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      disarmConfirm();
+    }
+  });
+  cancel.addEventListener("click", disarmConfirm);
+  commit.addEventListener("click", () => {
+    // Re-check at the point of firing, not only in the input handler: the
+    // enabled attribute is a UI affordance, this is the actual gate.
+    if (!deleteConfirmMatches(field.value, expected)) {
+      syncDeleteConfirmState(panel);
+      return;
+    }
+    disarmConfirm();
+    handleJobAction("delete", job, field.value);
+  });
+
+  syncDeleteConfirmState(panel);
+  field.focus();
+}
+
+/** One entry point for every action button in the job header. */
+function onJobActionClick(btn, job) {
+  const action = btn.dataset.action;
+  if (action === "delete") {
+    if (btn.classList.contains("is-confirming")) { btn.focus(); return; }
+    openTypeConfirm(btn, job);
+    return;
+  }
+  if (btn.classList.contains("is-confirming")) {
+    disarmConfirm();
+    handleJobAction(action, job);
+    return;
+  }
+  if (action === "cancel") {
+    armConfirm(btn, "Confirm cancel?",
+      `Cancels \"${job.job_id}\". Completed stages stay cached on disk. Click again to confirm, or press Escape.`);
+    return;
+  }
+  handleJobAction(action, job);
+}
+
 function renderActions(job, state) {
   const jid = encodeURIComponent(job.job_id);
   const btns = [];
@@ -1048,11 +1284,15 @@ function renderActions(job, state) {
     btns.push(`<a class="btn btn-success" data-action="download" href="/media/${jid}/final" download="${escapeHtml(outName)}">${icon(ICONS.download)}Download</a>`);
   }
 
-  btns.push(`<button type="button" class="btn btn-danger" data-action="delete" title="Delete this job and all its files">${icon(ICONS.trash)}</button>`);
+  btns.push(`<button type="button" class="btn btn-danger btn-icon" data-action="delete" aria-label="Delete job" title="Delete this job and all its files">${icon(ICONS.trash)}</button>`);
 
+  // A re-render replaces the buttons, so any armed confirmation goes with them.
+  disarmConfirm();
   $("job-actions").innerHTML = btns.join("");
   $("job-actions").querySelectorAll("[data-action]").forEach((btn) => {
-    btn.addEventListener("click", () => handleJobAction(btn.dataset.action, job));
+    // Keyboard activation (Enter/Space on a focused button) fires `click`, so
+    // the same gate applies however the button was activated.
+    btn.addEventListener("click", () => onJobActionClick(btn, job));
   });
 }
 
@@ -1061,7 +1301,12 @@ function shortStageName(id) {
   return s ? s.short : id;
 }
 
-async function handleJobAction(action, job) {
+/**
+ * @param {string} action
+ * @param {object} job
+ * @param {string} [confirmation] exact user-typed text, required for delete
+ */
+async function handleJobAction(action, job, confirmation) {
   const jid = encodeURIComponent(job.job_id);
   try {
     if (action === "pause") {
@@ -1079,11 +1324,13 @@ async function handleJobAction(action, job) {
       });
       toast(`Re-running from ${shortStageName(job.failed_stage)}`);
     } else if (action === "cancel") {
-      if (!confirm(`Cancel job "${job.job_id}"? Completed stages stay cached on disk.`)) return;
+      // Reached only after the inline confirmation has been armed and clicked.
       await fetch(`/api/jobs/${jid}/cancel`, { method: "POST" });
       toast("Job cancelled");
     } else if (action === "delete") {
-      await deleteJob(job.job_id);
+      // `confirmation` is the exact string typed in the panel, forwarded so
+      // deleteJob() can re-verify it independently of the button's state.
+      await deleteJob(job.job_id, confirmation);
       return;
     }
     pollJobStatus(job.job_id);
@@ -1437,10 +1684,28 @@ async function loadJobSegments(jobId, durationMs) {
   }
 }
 
+/**
+ * What "flagged" means, in one place.
+ *
+ * The chip, the filter toggle and the on-screen definition all read this list,
+ * so the number the user sees can never drift from the rows it filters.
+ */
+const FLAGGED_FIT_KEYS = ["tight", "overflow", "failed"];
+
 function isFlagged(seg) {
   if (activeJobFailedSegmentIds.includes(seg.id)) return true;
   const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
-  return fit.key === "overflow" || fit.key === "tight" || fit.key === "failed";
+  return FLAGGED_FIT_KEYS.includes(fit.key);
+}
+
+/** "tight 2 · overflow 1" for the states actually present in this job. */
+function flaggedBreakdown() {
+  const counts = { tight: 0, overflow: 0, failed: 0 };
+  currentSegments.forEach((seg) => {
+    const key = classifySegmentFit(seg, activeJobFailedSegmentIds).key;
+    if (FLAGGED_FIT_KEYS.includes(key)) counts[key] += 1;
+  });
+  return counts;
 }
 
 function renderSegments() {
@@ -1454,10 +1719,26 @@ function renderSegments() {
   flaggedBadge.hidden = flaggedCount === 0;
   flaggedBadge.textContent = `${flaggedCount} flagged`;
 
+  // Define "flagged" where the chip is, rather than leaving the term to be
+  // guessed from the badge colour.
+  const breakdown = flaggedBreakdown();
+  const parts = FLAGGED_FIT_KEYS.filter((k) => breakdown[k] > 0).map((k) => `${breakdown[k]} ${k}`);
+  const definition = `Flagged = ${FLAGGED_FIT_KEYS.join(" + ")} timing fit`;
+  const hint = $("segments-filter-hint");
+  if (hint) {
+    hint.textContent = flaggedCount
+      ? `${definition} — ${flaggedCount} of ${currentSegments.length} segments: ${parts.join(", ")}.`
+      : "Nothing flagged — every segment is a good or approved fit.";
+  }
+  const filterBtn = $("btn-filter-flagged");
+  filterBtn.title = `${definition}. Toggles between the flagged rows and all ${currentSegments.length} segments.`;
+
   const showFilter = flaggedCount > 0;
   $("btn-filter-flagged").hidden = !showFilter;
   $("btn-filter-flagged").textContent = filterFlaggedOnly ? "Show all" : "Show flagged only";
   $("btn-toggle-expand").textContent = expandAllState ? "Collapse all" : "Expand all";
+  const badge = $("flagged-badge");
+  badge.title = `${definition}. Hover a segment row to see why it was classified that way.`;
 
   const visible = filterFlaggedOnly ? currentSegments.filter(isFlagged) : currentSegments;
   if (!visible.length) {
@@ -1484,6 +1765,24 @@ function renderSegments() {
   list.querySelectorAll(".target-text-editor").forEach((ta) => {
     ta.addEventListener("input", () => onSegmentInput(ta.dataset.seg));
   });
+
+  attachTruncationTooltips(list);
+}
+
+/**
+ * Give a clipped segment preview a native tooltip carrying its full text.
+ *
+ * A tooltip on a row that already shows all of its text is noise, so the title
+ * is only attached where the browser actually ellipsised the string. All the
+ * measurements are read before any are written, so a long job costs one layout
+ * pass rather than one per row.
+ */
+function attachTruncationTooltips(list) {
+  const previews = Array.from(list.querySelectorAll(".segment-preview"));
+  const clipped = previews.map((el) => el.scrollWidth > el.clientWidth + 1);
+  previews.forEach((el, i) => {
+    if (clipped[i]) el.title = el.dataset.fullText || "";
+  });
 }
 
 /**
@@ -1500,17 +1799,38 @@ function confidenceDisplay(seg, fit) {
       text: "—",
       title: "Not scored — this segment was manually approved past the alignment gate",
       muted: true,
+      pct: null,
     };
   }
   const conf = seg.alignment_confidence;
-  if (conf == null) return { text: "—", title: "No alignment confidence recorded yet", muted: true };
+  if (conf == null) return { text: "—", title: "No alignment confidence recorded yet", muted: true, pct: null };
   const pct = Math.round(Number(conf) * 100);
   const low = pct < 50;
   return {
     text: `${pct}%`,
     title: low ? `Alignment confidence ${pct}% — below the 50% gate` : "Alignment confidence",
     muted: false,
+    pct,
   };
+}
+
+/**
+ * A few-pixel bar that restates the confidence number as a proportion, tinted
+ * with the row's own fit colour.
+ *
+ * It augments the percentage rather than replacing it: scanning a long list is
+ * about spotting the outliers (a 0% that should read as alarming next to a
+ * column of 100% bars), not about reading every value. Approved rows render
+ * nothing, because their "—" means not scored rather than zero.
+ */
+function confidenceGauge(seg, fit, conf) {
+  if (conf.muted || conf.pct == null) return "";
+  const width = Math.max(2, Math.min(100, conf.pct));
+  return `<span class="conf-gauge g-${fit.key}" role="img"
+                aria-label="Alignment confidence ${conf.pct} percent, ${fit.label} fit"
+                title="Alignment confidence ${conf.pct}% — ${fit.label} fit: ${fit.reason}">
+            <span class="conf-gauge-fill" style="width:${width}%"></span>
+          </span>`;
 }
 
 function renderSegmentRow(seg) {
@@ -1530,9 +1850,10 @@ function renderSegmentRow(seg) {
         <span class="segment-idx">#${escapeHtml(seg.id)}</span>
         <span class="segment-status-dot ${fit.cls}"></span>
         <span class="segment-time">${escapeHtml(formatClockMs(seg.start_ms))}<span class="arrow">›</span>${escapeHtml(formatClockMs(seg.end_ms))}</span>
-        <span class="segment-preview">${escapeHtml(preview)}</span>
+        <span class="segment-preview" data-full-text="${escapeHtml(preview)}">${escapeHtml(preview)}</span>
         <span class="segment-tail">
           <span class="segment-conf${conf.muted ? " is-muted" : ""}" title="${escapeHtml(conf.title)}">${conf.muted ? escapeHtml(conf.text) : `${icon(ICONS.checkCircle)}${escapeHtml(conf.text)}`}</span>
+          ${confidenceGauge(seg, fit, conf)}
           <span class="badge badge-${fit.key === "failed" ? "failed" : fit.key}">${escapeHtml(fit.label)}</span>
           <span class="chevron">${icon(ICONS.chevron)}</span>
         </span>
@@ -1730,6 +2051,7 @@ function seekToSegment(segId) {
 function resetJobView() {
   if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  disarmConfirm();
   activeJobId = null;
   currentJob = null;
   currentSegments = [];
@@ -1741,9 +2063,18 @@ function resetJobView() {
   renderStepperPlaceholder();
 }
 
-async function deleteJob(jobId) {
-  const msg = `Permanently delete "${jobId}"?\n\nThis erases the source video, the dubbed output, and every intermediate transcript, translation, TTS chunk and alignment file.`;
-  if (!confirm(msg)) return;
+async function deleteJob(jobId, confirmation) {
+  // Defence in depth. The UI gate is the type-to-confirm panel, but this
+  // function is the single funnel for deletion, so it refuses to run at all
+  // unless the caller supplies the exact job id it is about to destroy.
+  // A mistyped or empty string is refused here, whatever the caller believed.
+  if (!deleteConfirmMatches(confirmation, jobId)) {
+    console.error("deleteJob refused: confirmation does not exactly match the job id", {
+      jobId, confirmation,
+    });
+    toast("Delete refused — the typed job name did not match exactly", "error");
+    return;
+  }
 
   if (activeJobId === jobId) resetJobView();
 
