@@ -45,7 +45,7 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 
 #### Voice & TTS options
 
-- **`--voice`** – TTS voice profile ID (default: `fa-narrator-01`). Options: `fa-narrator-01`, `narrator`, `fa-male-01`, `fa-female-01`, `male`, `female`, `puck`, `charon`, `fenrir`, `kore`, `aoede`.
+- **`--voice`** – TTS voice profile ID (default: `fa-narrator-01`). Options: `fa-narrator-01`, `narrator`, `fa-male-01`, `fa-female-01`, `male`, `female`, `puck`, `charon`, `fenrir`, `kore`, `aoede`. A named voice is used exactly as selected; only the narrator default is resolved from `--gender`.
 - **`--gender`** – Speaker gender: `auto` (detect from source audio), `male`, `female`.
 - **`--tts-strategy`** – TTS quota routing: `quality` (best quality), `balanced` (default), `throughput` (speed).
 

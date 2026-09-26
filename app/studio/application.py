@@ -40,6 +40,7 @@ from app.orchestration.runner import (
     StudioContext,
 )
 from app.util.process_manager import CancellationToken, SubprocessManager
+from app.voice import is_generic_voice_request
 
 logger = logging.getLogger("app.studio.application")
 
@@ -891,6 +892,9 @@ class StudioApplication:
             repair_fallbacks=self.config.repair_fallbacks,
             cancel_token=cancel_token,
             job_id=job_id,
+            # A named voice is a choice; only the narrator default defers to
+            # gender detection and content classification.
+            voice_pinned=not is_generic_voice_request(req.voice),
         )
         return base_dir, job_id, ctx
 

@@ -41,11 +41,21 @@ const VOICE_OPTIONS = [
   { id: "aoede", label: "aoede", hint: "bright female, clear" },
 ];
 
+/** Mirrors GENERIC_VOICE_REQUESTS in app/voice.py: requests that carry no
+    specific voice choice, so the pipeline may resolve them from the detected
+    speaker gender. Anything else is used exactly as selected. */
+const GENERIC_VOICE_REQUESTS = new Set([
+  "", "auto", "default", "narrator", "fa-narrator-01", "male", "female",
+]);
+
 /** The one place the voice caption is produced — always from the live selection. */
 function voiceCaption(voiceId) {
   const v = VOICE_OPTIONS.find((o) => o.id === voiceId);
   if (!v) return "";
-  return `${v.label} — ${v.hint}. Adjusted to the detected speaker gender.`;
+  const suffix = GENERIC_VOICE_REQUESTS.has(v.id)
+    ? " Adjusted to the detected speaker gender."
+    : "";
+  return `${v.label} — ${v.hint}.${suffix}`;
 }
 
 const LANGUAGE_OPTIONS = [

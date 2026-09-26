@@ -47,6 +47,41 @@ def resolve_voice(name: str, gender: str | None = None) -> VoiceProfile:
     return _voice_resolve(name, gender=gender)
 
 
+# Profile ids that mean "a narrator for whichever gender is detected" rather than
+# a deliberate pick. This is only the fallback for callers that do not set
+# ``voice_pinned``: ``resolve_voice()`` maps several request strings onto these
+# same two profiles (``male``/``fa-male-01``, ``female``/``fa-female-01``), so an
+# id alone cannot say what the user actually asked for.
+AUTO_VOICE_IDS = frozenset(
+    {
+        "fa-narrator-01",
+        "fa-narrator-male",
+        "fa-narrator-female",
+        "fa-male-01",
+        "fa-female-01",
+        "male",
+        "female",
+        "narrator",
+        "default",
+    }
+)
+
+
+def is_voice_pinned(ctx: StudioContext) -> bool:
+    """True when the current voice must survive gender/context detection.
+
+    Detection and classification pick a voice only for the narrator default. A
+    voice the user picked by name (``--voice puck``) is a decision, not a
+    placeholder, so it is kept as-is.
+    """
+    if ctx.voice_pinned:
+        return True
+    voice_id = (ctx.voice.id or "").strip().lower()
+    if not voice_id or voice_id in AUTO_VOICE_IDS or voice_id.startswith("auto-"):
+        return False
+    return True
+
+
 def stages_from(stage: str | PipelineState) -> list[str]:
     """Stage + all later stages in execution order (for --force-stage)."""
     name = stage.value if isinstance(stage, PipelineState) else str(stage).upper()
@@ -165,6 +200,7 @@ class StudioContext:
     input_path: Path = Path("")
     final_destination: Path | None = None
     force_stage: str | None = None
+    voice_pinned: bool = False
     source_transcriber: Any = None
     translator: Any = None
     repair_translator: Any = None
@@ -204,6 +240,7 @@ def default_studio_context(
     repair_fallbacks: list[str] | tuple[str, ...] | None = None,
     cancel_token: Any = None,
     job_id: str = "",
+    voice_pinned: bool = False,
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
     from app.transcription.providers.gemini_transcribe import GeminiTranscribeProvider
@@ -270,6 +307,7 @@ def default_studio_context(
         target_transcriber=stt,
         cancel_token=cancel_token,
         job_id=job_id,
+        voice_pinned=voice_pinned,
     )
 
 
@@ -397,10 +435,18 @@ async def run_studio_job(
                 matched_voice = resolve_voice("fa-female-01", gender="female")
 
             if matched_voice is not None:
-                # If voice is generic default, replace with matched voice
-                if ctx.voice.id in ("fa-narrator-01", "narrator", "default") or ctx.gender in ("male", "female", "auto"):
+                if is_voice_pinned(ctx):
+                    logger.info(
+                        "Voice %s was requested explicitly; keeping it instead of the detected %s",
+                        ctx.voice.voice_name, matched_voice.voice_name,
+                    )
+                else:
+                    # Narrator default in use — adopt the detected/matched profile
                     ctx.voice = matched_voice
-                    manifest_now.models["voice"] = ctx.voice.voice_name
+
+        # Record what the pipeline will actually synthesize with, so the job
+        # summary never disagrees with the audio.
+        manifest_now.models["voice"] = ctx.voice.voice_name
 
         v2manifest.save_manifest(job_dir, manifest_now)
         qplan = QuotaPlanner().plan(info.duration_seconds)
@@ -467,7 +513,7 @@ async def run_studio_job(
 
         # If voice is auto-detected or generic narrator, adopt context-matched profile
         detected_vibe = getattr(ctx.voice, "vibe", None)
-        if ctx.voice.id in ("fa-narrator-01", "narrator", "default", "auto-detected") or ctx.voice.id.startswith("auto-"):
+        if not is_voice_pinned(ctx):
             ctx.voice = vcontext.to_voice_profile(
                 profile_id=f"ctx-{vcontext.category}",
                 speaker_vibe=detected_vibe,

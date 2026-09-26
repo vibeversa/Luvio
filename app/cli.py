@@ -95,14 +95,18 @@ Examples:
         "--voice", default="fa-narrator-01",
         help="TTS voice profile ID, alias, or Gemini voice name (default: fa-narrator-01).\n"
              "Options: fa-narrator-01, narrator, fa-male-01, fa-female-01, male, female,\n"
-             "puck, charon, fenrir, kore, aoede"
+             "puck, charon, fenrir, kore, aoede\n"
+             "A named voice is used exactly as selected. Only the narrator default\n"
+             "(fa-narrator-01 / narrator / male / female) is resolved from --gender."
     )
     voice_group.add_argument(
         "--gender", choices=("auto", "male", "female"), default="auto",
         help="Speaker gender for dubbing voice (default: auto):\n"
              "  auto:   detect from source audio (Gemini / pitch F0 analysis)\n"
              "  male:   force male voice profile (e.g. Charon / Puck / Fenrir)\n"
-             "  female: force female voice profile (e.g. Kore / Aoede)"
+             "  female: force female voice profile (e.g. Kore / Aoede)\n"
+             "Only consulted when --voice is the narrator default; an explicitly\n"
+             "named voice is never swapped out for the detected one."
     )
     voice_group.add_argument(
         "--tts-strategy", choices=("quality", "balanced", "throughput"),

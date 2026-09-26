@@ -131,6 +131,28 @@ GEMINI_PREBUILT_VOICES = {
 }
 
 
+# Request strings that carry no specific voice choice: the narrator default, the
+# bare gender words, and "auto". The pipeline is free to resolve these from
+# speaker-gender detection and content classification. Every other request names
+# a concrete profile and must survive both stages untouched.
+GENERIC_VOICE_REQUESTS = frozenset(
+    {"", "auto", "default", "narrator", "fa-narrator-01", "male", "female"}
+)
+
+
+def is_generic_voice_request(name: str | None) -> bool:
+    """True when a voice request does not name a specific profile.
+
+    Used to decide whether gender detection and content classification may
+    replace the resolved profile. This has to be asked of the *request string*,
+    not the resolved profile: `resolve_voice()` maps several requests onto the
+    same profile object (`male` and `fa-male-01` both yield `fa-male-01`), so
+    the profile alone cannot say whether the user asked for that voice or just
+    left the default in place.
+    """
+    return (name or "").strip().lower() in GENERIC_VOICE_REQUESTS
+
+
 def resolve_voice(name: str, gender: str | None = None) -> VoiceProfile:
     """Look up a voice profile by id, alias, or prebuilt Gemini voice name."""
     clean = (name or "").strip().lower()
