@@ -1,1664 +1,108 @@
 /**
- * youtube-dub Studio UI - Phase 1 Controller
- * Implements job creation, browser-native file upload, media inspection with
- * TTS quota warning, job history browsing, and real-time polling.
+ * youtube-dub Studio — Dubbing Studio UI controller
+ *
+ * Plain ES2018, no build step. Renders three views (dashboard, job detail,
+ * settings) from the existing read-only job/segment/config endpoints, and
+ * drives the same actions the CLI exposes: start, pause, resume, force-stage
+ * re-run, cancel, delete, segment regenerate, alignment override, and
+ * translation edit.
  */
 
+const POLL_INTERVAL_MS = 2500;
+
+/* The real pipeline stages, in runner order (app/domain/enums.py STAGE_ORDER).
+   `legend` feeds the sidebar, `short` the stepper, `slug` the step-dot colours. */
 const PIPELINE_STAGES = [
-  { id: "SOURCE_READY", name: "Source Audio & Media", desc: "Validate video, extract audio track, detect voice" },
-  { id: "TRANSCRIBED", name: "Speech-to-Text", desc: "Transcribe source audio with word timestamps" },
-  { id: "SEGMENTED", name: "Segmentation & Context", desc: "Segment words and classify content context / vibe" },
-  { id: "TRANSLATED", name: "Whole-Script Translation", desc: "Translate segments into Persian with context tone" },
-  { id: "TTS_PARTIAL", name: "Speech Synthesis", desc: "Generate neural Persian voice chunks" },
-  { id: "ALIGNED", name: "Audio Alignment", desc: "Transcribe target audio & align segment audio boundaries" },
-  { id: "TIMED", name: "Timing & Collision Fitting", desc: "Detect overlong segments and fit durations" },
-  { id: "MIXED", name: "Audio Mixing & Ducking", desc: "Onset placement, vocal isolation, background ducking" },
-  { id: "RENDERED", name: "Final Video Render", desc: "Stream-copy video and mux final Persian audio" },
-  { id: "COMPLETED", name: "Completed", desc: "Verified final.mp4 artifact ready" },
+  { id: "SOURCE_READY", name: "Source Audio & Media", short: "Source", slug: "source", desc: "Validate video, extract audio track, detect voice" },
+  { id: "TRANSCRIBED", name: "Speech-to-Text", short: "Transcribe", slug: "transcribe", desc: "Transcribe source audio with word timestamps" },
+  { id: "SEGMENTED", name: "Segmentation & Context", short: "Segment", slug: "segment", desc: "Segment words and classify content context / vibe" },
+  { id: "TRANSLATED", name: "Whole-Script Translation", short: "Translate", slug: "translate", desc: "Translate segments into the target language with context tone" },
+  { id: "TTS_PARTIAL", name: "Speech Synthesis", short: "TTS", slug: "tts", desc: "Generate neural target-language voice chunks" },
+  { id: "ALIGNED", name: "Audio Alignment", short: "Align", slug: "align", desc: "Transcribe target audio and align segment boundaries" },
+  { id: "TIMED", name: "Timing & Collision Fitting", short: "Time", slug: "time", desc: "Detect overlong segments and fit durations per segment" },
+  { id: "MIXED", name: "Audio Mixing & Ducking", short: "Mix", slug: "mix", desc: "Onset placement, vocal isolation, background ducking" },
+  { id: "RENDERED", name: "Final Video Render", short: "Render", slug: "render", desc: "Stream-copy video and mux the final audio" },
+  { id: "COMPLETED", name: "Completed", short: "Done", slug: "done", desc: "Verified final artifact ready" },
 ];
 
+const STAGE_IDS = PIPELINE_STAGES.map((s) => s.id);
+
+/* Voice profiles from app/voice.py. Each `hint` describes *itself* only — the
+   caption under the pills is built from the selected entry, so a hint that
+   named a different voice would contradict the highlighted pill. */
+const VOICE_OPTIONS = [
+  { id: "fa-narrator-01", label: "fa-narrator-01", hint: "the default profile — warm and clear", isDefault: true },
+  { id: "fa-male-01", label: "fa-male-01", hint: "deep male narrator" },
+  { id: "fa-female-01", label: "fa-female-01", hint: "warm female narrator" },
+  { id: "charon", label: "charon", hint: "authoritative male, calm" },
+  { id: "puck", label: "puck", hint: "expressive male, lively" },
+  { id: "fenrir", label: "fenrir", hint: "deep male, documentary" },
+  { id: "kore", label: "kore", hint: "smooth female, soothing" },
+  { id: "aoede", label: "aoede", hint: "bright female, clear" },
+];
+
+/** The one place the voice caption is produced — always from the live selection. */
+function voiceCaption(voiceId) {
+  const v = VOICE_OPTIONS.find((o) => o.id === voiceId);
+  if (!v) return "";
+  return `${v.label} — ${v.hint}. Adjusted to the detected speaker gender.`;
+}
+
+const LANGUAGE_OPTIONS = [
+  { id: "auto", label: "Auto Detect" },
+  { id: "en", label: "English" },
+  { id: "fa", label: "Persian / Farsi" },
+  { id: "es", label: "Spanish" },
+  { id: "fr", label: "French" },
+  { id: "de", label: "German" },
+  { id: "ar", label: "Arabic" },
+  { id: "ru", label: "Russian" },
+  { id: "tr", label: "Turkish" },
+  { id: "zh", label: "Chinese" },
+  { id: "ja", label: "Japanese" },
+  { id: "ko", label: "Korean" },
+  { id: "it", label: "Italian" },
+  { id: "hi", label: "Hindi" },
+  { id: "pt", label: "Portuguese" },
+];
+
+const CONTEXT_OPTIONS = ["auto", "tech", "course", "comedy", "documentary", "story", "vlog"];
+const GENDER_OPTIONS = ["auto", "male", "female"];
+const VOCAL_OPTIONS = ["auto", "demucs", "none"];
+const STRATEGY_OPTIONS = ["balanced", "quality", "throughput"];
+
+/* Mirrors app/config.py AppConfig defaults, used when /api/config is unreachable. */
+const CLI_DEFAULTS = {
+  defaults: { source_language: "en", target_language: "fa", default_voice: "fa-narrator-01", gender: "auto", context: "auto" },
+  media: { bed_db: -28.0, dialogue_db: 4.0, vocal_removal: "auto", mute_speech: false },
+};
+
+/* ---------------------------------------------------------------- state -- */
 let activeJobId = null;
 let activeEventSource = null;
 let pollTimer = null;
 let currentTrack = "final";
-const POLL_INTERVAL_MS = 2500;
-
 let waveformInstance = null;
 let timelineInstance = null;
 let currentSegments = [];
+let currentJob = null;
+let allJobs = [];
+
 let filterFlaggedOnly = false;
-
-// Phase 7 UI/UX state
-let activeJobFailedSegmentIds = [];
-let lastAutoFilteredJobId = null;
-let stepperDetailsExpanded = false;
-let expandedSegmentIds = new Set();
 let expandAllState = false;
-let activeJobSnapshot = null;
+let expandedSegmentIds = new Set();
+let activeJobFailedSegmentIds = [];
+let serverReachable = true;
+let liveMode = "idle"; // idle | sse | polling | offline
+let settingsCache = null;
+let selectedVoice = "fa-narrator-01";
+let thumbObserver = null;
+
+/* --------------------------------------------------------------- helpers -- */
+const $ = (id) => document.getElementById(id);
 
-document.addEventListener("DOMContentLoaded", () => {
-  initUI();
-  loadJobHistory();
-});
-
-function initUI() {
-  const form = document.getElementById("job-form");
-  const btnPick = document.getElementById("btn-pick-file");
-  const btnInspect = document.getElementById("btn-inspect");
-  const inputPath = document.getElementById("input-path");
-  const btnRefresh = document.getElementById("btn-refresh-jobs");
-  const btnPause = document.getElementById("btn-pause-job");
-  const btnResume = document.getElementById("btn-resume-job");
-  const btnCancel = document.getElementById("btn-cancel-job");
-
-  // Media Player track buttons (Phase 2)
-  const tabDubbed = document.getElementById("tab-dubbed");
-  const tabMixed = document.getElementById("tab-mixed");
-  const tabSource = document.getElementById("tab-source");
-
-  if (tabDubbed) tabDubbed.addEventListener("click", () => loadMediaTrack("final", "output/final.mp4"));
-  if (tabMixed) tabMixed.addEventListener("click", () => loadMediaTrack("mixed", "mix/mixed.wav"));
-  if (tabSource) tabSource.addEventListener("click", () => loadMediaTrack("source", "source/audio.wav"));
-
-  // Pick file button (browser-native picker + upload; opens instantly in-page)
-  if (btnPick && inputPath) {
-    const pickLabel = btnPick.innerHTML;
-    let fileInput = document.getElementById("file-upload-input");
-    if (!fileInput) {
-      fileInput = document.createElement("input");
-      fileInput.type = "file";
-      fileInput.id = "file-upload-input";
-      fileInput.accept = "video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v";
-      fileInput.style.display = "none";
-      document.body.appendChild(fileInput);
-    }
-    const setBusy = (text) => {
-      btnPick.disabled = true;
-      btnPick.innerHTML = text;
-    };
-    const setIdle = () => {
-      btnPick.disabled = false;
-      btnPick.innerHTML = pickLabel;
-    };
-    const uploadStatus = document.getElementById("upload-status");
-    const setStatus = (text) => {
-      if (uploadStatus) uploadStatus.textContent = text || "";
-    };
-    const failUpload = (message) => {
-      console.error("File upload error:", message);
-      setStatus("Upload failed: " + message);
-      alert(
-        "Could not upload the selected file: " +
-          message +
-          "\nYou can type the full video path manually instead."
-      );
-    };
-
-    fileInput.addEventListener("change", () => {
-      const file = fileInput.files && fileInput.files[0];
-      // Reset so picking the same file twice still fires change.
-      fileInput.value = "";
-      if (!file) {
-        // User cancelled the browser dialog: nothing to do, no hang.
-        console.info("File picker cancelled by user");
-        return;
-      }
-      console.info(`Uploading ${file.name} (${file.size} bytes) to /api/upload`);
-      setStatus(`Uploading ${file.name}...`);
-      const xhr = new XMLHttpRequest();
-      setBusy("Uploading... 0%");
-      xhr.open("POST", "/api/upload?filename=" + encodeURIComponent(file.name));
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const pct = Math.round((e.loaded / e.total) * 100);
-          btnPick.innerHTML = `Uploading... ${pct}%`;
-          setStatus(`Uploading ${file.name}... ${pct}%`);
-        } else {
-          btnPick.innerHTML = "Uploading...";
-          setStatus(`Uploading ${file.name}...`);
-        }
-      };
-      xhr.onload = () => {
-        try {
-          console.info(`Upload response: HTTP ${xhr.status} ${xhr.responseText.slice(0, 300)}`);
-          let data = {};
-          try {
-            data = JSON.parse(xhr.responseText || "{}");
-          } catch (parseErr) {
-            throw new Error(`Server returned status ${xhr.status} with unreadable body`);
-          }
-          if (xhr.status < 200 || xhr.status >= 300) {
-            throw new Error(data.error || `Upload failed (HTTP ${xhr.status})`);
-          }
-          if (data.error) {
-            throw new Error(data.error);
-          }
-          if (data.path) {
-            inputPath.value = data.path;
-            inputPath.dispatchEvent(new Event("input", { bubbles: true }));
-            inputPath.dispatchEvent(new Event("change", { bubbles: true }));
-            inputPath.focus();
-            setStatus(`Uploaded ${file.name} (${data.size || file.size} bytes)`);
-            console.info(`Source path set to: ${data.path}`);
-            inspectMedia(data.path);
-          } else {
-            throw new Error("Server did not return a file path");
-          }
-        } catch (err) {
-          failUpload(err && err.message ? err.message : String(err));
-        } finally {
-          setIdle();
-        }
-      };
-      xhr.onerror = () => {
-        failUpload("Network error during upload");
-        setIdle();
-      };
-      xhr.onabort = () => {
-        setIdle();
-      };
-      xhr.ontimeout = () => {
-        failUpload("Upload timed out");
-        setIdle();
-      };
-      xhr.send(file);
-    });
-
-    btnPick.addEventListener("click", () => {
-      // Must call synchronously in the user gesture or browsers block it.
-      fileInput.click();
-    });
-  }
-
-  // Manual input path change
-  if (inputPath) {
-    inputPath.addEventListener("change", () => {
-      const val = inputPath.value.trim();
-      if (val) {
-        inspectMedia(val);
-      }
-    });
-  }
-
-  if (btnInspect && inputPath) {
-    btnInspect.addEventListener("click", () => {
-      const val = inputPath.value.trim();
-      if (val) inspectMedia(val);
-    });
-  }
-
-  // Submit new job
-  if (form) {
-    form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById("btn-start-job");
-    btn.disabled = true;
-
-    const sourceLangEl = document.getElementById("source-lang-select");
-    const targetLangEl = document.getElementById("target-lang-select");
-
-    const payload = {
-      input_path: inputPath.value.trim(),
-      output_path: document.getElementById("output-path").value.trim() || null,
-      source_language: sourceLangEl ? sourceLangEl.value : "auto",
-      target_language: targetLangEl ? targetLangEl.value : "fa",
-      voice: document.getElementById("voice-select").value,
-      gender: document.getElementById("gender-select").value,
-      context: document.getElementById("context-select").value,
-      vocal_removal: document.getElementById("vocal-removal-select").value,
-      bed_db: parseFloat(document.getElementById("bed-db").value) || -28.0,
-      dialogue_db: parseFloat(document.getElementById("dialogue-db").value) || 4.0,
-      mute_speech: document.getElementById("mute-speech").checked,
-      resume: document.getElementById("resume-job-check").checked,
-    };
-
-    try {
-      const res = await fetch("/api/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (res.ok && data.job) {
-        selectJob(data.job.job_id);
-        loadJobHistory();
-      } else {
-        alert("Failed to start job: " + (data.error || "Unknown error"));
-      }
-    } catch (err) {
-      console.error("Start job error:", err);
-      alert("Error starting job: " + err.message);
-    } finally {
-      btn.disabled = false;
-    }
-    });
-  }
-
-  // Refresh job list
-  if (btnRefresh) btnRefresh.addEventListener("click", loadJobHistory);
-
-  // Pause job
-  if (btnPause) {
-    btnPause.addEventListener("click", async () => {
-      if (!activeJobId) return;
-      try {
-        btnPause.disabled = true;
-        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/pause`, { method: "POST" });
-        pollJobStatus(activeJobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Pause job error:", err);
-      } finally {
-        btnPause.disabled = false;
-      }
-    });
-  }
-
-  // Resume job
-  if (btnResume) {
-    btnResume.addEventListener("click", async () => {
-      if (!activeJobId) return;
-      try {
-        btnResume.disabled = true;
-        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/resume`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        });
-        pollJobStatus(activeJobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Resume job error:", err);
-      } finally {
-        btnResume.disabled = false;
-      }
-    });
-  }
-
-  // Cancel job
-  if (btnCancel) {
-    btnCancel.addEventListener("click", async () => {
-      if (!activeJobId) return;
-      if (!confirm(`Cancel running job ${activeJobId}?`)) return;
-      try {
-        await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
-        pollJobStatus(activeJobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Cancel job error:", err);
-      }
-    });
-  }
-
-  // Delete job
-  const btnDelete = document.getElementById("btn-delete-job");
-  if (btnDelete) {
-    btnDelete.addEventListener("click", () => {
-      if (activeJobId) {
-        deleteJobDirectly(activeJobId);
-      }
-    });
-  }
-
-  // Initialize Timeline & Waveform visualizers (Phase 4a)
-  const video = document.getElementById("studio-video");
-  if (window.StudioWaveform) {
-    waveformInstance = new StudioWaveform("waveform-canvas", "waveform-container", "waveform-playhead");
-    if (video) waveformInstance.attachVideo(video);
-  }
-  if (window.StudioTimeline) {
-    timelineInstance = new StudioTimeline("timeline-track", "timeline-playhead", {
-      onSelectSegment: (seg) => {
-        highlightAndScrollSegmentCard(seg.id);
-      },
-    });
-    if (video) timelineInstance.attachVideo(video);
-  }
-
-  const btnFilterFlagged = document.getElementById("btn-filter-flagged");
-  if (btnFilterFlagged) {
-    btnFilterFlagged.addEventListener("click", () => {
-      filterFlaggedOnly = !filterFlaggedOnly;
-      btnFilterFlagged.textContent = filterFlaggedOnly ? "Show All Segments" : "Show Flagged Only";
-      renderTranscriptInspector(currentSegments);
-    });
-  }
-
-  const btnToggleExpand = document.getElementById("btn-toggle-expand-all");
-  if (btnToggleExpand) {
-    btnToggleExpand.addEventListener("click", () => {
-      expandAllState = !expandAllState;
-      btnToggleExpand.textContent = expandAllState ? "Collapse All" : "Expand All";
-      if (expandAllState) {
-        currentSegments.forEach((s) => expandedSegmentIds.add(s.id));
-      } else {
-        expandedSegmentIds.clear();
-      }
-      renderTranscriptInspector(currentSegments);
-    });
-  }
-
-  const btnToggleCompletedStages = document.getElementById("btn-toggle-completed-stages");
-  if (btnToggleCompletedStages) {
-    btnToggleCompletedStages.addEventListener("click", () => {
-      stepperDetailsExpanded = !stepperDetailsExpanded;
-      btnToggleCompletedStages.textContent = stepperDetailsExpanded ? "Collapse Completed" : "Show Details";
-      if (activeJobSnapshot) {
-        renderStepper(activeJobSnapshot);
-      }
-    });
-  }
-}
-
-/**
- * Pre-flight media inspection & TTS quota evaluation
- */
-async function inspectMedia(filePath) {
-  const card = document.getElementById("media-inspection-card");
-  const warnBanner = document.getElementById("quota-warning-banner");
-  const warnText = document.getElementById("quota-warning-text");
-
-  try {
-    const res = await fetch(`/api/inspect?path=${encodeURIComponent(filePath)}`);
-    if (!res.ok) {
-      card.style.display = "none";
-      return;
-    }
-    const data = await res.json();
-
-    document.getElementById("inspect-duration").textContent = `${data.duration_seconds}s`;
-    document.getElementById("inspect-video-codec").textContent = `video: ${data.video_codec || "unknown"}`;
-    document.getElementById("inspect-audio-codec").textContent = `audio: ${data.audio_codec || "unknown"}`;
-    document.getElementById("inspect-calls").textContent = `est calls: ~${data.quota_plan?.estimated_api_calls || 0}`;
-
-    // Surfacing TTS quota warning if fallback chunks exist
-    if (data.quota_plan?.warning) {
-      warnText.textContent = data.quota_plan.warning;
-      warnBanner.style.display = "flex";
-    } else {
-      warnBanner.style.display = "none";
-    }
-
-    card.style.display = "block";
-  } catch (err) {
-    console.error("Media inspection error:", err);
-    card.style.display = "none";
-  }
-}
-
-/**
- * Fetch and render job history sidebar
- */
-async function loadJobHistory() {
-  try {
-    const res = await fetch("/api/jobs");
-    const data = await res.json();
-    const listEl = document.getElementById("job-history-list");
-    const countEl = document.getElementById("jobs-count");
-
-    const jobs = data.jobs || [];
-    countEl.textContent = jobs.length;
-
-    if (jobs.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">No jobs found</div>';
-      return;
-    }
-
-    listEl.innerHTML = jobs
-      .map((job) => {
-        const isActive = job.job_id === activeJobId ? "active" : "";
-        const filename = job.input_path ? job.input_path.split(/[\\/]/).pop() : "media";
-        const dateStr = job.updated_at ? new Date(job.updated_at * 1000).toLocaleTimeString() : "";
-        const durSec = job.source_duration_ms ? (job.source_duration_ms / 1000).toFixed(1) + "s" : "";
-        const statusClass = `status-${(job.status || "idle").toLowerCase()}`;
-        const isResumable = !job.is_running && job.status !== "COMPLETED";
-
-        const resumeBtnHtml = isResumable
-          ? `
-            <button
-              type="button"
-              class="btn btn-xs btn-history-resume"
-              onclick="event.stopPropagation(); resumeJobDirectly('${job.job_id}')"
-              title="Resume job ${job.job_id} directly"
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polygon points="5 3 19 12 5 21 5 3"/>
-              </svg>
-              Resume
-            </button>
-          `
-          : "";
-
-        const deleteBtnHtml = `
-          <button
-            type="button"
-            class="btn btn-xs btn-history-delete"
-            onclick="event.stopPropagation(); deleteJobDirectly('${job.job_id}')"
-            title="Delete job ${job.job_id} and all files"
-          >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            </svg>
-            Delete
-          </button>
-        `;
-
-        return `
-          <div class="job-item ${isActive}" onclick="selectJob('${job.job_id}')">
-            <div class="job-item-header">
-              <span class="job-item-id">${job.job_id}</span>
-              <div class="job-item-header-actions">
-                <span class="status-pill ${statusClass}">${job.status}</span>
-                ${resumeBtnHtml}
-                ${deleteBtnHtml}
-              </div>
-            </div>
-            <div class="job-item-meta">
-              <span>${filename} (${durSec})</span>
-              <span>${dateStr}</span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    // If no active job is selected, auto-select the latest job
-    if (!activeJobId && jobs.length > 0) {
-      selectJob(jobs[0].job_id);
-    }
-  } catch (err) {
-    console.error("Error loading job history:", err);
-  }
-}
-
-/**
- * Select a job to inspect and connect via SSE (with polling fallback)
- */
-function selectJob(jobId) {
-  activeJobId = jobId;
-  renderInitialStepper();
-  document.getElementById("active-job-title").textContent = jobId;
-  document.getElementById("monitor-controls").style.display = "flex";
-  const btnDelete = document.getElementById("btn-delete-job");
-  if (btnDelete) btnDelete.style.display = "inline-flex";
-
-  // Re-highlight history list
-  document.querySelectorAll(".job-item").forEach((el) => {
-    el.classList.remove("active");
-  });
-
-  // Reset media player src for new job
-  const video = document.getElementById("studio-video");
-  if (video) {
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-  }
-  document.getElementById("media-player-section").style.display = "none";
-
-  loadJobSegments(jobId);
-
-  // Connect SSE with automatic snapshot & fallback
-  connectSSE(jobId);
-}
-
-/**
- * Connect to SSE stage stream with snapshot-then-stream reconnect semantics
- */
-function connectSSE(jobId) {
-  if (activeEventSource) {
-    activeEventSource.close();
-    activeEventSource = null;
-  }
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
-
-  const indicator = document.getElementById("stream-indicator");
-  indicator.className = "stream-indicator";
-  indicator.innerHTML = '<span class="dot-blink"></span> Live SSE';
-
-  try {
-    activeEventSource = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
-
-    // 1. Initial snapshot event
-    activeEventSource.addEventListener("snapshot", (e) => {
-      try {
-        const payload = JSON.parse(e.data);
-        if (payload.data) {
-          updateJobView(payload.data);
-        }
-      } catch (err) {
-        console.error("Error parsing snapshot event:", err);
-      }
-    });
-
-    // 2. Stage completion transition
-    activeEventSource.addEventListener("stage_completed", (e) => {
-      try {
-        pollJobStatus(jobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Error parsing stage_completed event:", err);
-      }
-    });
-
-    // 2b. Stage / job paused transition
-    activeEventSource.addEventListener("stage_paused", (e) => {
-      try {
-        pollJobStatus(jobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Error parsing stage_paused event:", err);
-      }
-    });
-
-    activeEventSource.addEventListener("job_paused", (e) => {
-      try {
-        pollJobStatus(jobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Error parsing job_paused event:", err);
-      }
-    });
-
-    activeEventSource.addEventListener("job_deleted", (e) => {
-      try {
-        const payload = JSON.parse(e.data);
-        if (payload.job_id === activeJobId) {
-          resetActiveJobView();
-          loadJobHistory();
-        }
-      } catch (err) {
-        console.error("Error parsing job_deleted event:", err);
-      }
-    });
-
-    // 3. Stage failure transition
-    activeEventSource.addEventListener("stage_failed", (e) => {
-      try {
-        pollJobStatus(jobId);
-        loadJobHistory();
-      } catch (err) {
-        console.error("Error parsing stage_failed event:", err);
-      }
-    });
-
-    // 4. Segment updated transition
-    activeEventSource.addEventListener("segment_updated", (e) => {
-      loadJobSegments(jobId);
-    });
-
-    // 5. Manual override added transition
-    activeEventSource.addEventListener("manual_override_added", (e) => {
-      loadJobSegments(jobId);
-      pollJobStatus(jobId);
-    });
-
-    // 6. Stages invalidated transition
-    activeEventSource.addEventListener("stages_invalidated", (e) => {
-      pollJobStatus(jobId);
-    });
-
-    // Reconnection & Error handling: Fall back gracefully to polling
-    activeEventSource.onerror = (err) => {
-      indicator.className = "stream-indicator polling";
-      indicator.innerHTML = '<span class="dot-blink"></span> Polling live';
-
-      if (!pollTimer) {
-        pollJobStatus(jobId);
-        pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
-      }
-    };
-  } catch (err) {
-    indicator.className = "stream-indicator polling";
-    indicator.innerHTML = '<span class="dot-blink"></span> Polling live';
-    pollJobStatus(jobId);
-    pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
-  }
-}
-
-/**
- * Load media track into the HTML5 video/audio player using Range Requests
- */
-function loadMediaTrack(trackKey, displayName) {
-  if (!activeJobId) return;
-  currentTrack = trackKey;
-
-  const video = document.getElementById("studio-video");
-  const trackNameEl = document.getElementById("player-track-name");
-
-  // Update tabs
-  document.querySelectorAll(".media-track-tabs .tab-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.track === trackKey);
-  });
-
-  const mediaUrl = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(trackKey)}`;
-  video.src = mediaUrl;
-  video.load();
-  if (trackNameEl) {
-    trackNameEl.textContent = displayName || trackKey;
-  }
-  if (waveformInstance) {
-    waveformInstance.loadAudio(mediaUrl);
-  }
-}
-
-/**
- * Play a specific artifact clicked from the verified artifacts list
- */
-function playMediaArtifact(relPath) {
-  if (!activeJobId) return;
-  const playerSec = document.getElementById("media-player-section");
-  playerSec.style.display = "block";
-  loadMediaTrack(relPath, relPath);
-  playerSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
-/**
- * Poll job status and update the UI
- */
-async function pollJobStatus(jobId) {
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    const job = data.job;
-    if (!job) return;
-
-    updateJobView(job);
-
-    // If job finished and polling fallback was active, stop polling
-    if (!job.is_running && (job.status === "COMPLETED" || job.status === "FAILED") && pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  } catch (err) {
-    console.error("Poll status error:", err);
-  }
-}
-
-/**
- * Update monitor view with fresh job snapshot
- */
-function updateJobView(job) {
-  activeJobSnapshot = job;
-  const badge = document.getElementById("active-job-badge");
-  const sub = document.getElementById("active-job-sub");
-  const errBanner = document.getElementById("job-error-banner");
-  const errText = document.getElementById("job-error-text");
-  const jumpTargets = document.getElementById("job-error-jump-targets");
-  const jumpButtons = document.getElementById("job-error-jump-buttons");
-  const btnPause = document.getElementById("btn-pause-job");
-  const btnResume = document.getElementById("btn-resume-job");
-  const btnCancel = document.getElementById("btn-cancel-job");
-  const btnDelete = document.getElementById("btn-delete-job");
-
-  // Status badge
-  const isRunning = job.is_running;
-  const isPaused = job.status === "PAUSED";
-  const isCompleted = job.status === "COMPLETED";
-  const isFailed = job.status === "FAILED";
-  const isCancelled = job.status === "CANCELLED";
-
-  badge.textContent = isRunning ? "Running" : (isPaused ? "Paused" : job.status);
-  badge.className = `status-pill status-${isRunning ? "running" : (job.status || "idle").toLowerCase()}`;
-
-  const dur = job.source_duration_ms ? (job.source_duration_ms / 1000).toFixed(1) + "s" : "-";
-  sub.textContent = `Input: ${job.input_path || "N/A"} • Duration: ${dur} • Lang: ${job.source_language || "auto"} → ${job.target_language || "fa"}`;
-
-  // Stage progress & caption under title (Phase 7.1.4)
-  const totalStages = PIPELINE_STAGES.length;
-  let stageIndex = -1;
-  if (job.failed_stage) {
-    stageIndex = PIPELINE_STAGES.findIndex((s) => s.id === job.failed_stage);
-  }
-  if (stageIndex === -1 && job.completed_stages) {
-    stageIndex = job.completed_stages.length;
-  }
-  if (stageIndex === -1) {
-    stageIndex = 0;
-  }
-  const stageNum = Math.min(totalStages, stageIndex + 1);
-  const stageObj = PIPELINE_STAGES[stageIndex] || { name: job.failed_stage || "Stage " + stageNum };
-
-  const captionEl = document.getElementById("active-job-caption");
-  if (captionEl) {
-    if (isFailed) {
-      captionEl.style.display = "inline-flex";
-      captionEl.className = "active-job-caption status-caption-failed";
-      captionEl.innerHTML = `<span class="caption-icon">⚡</span> Failed at stage ${stageNum} of ${totalStages} (${stageObj.name}) — fixable, resume available`;
-    } else if (isPaused) {
-      captionEl.style.display = "inline-flex";
-      captionEl.className = "active-job-caption status-caption-paused";
-      captionEl.innerHTML = `<span class="caption-icon">⏸</span> Paused at stage ${stageNum} of ${totalStages} (${stageObj.name}) — resume available`;
-    } else if (isRunning) {
-      captionEl.style.display = "inline-flex";
-      captionEl.className = "active-job-caption status-caption-running";
-      captionEl.innerHTML = `<span class="dot-blink"></span> Running stage ${stageNum} of ${totalStages}: ${stageObj.name}...`;
-    } else if (isCompleted) {
-      captionEl.style.display = "inline-flex";
-      captionEl.className = "active-job-caption status-caption-completed";
-      captionEl.innerHTML = `<span class="caption-icon">✓</span> Completed all ${totalStages} pipeline stages — media ready`;
-    } else {
-      captionEl.style.display = "none";
-    }
-  }
-
-  // Error banner & segment reference links (Phase 7.1.1 & 7.1.2)
-  if ((isFailed || job.error) && !isPaused) {
-    errBanner.style.display = "block";
-    const rawError = job.error || "An unknown error occurred during pipeline execution.";
-    activeJobFailedSegmentIds = extractSegmentIdsFromError(rawError);
-
-    errText.innerHTML = linkifySegmentErrorText(rawError);
-
-    if (activeJobFailedSegmentIds.length > 0 && jumpTargets && jumpButtons) {
-      jumpTargets.style.display = "flex";
-      jumpButtons.innerHTML = activeJobFailedSegmentIds.map((sid) => `
-        <button type="button" class="btn btn-jump-to-seg" onclick="scrollToAndHighlightSegment('${sid}')" title="Scroll to and focus Segment #${sid}">
-          🎯 Segment #${sid}
-        </button>
-      `).join("");
-    } else if (jumpTargets) {
-      jumpTargets.style.display = "none";
-    }
-
-    // Auto-enable "Show Flagged Only" filter on failed job (Phase 7.1.2)
-    if (isFailed && lastAutoFilteredJobId !== job.job_id) {
-      filterFlaggedOnly = true;
-      lastAutoFilteredJobId = job.job_id;
-      const btnFilter = document.getElementById("btn-filter-flagged");
-      if (btnFilter) {
-        btnFilter.textContent = "Show All Segments";
-      }
-    }
-  } else {
-    errBanner.style.display = "none";
-    if (jumpTargets) jumpTargets.style.display = "none";
-    activeJobFailedSegmentIds = [];
-  }
-
-  // Monitor buttons visibility
-  if (isRunning) {
-    if (btnPause) btnPause.style.display = "inline-flex";
-    if (btnResume) btnResume.style.display = "none";
-    if (btnCancel) btnCancel.style.display = "inline-flex";
-  } else if (isPaused) {
-    if (btnPause) btnPause.style.display = "none";
-    if (btnResume) btnResume.style.display = "inline-flex";
-    if (btnCancel) btnCancel.style.display = "inline-flex";
-  } else if (isFailed || isCancelled) {
-    if (btnPause) btnPause.style.display = "none";
-    if (btnResume) btnResume.style.display = "inline-flex";
-    if (btnCancel) btnCancel.style.display = "none";
-  } else {
-    if (btnPause) btnPause.style.display = "none";
-    if (btnResume) btnResume.style.display = "none";
-    if (btnCancel) btnCancel.style.display = "none";
-  }
-  if (btnDelete) btnDelete.style.display = "inline-flex";
-
-  // Render Stepper with collapsible completed breadcrumbs (Phase 7.2)
-  renderStepper(job);
-
-  // Media Player Display & Setup (Phase 2)
-  const artifacts = job.artifacts || {};
-  const playerSec = document.getElementById("media-player-section");
-  const video = document.getElementById("studio-video");
-  const tabDubbed = document.getElementById("tab-dubbed");
-  const tabMixed = document.getElementById("tab-mixed");
-  const tabSource = document.getElementById("tab-source");
-
-  const hasFinal = Boolean(artifacts.final);
-  const hasMixed = Boolean(artifacts.mixed);
-  const hasSource = Boolean(artifacts.audio);
-
-  if (hasFinal || hasMixed || hasSource) {
-    playerSec.style.display = "block";
-    tabDubbed.style.display = hasFinal ? "inline-block" : "none";
-    tabMixed.style.display = hasMixed ? "inline-block" : "none";
-    tabSource.style.display = hasSource ? "inline-block" : "none";
-
-    // Auto-load track if video element has no active source
-    if (!video.getAttribute("src")) {
-      if (hasFinal) {
-        loadMediaTrack("final", "output/final.mp4");
-      } else if (hasMixed) {
-        loadMediaTrack("mixed", "mix/mixed.wav");
-      } else if (hasSource) {
-        loadMediaTrack("source", "source/audio.wav");
-      }
-    }
-  } else {
-    playerSec.style.display = "none";
-  }
-
-  // Update Artifacts List with normalized forward-slash paths (Phase 7.5.2)
-  const artEl = document.getElementById("artifacts-list");
-  const artCount = document.getElementById("artifacts-count");
-  const entries = Object.entries(artifacts);
-  if (artCount) artCount.textContent = entries.length;
-
-  if (entries.length === 0) {
-    artEl.innerHTML = '<span class="dim">No artifacts verified yet</span>';
-  } else {
-    artEl.innerHTML = entries
-      .map(([k, v]) => {
-        const normPath = String(v).replace(/\\/g, "/");
-        const isMedia = normPath.endsWith(".mp4") || normPath.endsWith(".wav") || normPath.endsWith(".mkv");
-        const clickAttr = isMedia ? `onclick="playMediaArtifact('${normPath}')"` : "";
-        const clickClass = isMedia ? "clickable" : "";
-        const playBadge = isMedia ? '<span style="color:var(--accent);margin-right:4px;">▶</span>' : "";
-        return `
-          <div class="artifact-pill ${clickClass}" ${clickAttr} title="${isMedia ? 'Click to play in Studio player' : normPath}">
-            <span class="key">${playBadge}${k}</span>
-            <span class="val">${normPath}</span>
-          </div>
-        `;
-      })
-      .join("");
-  }
-
-  // Sync segments with active job monitor
-  if (job.job_id === activeJobId) {
-    loadJobSegments(job.job_id, job.source_duration_ms);
-  }
-}
-
-/**
- * Render stepper with compact breadcrumb row for completed stages (Phase 7.2)
- */
-function renderStepper(job) {
-  const stepperEl = document.getElementById("stage-stepper");
-  const toggleBtn = document.getElementById("btn-toggle-completed-stages");
-  if (!stepperEl) return;
-
-  const completedSet = new Set(job.completed_stages || []);
-  const currentStatus = job.status;
-  const isRunning = job.is_running;
-  const isFailed = job.status === "FAILED";
-  const isCompleted = job.status === "COMPLETED";
-
-  const shouldCollapseBreadcrumbs = completedSet.size >= 3 && !isCompleted && !stepperDetailsExpanded;
-
-  if (toggleBtn) {
-    if (completedSet.size >= 3 && !isCompleted) {
-      toggleBtn.style.display = "inline-flex";
-      toggleBtn.textContent = stepperDetailsExpanded ? "Collapse Completed" : "Show All Stages";
-    } else {
-      toggleBtn.style.display = "none";
-    }
-  }
-
-  let html = "";
-  if (shouldCollapseBreadcrumbs) {
-    const completedStages = PIPELINE_STAGES.filter((s) => completedSet.has(s.id));
-    html += `
-      <div class="completed-stages-breadcrumbs" title="Completed Stages (${completedStages.length})">
-        ${completedStages.map((s) => {
-          const originalIdx = PIPELINE_STAGES.findIndex((st) => st.id === s.id);
-          return `<span class="breadcrumb-chip"><span class="chip-check">✓</span> ${originalIdx + 1}. ${s.name}</span>`;
-        }).join("")}
-      </div>
-    `;
-  }
-
-  const remainingStages = shouldCollapseBreadcrumbs
-    ? PIPELINE_STAGES.filter((s) => !completedSet.has(s.id))
-    : PIPELINE_STAGES;
-
-  html += remainingStages.map((stage) => {
-    const idx = PIPELINE_STAGES.findIndex((s) => s.id === stage.id);
-    let stateClass = "pending";
-    let icon = "○";
-
-    if (completedSet.has(stage.id)) {
-      stateClass = "completed";
-      icon = "✓";
-    } else if (isFailed && job.failed_stage === stage.id) {
-      stateClass = "failed";
-      icon = "✕";
-    } else if (isRunning && currentStatus === stage.id) {
-      stateClass = "in-progress";
-      icon = "⟳";
-    } else if (isRunning && !completedSet.has(stage.id)) {
-      const firstIncomplete = PIPELINE_STAGES.find((s) => !completedSet.has(s.id));
-      if (firstIncomplete && firstIncomplete.id === stage.id) {
-        stateClass = "in-progress";
-        icon = "⟳";
-      }
-    }
-
-    return `
-      <div class="step-card ${stateClass}">
-        <div class="step-icon">${icon}</div>
-        <div class="step-content">
-          <div class="step-title">${idx + 1}. ${stage.name} (${stage.id})</div>
-          <div class="step-desc">${stage.desc}</div>
-        </div>
-      </div>
-    `;
-  }).join("");
-
-  stepperEl.innerHTML = html;
-}
-
-/**
- * Render empty stepper before first status fetch
- */
-function renderInitialStepper() {
-  const stepperEl = document.getElementById("stage-stepper");
-  stepperEl.innerHTML = PIPELINE_STAGES.map((stage, idx) => `
-    <div class="step-card pending">
-      <div class="step-icon">○</div>
-      <div class="step-content">
-        <div class="step-title">${idx + 1}. ${stage.name} (${stage.id})</div>
-        <div class="step-desc">${stage.desc}</div>
-      </div>
-    </div>
-  `).join("");
-}
-
-/**
- * Fetch segments and update timeline + transcript inspector
- */
-async function loadJobSegments(jobId, durationMs) {
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
-    if (!res.ok) return;
-    const data = await res.json();
-    currentSegments = data.segments || [];
-
-    const timelineWaveformSec = document.getElementById("timeline-waveform-section");
-    const timelineBadge = document.getElementById("timeline-status-badge");
-
-    if (currentSegments.length > 0) {
-      if (timelineWaveformSec) timelineWaveformSec.style.display = "block";
-      if (timelineBadge) timelineBadge.textContent = `${currentSegments.length} Segments`;
-
-      if (timelineInstance) {
-        timelineInstance.setSegments(currentSegments, durationMs);
-      }
-      if (waveformInstance) {
-        waveformInstance.setSegments(currentSegments, durationMs);
-      }
-    } else {
-      if (timelineWaveformSec) timelineWaveformSec.style.display = "none";
-    }
-
-    renderTranscriptInspector(currentSegments);
-  } catch (err) {
-    console.error("Error loading job segments:", err);
-  }
-}
-
-/**
- * Render the side-by-side Transcript & Alignment Inspector (Phase 4b + Phase 7)
- */
-function renderTranscriptInspector(segments) {
-  const container = document.getElementById("transcript-inspector-section");
-  const listEl = document.getElementById("transcript-segments-list");
-  const countBadge = document.getElementById("inspector-count-badge");
-  const lowConfBadge = document.getElementById("low-conf-badge");
-  const btnFilterFlagged = document.getElementById("btn-filter-flagged");
-  const btnToggleExpand = document.getElementById("btn-toggle-expand-all");
-
-  if (!container || !listEl) return;
-
-  if (!segments || segments.length === 0) {
-    container.style.display = "none";
-    return;
-  }
-
-  container.style.display = "block";
-  countBadge.textContent = `${segments.length} Segments`;
-
-  if (btnToggleExpand) {
-    btnToggleExpand.style.display = segments.length > 0 ? "inline-block" : "none";
-    btnToggleExpand.textContent = expandAllState ? "Collapse All" : "Expand All";
-  }
-
-  // Count flagged segments (conf < 0.50 without override, or action regenerate/rewrite, or named in active error)
-  const lowConfCount = segments.filter(
-    (s) =>
-      (s.alignment_confidence !== null && s.alignment_confidence !== undefined && s.alignment_confidence < 0.50 && !s.manual_override) ||
-      activeJobFailedSegmentIds.includes(s.id)
-  ).length;
-
-  if (lowConfBadge) {
-    if (lowConfCount > 0) {
-      lowConfBadge.style.display = "inline-block";
-      lowConfBadge.textContent = `⚠ ${lowConfCount} Flagged`;
-    } else {
-      lowConfBadge.style.display = "none";
-    }
-  }
-
-  if (btnFilterFlagged) {
-    const hasAnyFlagged = segments.some(
-      (s) =>
-        (s.alignment_confidence !== null && s.alignment_confidence < 0.50) ||
-        (s.timing_outcome && s.timing_outcome.action !== "accept" && s.timing_outcome.action !== "fit") ||
-        activeJobFailedSegmentIds.includes(s.id)
-    );
-    btnFilterFlagged.style.display = hasAnyFlagged ? "inline-block" : "none";
-    btnFilterFlagged.textContent = filterFlaggedOnly ? "Show All Segments" : "Show Flagged Only";
-  }
-
-  let displaySegments = segments;
-  if (filterFlaggedOnly) {
-    displaySegments = segments.filter(
-      (s) =>
-        (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
-        (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite")) ||
-        activeJobFailedSegmentIds.includes(s.id)
-    );
-  }
-
-  // Preserve user edits if currently editing a textarea
-  const activeTextarea = document.activeElement && document.activeElement.classList.contains("target-text-editor")
-    ? document.activeElement
-    : null;
-  const activeSegId = activeTextarea ? activeTextarea.dataset.segId : null;
-  const activeValue = activeTextarea ? activeTextarea.value : null;
-
-  listEl.innerHTML = displaySegments.map((s) => {
-    const startS = (s.start_ms / 1000).toFixed(2);
-    const endS = (s.end_ms / 1000).toFixed(2);
-    const durS = ((s.end_ms - s.start_ms) / 1000).toFixed(2);
-
-    const hasOverride = !!s.manual_override;
-    const conf = s.alignment_confidence;
-    const isLowConf = conf !== null && conf !== undefined && conf < 0.50;
-    const isFailingSeg = activeJobFailedSegmentIds.includes(s.id);
-    const timing = s.timing_outcome;
-
-    // Severity calculation (Phase 7.4.2)
-    let severity = "fit";
-    if (isFailingSeg || (isLowConf && !hasOverride)) {
-      severity = "warning";
-    } else if (hasOverride) {
-      severity = "approved";
-    } else if (timing && (timing.action === "regenerate" || timing.action === "rewrite")) {
-      severity = "repair";
-    } else if (timing && timing.action === "atempo") {
-      severity = "atempo";
-    } else if (conf !== null && conf !== undefined && conf < 0.70) {
-      severity = "repair";
-    }
-
-    // Default collapse logic (Phase 7.4.1):
-    // Reserve always-expanded cards for flagged, low-conf, failing, approved, or user-expanded segments
-    const isAlwaysExpanded =
-      isFailingSeg ||
-      (isLowConf && !hasOverride) ||
-      hasOverride ||
-      (timing && (timing.action === "regenerate" || timing.action === "rewrite")) ||
-      expandAllState ||
-      expandedSegmentIds.has(s.id);
-    const isCollapsed = !isAlwaysExpanded;
-
-    let cardClass = `segment-card severity-${severity}`;
-    if (hasOverride) cardClass += " is-approved";
-    else if (isLowConf || isFailingSeg) cardClass += " is-flagged";
-    if (isCollapsed) cardClass += " is-collapsed";
-
-    // Badges
-    const badgesHtml = [];
-    if (hasOverride) {
-      const origConf = s.manual_override.original_confidence != null ? s.manual_override.original_confidence.toFixed(2) : "N/A";
-      badgesHtml.push(`<span class="badge badge-approved" title="Manual audit approved by ${s.manual_override.approved_by || 'user'}: ${s.manual_override.reason || ''}">⚡ Approved (${origConf})</span>`);
-    } else if (conf !== null && conf !== undefined) {
-      if (isLowConf || isFailingSeg) {
-        badgesHtml.push(`<span class="badge badge-danger badge-pulse" title="Below threshold MIN_ALIGNMENT_CONFIDENCE (0.50)">⚠ Conf: ${conf.toFixed(2)}</span>`);
-      } else {
-        badgesHtml.push(`<span class="badge badge-success" title="Alignment confidence score">✓ Conf: ${conf.toFixed(2)}</span>`);
-      }
-    }
-
-    if (timing) {
-      if (timing.action === "regenerate") {
-        badgesHtml.push(`<span class="badge badge-danger" title="Overlong >20%: requires TTS chunk regeneration">🔄 Action: Regenerate</span>`);
-      } else if (timing.action === "rewrite") {
-        badgesHtml.push(`<span class="badge badge-warning" title="Overlong 10-20%: requires Flash-Lite translation rewrite">✏ Action: Rewrite</span>`);
-      } else if (timing.action === "atempo") {
-        const ratio = timing.ratio ? timing.ratio.toFixed(2) : "1.05";
-        badgesHtml.push(`<span class="badge badge-info" title="Local atempo stretch applied">⏱ Atempo ${ratio}x</span>`);
-      } else {
-        badgesHtml.push(`<span class="badge badge-success" title="Timing fits cleanly">✓ Fit</span>`);
-      }
-    }
-
-    const cid = s.chunk_id || "chunk-001";
-    const cCount = s.chunk_segment_count || 1;
-    badgesHtml.push(`<span class="badge" title="TTS Chunk covering this segment">Chunk #${cid} (${cCount} segs)</span>`);
-
-    const currentText = (s.id === activeSegId && activeValue !== null) ? activeValue : (s.target_text || "");
-
-    // Collapsed single-line card rendering (Phase 7.4.1)
-    if (isCollapsed) {
-      return `
-        <div class="${cardClass}" id="segment-card-${s.id}" data-id="${s.id}" onclick="toggleSegmentExpand('${s.id}')" title="Click to expand segment card">
-          <div class="segment-card-compact-row">
-            <div class="compact-id-group">
-              <span class="severity-dot severity-${severity}"></span>
-              <span class="segment-id-tag">#${s.id}</span>
-              <span class="segment-time-tag">[${startS}s → ${endS}s]</span>
-            </div>
-            <div class="compact-preview-text">
-              <span class="compact-source-snippet" title="${escapeHtml(s.source_text || '')}">${escapeHtml(s.source_text || '')}</span>
-              <span class="compact-target-snippet" title="${escapeHtml(currentText)}">${escapeHtml(currentText)}</span>
-            </div>
-            <div class="compact-meta-group">
-              ${conf !== null && conf !== undefined ? `<span class="badge badge-success">✓ ${conf.toFixed(2)}</span>` : ""}
-              <span class="compact-chevron">▶</span>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    // Full editable card rendering
-    return `
-      <div class="${cardClass}" id="segment-card-${s.id}" data-id="${s.id}">
-        ${isFailingSeg ? `
-          <div class="failing-segment-alert">
-            <span>⚠️ <strong>Failing segment:</strong> Low-confidence alignment caused pipeline stall. Accept alignment to proceed, or click Regenerate to re-synthesize.</span>
-          </div>
-        ` : ""}
-        <div class="segment-card-header" onclick="toggleSegmentExpand('${s.id}')" style="cursor:pointer;" title="Click header to collapse/expand">
-          <div class="flex-align-gap">
-            <span class="severity-dot severity-${severity}"></span>
-            <span class="segment-id-tag">Segment #${s.id}</span>
-            <span class="segment-time-tag">[${startS}s → ${endS}s] (${durS}s)</span>
-          </div>
-          <div class="flex-align-gap">
-            <div class="segment-badges">
-              ${badgesHtml.join("")}
-            </div>
-            <span class="compact-chevron" style="transform:rotate(90deg);">▶</span>
-          </div>
-        </div>
-        <div class="segment-grid">
-          <div class="source-box">
-            <div class="box-label-row">
-              <span class="box-label">English Source Transcript</span>
-              <span class="direction-badge dir-ltr">LTR</span>
-            </div>
-            <div class="source-text-content" dir="ltr">${escapeHtml(s.source_text || "")}</div>
-          </div>
-          <div class="target-box">
-            <div class="box-label-row">
-              <span class="box-label">Persian Target Translation</span>
-              <span class="direction-badge dir-rtl">RTL</span>
-            </div>
-            <textarea
-              class="target-text-editor"
-              id="editor-${s.id}"
-              dir="rtl"
-              rows="3"
-              data-seg-id="${s.id}"
-              data-chunk-id="${cid}"
-              data-chunk-count="${cCount}"
-              data-original="${escapeHtml(s.target_text || "")}"
-              oninput="handleSegmentInput('${s.id}')"
-            >${escapeHtml(currentText)}</textarea>
-            <div class="chunk-quota-callout" id="quota-callout-${s.id}" style="display:none;">
-              <span>⚠️</span>
-              <span class="quota-msg">Editing this segment invalidates Chunk #${cid} (${cCount} segments) and will consume 1 TTS quota call on resume.</span>
-            </div>
-          </div>
-        </div>
-        <div class="segment-card-actions">
-          ${(isLowConf || isFailingSeg) && !hasOverride ? `
-            <button
-              type="button"
-              class="btn btn-sm btn-approve-alignment"
-              id="btn-override-${s.id}"
-              onclick="handleApproveAlignment('${s.id}')"
-              title="Audit this segment and accept the alignment past the quality gate"
-            >
-              ⚡ Accept Alignment Anyway
-            </button>
-          ` : ""}
-          ${(isLowConf || isFailingSeg) ? `
-            <button
-              type="button"
-              class="btn btn-sm btn-regen-segment"
-              id="btn-regen-${s.id}"
-              onclick="handleRegenerateSegment('${s.id}')"
-              title="Invalidate TTS chunk and alignment audio to re-synthesize this segment on resume"
-            >
-              🔄 Regenerate Alignment
-            </button>
-          ` : ""}
-          <button
-            type="button"
-            class="btn btn-sm btn-primary btn-save-segment"
-            id="btn-save-${s.id}"
-            onclick="handleSaveSegment('${s.id}')"
-            disabled
-          >
-            Save Translation
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-ghost btn-seek-segment"
-            onclick="handleSeekSegment(${s.start_ms})"
-          >
-            ▶ Play Segment
-          </button>
-        </div>
-      </div>
-    `;
-  }).join("");
-
-  // Restore focus if active
-  if (activeSegId) {
-    const restored = document.getElementById(`editor-${activeSegId}`);
-    if (restored) {
-      restored.focus();
-      handleSegmentInput(activeSegId);
-    }
-  }
-}
-
-/**
- * Handle input in Persian target textarea: show quota impact and enable Save
- */
-function handleSegmentInput(segId) {
-  const editor = document.getElementById(`editor-${segId}`);
-  const saveBtn = document.getElementById(`btn-save-${segId}`);
-  const callout = document.getElementById(`quota-callout-${segId}`);
-  if (!editor || !saveBtn || !callout) return;
-
-  const original = editor.dataset.original || "";
-  const current = editor.value;
-  const isChanged = original.trim() !== current.trim();
-
-  saveBtn.disabled = !isChanged;
-  callout.style.display = isChanged ? "flex" : "none";
-}
-
-/**
- * Save edited translation text with targeted chunk invalidation
- */
-async function handleSaveSegment(segId) {
-  if (!activeJobId) return;
-  const editor = document.getElementById(`editor-${segId}`);
-  const saveBtn = document.getElementById(`btn-save-${segId}`);
-  const callout = document.getElementById(`quota-callout-${segId}`);
-  if (!editor || !saveBtn) return;
-
-  const newText = editor.value.trim();
-  saveBtn.disabled = true;
-  saveBtn.textContent = "Saving...";
-
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_text: newText }),
-    });
-    const data = await res.json();
-    if (res.ok && data.updated) {
-      editor.dataset.original = newText;
-      if (callout) callout.style.display = "none";
-      saveBtn.textContent = "Saved ✓";
-      setTimeout(() => {
-        saveBtn.textContent = "Save Translation";
-      }, 2000);
-      loadJobSegments(activeJobId);
-      pollJobStatus(activeJobId);
-    } else {
-      alert("Failed to save translation: " + (data.error || "Unknown error"));
-      saveBtn.disabled = false;
-      saveBtn.textContent = "Save Translation";
-    }
-  } catch (err) {
-    console.error("Save segment error:", err);
-    alert("Error saving translation: " + err.message);
-    saveBtn.disabled = false;
-    saveBtn.textContent = "Save Translation";
-  }
-}
-
-/**
- * Manual override ("Accept Alignment Anyway") for low-confidence alignment gate (Phase 7.1.3)
- */
-async function handleApproveAlignment(segId) {
-  if (!activeJobId) return;
-  const reason = prompt(
-    "Enter approval note for manifest audit record (optional):",
-    "Audited in Studio player - speech pronunciation acceptable"
-  );
-  if (reason === null) return; // User cancelled prompt
-
-  const btn = document.getElementById(`btn-override-${segId}`);
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Approving...";
-  }
-
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/override`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: reason || "Audited in Studio player" }),
-    });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      loadJobSegments(activeJobId);
-      pollJobStatus(activeJobId);
-    } else {
-      alert("Failed to record manual override: " + (data.error || "Unknown error"));
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "⚡ Accept Alignment Anyway";
-      }
-    }
-  } catch (err) {
-    console.error("Override alignment error:", err);
-    alert("Error recording override: " + err.message);
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "⚡ Accept Alignment Anyway";
-    }
-  }
-}
-
-/**
- * Regenerate alignment for segment: invalidate chunk & downstream stages (Phase 7.1.3)
- */
-async function handleRegenerateSegment(segId) {
-  if (!activeJobId) return;
-  const btn = document.getElementById(`btn-regen-${segId}`);
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Invalidating...";
-  }
-
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/regenerate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      alert(`Segment #${segId} invalidated (chunk: ${data.chunk_id || 'TTS'}). Click Resume to re-synthesize and re-align.`);
-      loadJobSegments(activeJobId);
-      pollJobStatus(activeJobId);
-    } else {
-      alert("Failed to regenerate segment: " + (data.error || "Unknown error"));
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "🔄 Regenerate Alignment";
-      }
-    }
-  } catch (err) {
-    console.error("Regenerate segment error:", err);
-    alert("Error regenerating segment: " + err.message);
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "🔄 Regenerate Alignment";
-    }
-  }
-}
-
-/**
- * Seek player to segment start timestamp and play
- */
-function handleSeekSegment(startMs) {
-  const video = document.getElementById("studio-video");
-  if (video) {
-    video.currentTime = startMs / 1000;
-    video.play().catch(() => {});
-  }
-}
-
-/**
- * Highlight segment card and scroll into view when clicked on timeline
- */
-function highlightAndScrollSegmentCard(segId) {
-  document.querySelectorAll(".segment-card").forEach((card) => {
-    card.classList.toggle("is-selected", card.dataset.id === segId);
-  });
-  scrollToAndHighlightSegment(segId);
-}
-
-/**
- * Scroll directly to segment card with glowing pulse highlight (Phase 7.1.1)
- */
-function scrollToAndHighlightSegment(segId) {
-  if (!segId) return;
-
-  // If currently filtering flagged only and this segment is not in current list, disable filter
-  if (filterFlaggedOnly) {
-    const isVisible = currentSegments.some(
-      (s) =>
-        s.id === segId && (
-          (s.alignment_confidence !== null && s.alignment_confidence < 0.50 && !s.manual_override) ||
-          (s.timing_outcome && (s.timing_outcome.action === "regenerate" || s.timing_outcome.action === "rewrite")) ||
-          activeJobFailedSegmentIds.includes(s.id)
-        )
-    );
-    if (!isVisible) {
-      filterFlaggedOnly = false;
-      const btnFilter = document.getElementById("btn-filter-flagged");
-      if (btnFilter) btnFilter.textContent = "Show Flagged Only";
-    }
-  }
-
-  // Ensure card is expanded
-  expandedSegmentIds.add(segId);
-  renderTranscriptInspector(currentSegments);
-
-  setTimeout(() => {
-    const card = document.getElementById(`segment-card-${segId}`);
-    if (card) {
-      card.scrollIntoView({ behavior: "smooth", block: "center" });
-      card.classList.remove("segment-card-targeted");
-      void card.offsetWidth; // trigger reflow
-      card.classList.add("segment-card-targeted");
-      setTimeout(() => {
-        card.classList.remove("segment-card-targeted");
-      }, 3200);
-    }
-  }, 60);
-}
-
-/**
- * Toggle collapsed / expanded state of segment card (Phase 7.4.1)
- */
-function toggleSegmentExpand(segId) {
-  if (expandedSegmentIds.has(segId)) {
-    expandedSegmentIds.delete(segId);
-  } else {
-    expandedSegmentIds.add(segId);
-  }
-  renderTranscriptInspector(currentSegments);
-}
-
-/**
- * Resume job directly from Job History without opening first (Phase 7.5.3)
- */
-async function resumeJobDirectly(jobId) {
-  if (!jobId) return;
-  try {
-    selectJob(jobId);
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      alert("Resume failed: " + (data.error || "Unknown error"));
-    }
-    pollJobStatus(jobId);
-    loadJobHistory();
-  } catch (err) {
-    console.error("Resume job error:", err);
-    alert("Error resuming job: " + err.message);
-  }
-}
-
-/**
- * Release media elements and playback locks
- */
-function clearActiveJobMedia() {
-  const video = document.getElementById("studio-video");
-  if (video) {
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-  }
-}
-
-/**
- * Reset active job view and monitor back to clean idle state
- */
-function resetActiveJobView() {
-  if (activeEventSource) {
-    activeEventSource.close();
-    activeEventSource = null;
-  }
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
-  activeJobId = null;
-  activeJobSnapshot = null;
-  activeJobFailedSegmentIds = [];
-
-  const title = document.getElementById("active-job-title");
-  if (title) title.textContent = "No Active Job";
-
-  const badge = document.getElementById("active-job-badge");
-  if (badge) {
-    badge.className = "status-pill status-idle";
-    badge.textContent = "Idle";
-  }
-
-  const sub = document.getElementById("active-job-sub");
-  if (sub) sub.textContent = "Select a job from history or start a new dubbing job";
-
-  const caption = document.getElementById("active-job-caption");
-  if (caption) caption.style.display = "none";
-
-  const controls = document.getElementById("monitor-controls");
-  if (controls) controls.style.display = "none";
-
-  const errBanner = document.getElementById("job-error-banner");
-  if (errBanner) errBanner.style.display = "none";
-
-  const playerSec = document.getElementById("media-player-section");
-  if (playerSec) playerSec.style.display = "none";
-
-  const timelineSec = document.getElementById("timeline-waveform-section");
-  if (timelineSec) timelineSec.style.display = "none";
-
-  const segCard = document.querySelector(".segment-editor-card");
-  if (segCard) segCard.style.display = "none";
-
-  const stepper = document.getElementById("stage-stepper");
-  if (stepper) stepper.innerHTML = "";
-
-  clearActiveJobMedia();
-}
-
-/**
- * Permanently delete a job and all associated files (source, output, cache)
- */
-async function deleteJobDirectly(jobId) {
-  if (!jobId) return;
-
-  const confirmMsg =
-    `Are you sure you want to permanently delete job "${jobId}"?\n\n` +
-    `This will completely erase all data, including:\n` +
-    `• Source video file\n` +
-    `• Dubbed / target output video file\n` +
-    `• All transcripts, translations, TTS chunks, alignments, and job files.`;
-
-  if (!confirm(confirmMsg)) {
-    return;
-  }
-
-  // If deleting the active job, immediately release media and video file locks
-  if (activeJobId === jobId) {
-    clearActiveJobMedia();
-  }
-
-  try {
-    let res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
-      method: "DELETE",
-    });
-
-    if (!res.ok && (res.status === 405 || res.status === 404)) {
-      res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/delete`, {
-        method: "POST",
-      });
-    }
-
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      alert(`Delete failed: ${data.error || res.statusText || "Unknown error"}`);
-      return;
-    }
-
-    if (activeJobId === jobId) {
-      resetActiveJobView();
-    }
-
-    await loadJobHistory();
-  } catch (err) {
-    console.error("Delete job error:", err);
-    alert("Error deleting job: " + err.message);
-  }
-}
-
-/**
- * Extract segment IDs from pipeline error string (Phase 7.1.1)
- */
-function extractSegmentIdsFromError(errorStr) {
-  if (!errorStr) return [];
-  const ids = new Set();
-  const pattern1 = /\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g;
-  let match;
-  while ((match = pattern1.exec(errorStr)) !== null) {
-    ids.add(match[1]);
-  }
-  const pattern2 = /\b(?:for|segment|seg)[\s:]+([A-Za-z0-9_-]+)\b/gi;
-  while ((match = pattern2.exec(errorStr)) !== null) {
-    ids.add(match[1]);
-  }
-  const pattern3 = /\b(S\d{3,})\b/g;
-  while ((match = pattern3.exec(errorStr)) !== null) {
-    ids.add(match[1]);
-  }
-  return Array.from(ids);
-}
-
-/**
- * Linkify segment IDs in error banner text (Phase 7.1.1)
- */
-function linkifySegmentErrorText(rawText) {
-  if (!rawText) return "";
-  let escaped = escapeHtml(rawText);
-  return escaped.replace(/\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g, (full, segId, conf) => {
-    return `<a href="javascript:void(0)" class="err-seg-link" onclick="scrollToAndHighlightSegment('${segId}')" title="Scroll to and focus Segment #${segId}">${segId}(${conf})</a>`;
-  });
-}
-
-/**
- * Escape HTML to prevent injection
- */
 function escapeHtml(str) {
-  if (!str) return "";
+  if (str === null || str === undefined) return "";
   return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -1667,3 +111,1658 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+function icon(paths, extraClass = "") {
+  return `<svg class="${extraClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+}
+
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect>',
+  checkCircle: '<circle cx="12" cy="12" r="9"></circle><path d="M8.5 12.5l2.5 2.5 4.5-5"></path>',
+  spinner: '<path d="M21 12a9 9 0 1 1-6.22-8.56"></path>',
+  alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path>',
+  pause: '<circle cx="12" cy="12" r="9"></circle><path d="M10 9v6M14 9v6"></path>',
+  x: '<circle cx="12" cy="12" r="9"></circle><path d="M15 9l-6 6M9 9l6 6"></path>',
+  clock: '<circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>',
+  film: '<rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"></path>',
+  languages: '<path d="M4 8h12M10 8v13"></path><path d="M20 4c-1.5 1.5-2 4-2 6 0 3 1 5 2 6 1-1 2-3 2-6 0-2-.5-4.5-2-6z"></path>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"></path>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path>',
+  trash: '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"></polygon>',
+  chevron: '<path d="M9 18l6-6-6-6"></path>',
+  zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>',
+  rotate: '<path d="M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>',
+  bolt: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>',
+};
+
+/**
+ * Normalise a job payload into one of the UI states.
+ *
+ * A manifest's `status` holds the *last completed stage*, not a lifecycle
+ * word, so a job that is neither running nor finished but has progress is
+ * "stopped" — resumable, and distinct from a job that never started.
+ */
+function jobState(job) {
+  if (!job) return "pending";
+  if (job.status === "COMPLETED") return "completed";
+  if (job.status === "FAILED") return "failed";
+  if (job.status === "PAUSED") return "paused";
+  if (job.status === "CANCELLED") return "cancelled";
+  if (job.is_running) return "running";
+  if ((job.completed_stages || []).length > 0) return "stopped";
+  return "pending";
+}
+
+const STATE_LABEL = {
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  paused: "Paused",
+  stopped: "Stopped",
+  cancelled: "Cancelled",
+  pending: "Not started",
+};
+
+const STATE_ICON = {
+  running: `<svg class="status-icon si-running" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${ICONS.spinner}</svg>`,
+  completed: `<svg class="status-icon si-completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.checkCircle}</svg>`,
+  failed: `<svg class="status-icon si-failed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.alert}</svg>`,
+  paused: `<svg class="status-icon si-paused" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.pause}</svg>`,
+  stopped: `<svg class="status-icon si-paused" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.pause}</svg>`,
+  cancelled: `<svg class="status-icon si-cancelled" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.x}</svg>`,
+  pending: `<svg class="status-icon si-pending" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS.clock}</svg>`,
+};
+
+function relativeTime(epochSeconds) {
+  if (!epochSeconds) return "—";
+  const deltaS = Math.floor(Date.now() / 1000 - epochSeconds);
+  if (deltaS < 45) return "just now";
+  if (deltaS < 3600) return `${Math.round(deltaS / 60)}m ago`;
+  if (deltaS < 86400) return `${Math.round(deltaS / 3600)}h ago`;
+  if (deltaS < 2592000) return `${Math.round(deltaS / 86400)}d ago`;
+  return new Date(epochSeconds * 1000).toLocaleDateString();
+}
+
+function humanDuration(ms) {
+  if (!ms) return "—";
+  const totalS = ms / 1000;
+  if (totalS < 60) return `${totalS.toFixed(1)}s`;
+  const m = Math.floor(totalS / 60);
+  const s = Math.round(totalS % 60);
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function basename(p) {
+  return p ? String(p).split(/[\\/]/).pop() : "—";
+}
+
+/** Mirror of app.studio.application.sanitize_job_id for the job title field. */
+function sanitizeJobName(raw) {
+  let name = String(raw || "").split(/[\\/]/).pop().trim();
+  name = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^[.\s]+|[.\s]+$/g, "");
+  name = name.replace(/\s+/g, "_");
+  if (name.length > 96) name = name.slice(0, 96).replace(/[._]+$/, "");
+  return name;
+}
+
+function languageName(code) {
+  if (!code || code === "auto") return "Auto";
+  const found = LANGUAGE_OPTIONS.find((l) => l.id === code);
+  return found ? found.label : code.toUpperCase();
+}
+
+/** Extract a structured [ERROR_CODE] prefix from the real exception string. */
+function parseError(raw) {
+  const text = String(raw || "").trim();
+  const m = text.match(/^\[([A-Z0-9_]+)\]\s*([\s\S]*)$/);
+  if (m) return { code: m[1], message: m[2] || text };
+  return { code: null, message: text };
+}
+
+/** Pull segment ids mentioned in a failure message, using the existing patterns. */
+function extractSegmentIdsFromError(errorStr) {
+  if (!errorStr) return [];
+  const ids = new Set();
+  let match;
+  const p1 = /\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g;
+  while ((match = p1.exec(errorStr)) !== null) ids.add(match[1]);
+  const p2 = /\b(?:for|segment|seg)[\s:]+([A-Za-z0-9_-]+)\b/gi;
+  while ((match = p2.exec(errorStr)) !== null) ids.add(match[1]);
+  const p3 = /\b(S\d{3,})\b/g;
+  while ((match = p3.exec(errorStr)) !== null) ids.add(match[1]);
+  return Array.from(ids);
+}
+
+function linkifySegmentErrorText(rawText) {
+  let escaped = escapeHtml(rawText);
+  return escaped.replace(/\b([A-Za-z0-9_-]+)\s*\(([0-9.]+)\)/g, (_full, segId) =>
+    `<a href="#" class="err-seg-link" data-seg-link="${escapeHtml(segId)}">${escapeHtml(segId)}</a>`);
+}
+
+/** Which stages are done / current / failed for a given job. */
+function stageProgress(job) {
+  const done = new Set((job && job.completed_stages) || []);
+  const failedStage = job && job.failed_stage;
+  const state = jobState(job);
+  const currentId = STAGE_IDS.find((id) => !done.has(id)) || null;
+  return {
+    done,
+    failedStage,
+    currentId,
+    state,
+    doneCount: STAGE_IDS.filter((id) => done.has(id)).length,
+    percent: Math.round((STAGE_IDS.filter((id) => done.has(id)).length / STAGE_IDS.length) * 100),
+  };
+}
+
+function toast(message, kind = "success") {
+  const el = $("toast");
+  if (!el) return;
+  el.className = `toast is-${kind}`;
+  el.innerHTML = `${icon(kind === "error" ? ICONS.alert : ICONS.checkCircle)}<span>${escapeHtml(message)}</span>`;
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.hidden = true; }, kind === "error" ? 6000 : 3200);
+}
+
+/* ------------------------------------------------------------------ view -- */
+function setView(name) {
+  ["dashboard", "job", "settings"].forEach((v) => {
+    const el = $(`view-${v}`);
+    if (el) el.hidden = v !== name;
+  });
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.view === (name === "job" ? "dashboard" : name));
+  });
+
+  const headings = {
+    dashboard: ["Dashboard", "Manage the local dubbing pipeline from source to final render"],
+    job: ["Dubbing Job", "Live pipeline state, segment timing and recovery actions"],
+    settings: ["Settings", "Models, media limits and pipeline defaults"],
+  };
+  const [title, sub] = headings[name] || headings.dashboard;
+  $("page-title").textContent = title;
+  $("page-subtitle").textContent = sub;
+}
+
+function setLive(mode) {
+  liveMode = mode;
+  const pill = $("live-pill");
+  const label = $("live-label");
+  if (!pill) return;
+  pill.classList.remove("is-offline", "is-polling", "is-pulsing");
+  if (mode === "offline") {
+    pill.classList.add("is-offline");
+    label.textContent = "offline";
+  } else if (mode === "polling") {
+    pill.classList.add("is-polling", "is-pulsing");
+    label.textContent = "polling";
+  } else {
+    pill.classList.add("is-pulsing");
+    label.textContent = "live";
+  }
+  $("system-state").textContent = mode === "offline" ? "unreachable" : "ready";
+}
+
+/* -------------------------------------------------------------- boot ----- */
+document.addEventListener("DOMContentLoaded", () => {
+  buildStageLegend();
+  buildLanguageSelects();
+  buildVoicePills();
+  bindEvents();
+  initVisualizers();
+  initPlayerControls();
+  setView("dashboard");
+  loadSettings().finally(() => {
+    applySettingsToJobForm();
+    loadJobList();
+  });
+});
+
+function buildStageLegend() {
+  $("stage-legend").innerHTML = PIPELINE_STAGES.map((s, i) => `
+    <li>
+      <span class="legend-step">${i + 1}</span>
+      <span class="legend-dot s-${s.slug}"></span>
+      <span>${escapeHtml(s.short)}</span>
+    </li>`).join("");
+}
+
+function buildLanguageSelects() {
+  const opts = LANGUAGE_OPTIONS.map(
+    (l) => `<option value="${l.id}">${escapeHtml(l.label)}${l.id !== "auto" ? ` (${l.id})` : ""}</option>`
+  ).join("");
+  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select"].forEach((id) => {
+    const el = $(id);
+    if (el) el.innerHTML = opts;
+  });
+}
+
+function buildVoicePills() {
+  $("voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
+    `<button type="button" class="pill" data-voice="${v.id}" data-hint="${escapeHtml(v.hint)}">${escapeHtml(v.label)}</button>`
+  ).join("");
+  $("cfg-voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
+    `<button type="button" class="pill" data-voice="${v.id}">${escapeHtml(v.label)}</button>`
+  ).join("");
+}
+
+function selectVoice(voiceId) {
+  selectedVoice = voiceId;
+  document.querySelectorAll("#voice-pills .pill").forEach((p) => {
+    p.classList.toggle("is-selected", p.dataset.voice === voiceId);
+  });
+  // Derive the caption from the same lookup that highlights the pill, so the two
+  // can never describe different voices.
+  $("voice-hint").textContent = voiceCaption(voiceId);
+  const sel = $("voice-pills").querySelector("input, select");
+  if (sel) sel.value = voiceId;
+}
+
+function initVisualizers() {
+  const video = $("studio-video");
+  if (window.StudioWaveform) {
+    waveformInstance = new StudioWaveform("waveform-canvas", "waveform-container", "waveform-playhead");
+    if (video) waveformInstance.attachVideo(video);
+  }
+  if (window.StudioTimeline) {
+    timelineInstance = new StudioTimeline("timeline-track", "timeline-playhead", {
+      rulerId: "timeline-ruler",
+      fitBarId: "fit-bar",
+      onSelectSegment: (seg) => { expandAndScrollToSegment(seg.id); },
+    });
+    if (video) timelineInstance.attachVideo(video);
+  }
+  if ("IntersectionObserver" in window) {
+    thumbObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          const v = entry.target;
+          if (v.dataset.src && !v.src) {
+            v.src = v.dataset.src;
+            thumbObserver.unobserve(v);
+          }
+        }
+      });
+    }, { rootMargin: "160px" });
+  }
+}
+
+function bindEvents() {
+  // --- navigation
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (b.dataset.view === "settings") {
+        setView("settings");
+        loadSettings();
+      } else {
+        setView("dashboard");
+      }
+    });
+  });
+  $("btn-back").addEventListener("click", () => setView("dashboard"));
+  $("btn-refresh-jobs").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    btn.classList.add("is-spinning");
+    setTimeout(() => btn.classList.remove("is-spinning"), 600);
+    loadJobList();
+  });
+  document.querySelectorAll("[data-open-modal]").forEach((b) => b.addEventListener("click", openModal));
+
+  // --- modal
+  $("btn-new-job").addEventListener("click", openModal);
+  $("btn-close-modal").addEventListener("click", closeModal);
+  $("btn-cancel-modal").addEventListener("click", closeModal);
+  $("new-job-modal").addEventListener("mousedown", (e) => {
+    if (e.target === $("new-job-modal")) closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("new-job-modal").hidden) closeModal();
+  });
+  $("new-job-form").addEventListener("submit", submitNewJob);
+
+  $("voice-pills").addEventListener("click", (e) => {
+    const pill = e.target.closest(".pill");
+    if (pill) selectVoice(pill.dataset.voice);
+  });
+  $("input-path").addEventListener("change", (e) => {
+    if (e.target.value.trim()) inspectMedia(e.target.value.trim());
+  });
+
+  bindFileUpload();
+
+  // --- job detail
+  $("track-tabs").addEventListener("click", (e) => {
+    const tab = e.target.closest(".track-tab");
+    if (!tab) return;
+    const key = tab.dataset.track;
+    const names = { final: "output/final.mp4", mixed: "mix/mixed.wav", source: "source/audio.wav" };
+    loadMediaTrack(key, names[key] || key);
+  });
+  $("btn-toggle-expand").addEventListener("click", () => {
+    expandAllState = !expandAllState;
+    if (expandAllState) currentSegments.forEach((s) => expandedSegmentIds.add(s.id));
+    else expandedSegmentIds.clear();
+    renderSegments();
+  });
+  $("btn-filter-flagged").addEventListener("click", () => {
+    filterFlaggedOnly = !filterFlaggedOnly;
+    renderSegments();
+  });
+
+  // --- settings
+  $("cfg-voice-pills").addEventListener("click", (e) => {
+    const pill = e.target.closest(".pill");
+    if (!pill) return;
+    settingsCache.defaults.default_voice = pill.dataset.voice;
+    // Only move the selection — a full syncSettingsForm() here would discard
+    // whatever the user has typed into the other fields.
+    document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+      p.classList.toggle("is-selected", p === pill);
+    });
+  });
+  $("btn-save-settings").addEventListener("click", saveSettings);
+  $("btn-reset-settings").addEventListener("click", loadSettings);
+}
+
+function bindFileUpload() {
+  const fileInput = $("file-upload-input");
+  const btn = $("btn-pick-file");
+  const inputPath = $("input-path");
+  const status = $("upload-status");
+  if (!fileInput || !btn) return;
+
+  btn.addEventListener("click", () => fileInput.click());
+
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (!file) return;
+
+    const originalLabel = btn.innerHTML;
+    const setBusy = (t) => { btn.disabled = true; btn.textContent = t; };
+    const setIdle = () => { btn.disabled = false; btn.innerHTML = originalLabel; };
+    const say = (t) => { if (status) status.textContent = t; };
+
+    setBusy("Uploading… 0%");
+    say(`Uploading ${file.name}…`);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload?filename=" + encodeURIComponent(file.name));
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round((e.loaded / e.total) * 100);
+      btn.textContent = `Uploading… ${pct}%`;
+      say(`Uploading ${file.name}… ${pct}%`);
+    };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || "{}");
+        if (xhr.status < 200 || xhr.status >= 300 || data.error) {
+          throw new Error(data.error || `Upload failed (HTTP ${xhr.status})`);
+        }
+        if (!data.path) throw new Error("Server did not return a file path");
+        inputPath.value = data.path;
+        inputPath.dispatchEvent(new Event("change", { bubbles: true }));
+        say(`Uploaded ${file.name} · server path ${data.path}`);
+      } catch (err) {
+        say(`Upload failed: ${err.message}. You can type the full local path instead.`);
+        toast("Upload failed — type the path manually", "error");
+      } finally {
+        setIdle();
+      }
+    };
+    xhr.onerror = () => { say("Network error during upload."); toast("Network error during upload", "error"); setIdle(); };
+    xhr.ontimeout = () => { say("Upload timed out."); toast("Upload timed out", "error"); setIdle(); };
+    xhr.onabort = setIdle;
+    xhr.send(file);
+  });
+}
+
+/* ------------------------------------------------------------- settings -- */
+async function loadSettings() {
+  try {
+    const res = await fetch("/api/config");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    settingsCache = data.settings;
+    syncSettingsForm();
+    applySettingsToJobForm();
+  } catch (err) {
+    console.error("Settings load failed:", err);
+    setSettingsStatus("Could not load settings from the server", "error");
+  }
+}
+
+function syncSettingsForm() {
+  if (!settingsCache) return;
+  const m = settingsCache.models;
+  const media = settingsCache.media;
+  const def = settingsCache.defaults;
+  const sys = settingsCache.system;
+
+  const set = (id, value) => { const el = $(id); if (el) el.value = value; };
+  set("cfg-transcribe-model", m.transcribe);
+  set("cfg-translation-model", m.translation);
+  set("cfg-tts-model", m.tts);
+  set("cfg-repair-model", m.repair);
+  set("cfg-translate-fallbacks", (m.translation_fallbacks || []).join(","));
+  set("cfg-tts-fallbacks", (m.tts_fallbacks || []).join(","));
+  set("cfg-subprocess-timeout", media.subprocess_timeout);
+  set("cfg-max-duration", media.max_duration_seconds);
+  set("cfg-chunk-ms", media.chunk_ms);
+  set("cfg-bitrate", media.output_audio_bitrate);
+  set("cfg-bed-db", media.bed_db);
+  set("cfg-dialogue-db", media.dialogue_db);
+  set("cfg-vocal-removal", media.vocal_removal);
+  set("cfg-source-lang", def.source_language);
+  set("cfg-target-lang", def.target_language);
+  set("cfg-gender", def.gender);
+  set("cfg-context", def.context);
+  set("cfg-log-level", sys.log_level);
+  $("cfg-mute-speech").checked = !!media.mute_speech;
+
+  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+    p.classList.toggle("is-selected", p.dataset.voice === def.default_voice);
+  });
+}
+
+function setSettingsStatus(message, kind) {
+  const el = $("settings-status");
+  if (!el) return;
+  el.hidden = false;
+  el.className = `save-toast${kind === "error" ? " is-error" : ""}`;
+  el.textContent = message;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.hidden = true; }, 5000);
+}
+
+/** Collect the editable settings form into a flat, typed payload. */
+function collectSettings() {
+  // `mode` matters: bed/dialogue are fractional dB, the rest are whole numbers.
+  const num = (id, mode) => {
+    const raw = $(id).value.trim();
+    if (raw === "") return null;
+    return mode === "float" ? parseFloat(raw) : parseInt(raw, 10);
+  };
+  const list = (id) => $(id).value.split(",").map((s) => s.trim()).filter(Boolean);
+  const voicePill = document.querySelector("#cfg-voice-pills .pill.is-selected");
+
+  return {
+    transcribe_model: $("cfg-transcribe-model").value.trim(),
+    translation_model: $("cfg-translation-model").value.trim(),
+    tts_model: $("cfg-tts-model").value.trim(),
+    repair_model: $("cfg-repair-model").value.trim(),
+    translation_fallbacks: list("cfg-translate-fallbacks"),
+    tts_fallbacks: list("cfg-tts-fallbacks"),
+    subprocess_timeout: num("cfg-subprocess-timeout", "int"),
+    max_duration_seconds: num("cfg-max-duration", "int"),
+    chunk_ms: num("cfg-chunk-ms", "int"),
+    output_audio_bitrate: $("cfg-bitrate").value,
+    bed_db: num("cfg-bed-db", "float"),
+    dialogue_db: num("cfg-dialogue-db", "float"),
+    vocal_removal: $("cfg-vocal-removal").value,
+    mute_speech: $("cfg-mute-speech").checked,
+    source_language: $("cfg-source-lang").value,
+    target_language: $("cfg-target-lang").value,
+    gender: $("cfg-gender").value,
+    context: $("cfg-context").value,
+    log_level: $("cfg-log-level").value,
+    default_voice: voicePill ? voicePill.dataset.voice : "fa-narrator-01",
+  };
+}
+
+async function saveSettings() {
+  const btn = $("btn-save-settings");
+  btn.disabled = true;
+  setSettingsStatus("Saving…", "success");
+  try {
+    const res = await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: collectSettings() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    settingsCache = data.settings;
+    syncSettingsForm();
+    applySettingsToJobForm();
+    setSettingsStatus(`Saved to ${data.env_path}`, "success");
+    toast("Configuration saved to .env");
+  } catch (err) {
+    setSettingsStatus(err.message, "error");
+    toast(`Save failed: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** Pre-fill the New Job form from saved defaults, falling back to the CLI defaults. */
+function applySettingsToJobForm() {
+  // app/cli.py + app/config.py defaults, used when /api/config is unreachable so
+  // the form is still usable and the voice caption still matches the selection.
+  const d = settingsCache ? settingsCache.defaults : CLI_DEFAULTS.defaults;
+  const media = settingsCache ? settingsCache.media : CLI_DEFAULTS.media;
+
+  $("source-lang-select").value = d.source_language || "en";
+  $("target-lang-select").value = d.target_language || "fa";
+  $("gender-select").value = GENDER_OPTIONS.includes(d.gender) ? d.gender : "auto";
+  $("context-select").value = CONTEXT_OPTIONS.includes(d.context) ? d.context : "auto";
+  $("vocal-removal-select").value = VOCAL_OPTIONS.includes(media.vocal_removal) ? media.vocal_removal : "auto";
+  $("bed-db").value = media.bed_db;
+  $("dialogue-db").value = media.dialogue_db;
+  $("mute-speech").checked = !!media.mute_speech;
+  selectVoice(d.default_voice || "fa-narrator-01");
+}
+
+/* -------------------------------------------------------------- new job --- */
+function openModal() {
+  $("new-job-modal").hidden = false;
+  $("new-job-error").hidden = true;
+  setTimeout(() => $("input-path").focus(), 30);
+}
+
+function closeModal() {
+  $("new-job-modal").hidden = true;
+}
+
+async function submitNewJob(e) {
+  e.preventDefault();
+  const errEl = $("new-job-error");
+  errEl.hidden = true;
+
+  const inputPath = $("input-path").value.trim();
+  if (!inputPath) {
+    errEl.textContent = "A source video path is required.";
+    errEl.hidden = false;
+    return;
+  }
+
+  const title = $("job-title-input").value.trim();
+  const payload = {
+    input_path: inputPath,
+    output_path: $("output-path").value.trim() || null,
+    // The title becomes the job directory name, so mirror the server's
+    // sanitisation here to surface problems before the round-trip.
+    job_id: title ? sanitizeJobName(title) : null,
+    source_language: $("source-lang-select").value,
+    target_language: $("target-lang-select").value,
+    voice: selectedVoice,
+    gender: $("gender-select").value,
+    context: $("context-select").value,
+    vocal_removal: $("vocal-removal-select").value,
+    tts_strategy: $("tts-strategy-select").value,
+    bed_db: parseFloat($("bed-db").value),
+    dialogue_db: parseFloat($("dialogue-db").value),
+    mute_speech: $("mute-speech").checked,
+    resume: $("resume-job-check").checked,
+  };
+
+  const btn = $("btn-start-job");
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = "Starting…";
+
+  try {
+    const res = await fetch("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.job) throw new Error(data.error || `HTTP ${res.status}`);
+    closeModal();
+    $("job-title-input").value = "";
+    $("new-job-form").reset();
+    applySettingsToJobForm();
+    toast(`Job ${data.job.job_id} started`);
+    selectJob(data.job.job_id);
+    loadJobList();
+  } catch (err) {
+    errEl.textContent = `Could not start job: ${err.message}`;
+    errEl.hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+async function inspectMedia(filePath) {
+  const slot = $("inspect-slot");
+  try {
+    const res = await fetch(`/api/inspect?path=${encodeURIComponent(filePath)}`);
+    if (!res.ok) { slot.hidden = true; return; }
+    const data = await res.json();
+    $("inspect-duration").textContent = `${data.duration_seconds}s`;
+    $("inspect-video-codec").textContent = data.video_codec || "unknown";
+    $("inspect-calls").textContent = `~${(data.quota_plan && data.quota_plan.estimated_api_calls) || 0}`;
+    const warn = data.quota_plan && data.quota_plan.warning;
+    $("quota-warning").hidden = !warn;
+    if (warn) $("quota-warning-text").textContent = warn;
+    slot.hidden = false;
+  } catch (err) {
+    console.error("Media inspection failed:", err);
+    slot.hidden = true;
+  }
+}
+
+/* ------------------------------------------------------------ dashboard --- */
+async function loadJobList() {
+  try {
+    const res = await fetch("/api/jobs");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    setLive(liveMode === "offline" ? "idle" : liveMode);
+    serverReachable = true;
+    allJobs = data.jobs || [];
+    renderStats();
+    renderJobList();
+  } catch (err) {
+    console.error("Error loading jobs:", err);
+    serverReachable = false;
+    setLive("offline");
+    $("job-list").innerHTML = '<div class="empty-state">Could not reach the local Studio server.</div>';
+  }
+}
+
+function renderStats() {
+  const counts = { total: allJobs.length, completed: 0, running: 0, failed: 0 };
+  allJobs.forEach((j) => {
+    const s = jobState(j);
+    if (s === "completed") counts.completed++;
+    else if (s === "running" || s === "paused" || s === "stopped") counts.running++;
+    else if (s === "failed") counts.failed++;
+  });
+
+  const cards = [
+    { key: "Total Jobs", value: counts.total, tone: "blue", ic: ICONS.grid },
+    { key: "Completed", value: counts.completed, tone: "green", ic: ICONS.checkCircle },
+    { key: "In Progress", value: counts.running, tone: "amber", ic: ICONS.spinner },
+    { key: "Failed", value: counts.failed, tone: "red", ic: ICONS.alert },
+  ];
+
+  $("stat-grid").innerHTML = cards.map((c) => `
+    <div class="stat-card">
+      <div class="stat-card-head">
+        <div>
+          <span class="label">${escapeHtml(c.key)}</span>
+          <div class="stat-value" style="margin-top:9px;">${c.value}</div>
+        </div>
+        <div class="stat-icon tone-${c.tone}">${icon(c.ic)}</div>
+      </div>
+    </div>`).join("");
+
+  $("nav-job-count").textContent = counts.total;
+}
+
+/** One segment of a horizontal step-dot bar, per real pipeline stage. */
+function renderStepDots(job) {
+  const p = stageProgress(job);
+  return `<div class="step-dots">${STAGE_IDS.map((id) => {
+    let cls = "";
+    if (p.failedStage === id) cls = "is-failed";
+    else if (p.done.has(id)) cls = "is-done";
+    else if (p.state === "running" && id === p.currentId) cls = "is-current";
+    return `<span class="sd ${cls}"></span>`;
+  }).join("")}</div>`;
+}
+
+function jobStatusLine(job) {
+  const p = stageProgress(job);
+  const state = p.state;
+
+  if (state === "completed") {
+    return `<span class="s-green">Completed</span>`;
+  }
+  if (state === "failed") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === job.failed_stage);
+    return `<span class="s-red">Failed at ${escapeHtml(stage ? stage.short : job.failed_stage || "unknown")}</span>`;
+  }
+  if (state === "paused") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return `<span class="s-amber">Paused at ${escapeHtml(stage ? stage.short : "—")}</span>`;
+  }
+  if (state === "stopped") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return `<span class="s-amber">${p.percent}% — stopped at ${escapeHtml(stage ? stage.short : "—")}</span>`;
+  }
+  if (state === "cancelled") {
+    return `<span class="s-muted">Cancelled</span>`;
+  }
+  if (state === "running") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return `<span class="s-amber">${p.percent}% — ${escapeHtml(stage ? stage.short : "starting")}</span>`;
+  }
+  return `<span class="s-muted">Not started</span>`;
+}
+
+/** A real frame from the rendered artifact when one exists, else a film tile. */
+function renderThumb(job) {
+  const hasFinal = Boolean(job.artifacts && job.artifacts.final);
+  if (!hasFinal) {
+    return `<div class="job-thumb">${icon(ICONS.film)}</div>`;
+  }
+  const src = `/media/${encodeURIComponent(job.job_id)}/final`;
+  const video = `<video muted playsinline preload="metadata" data-src="${src}" src="" aria-hidden="true"></video>`;
+  const glyph = `<span class="play-glyph">${icon(ICONS.film)}</span>`;
+  return `<div class="job-thumb is-live">${glyph}${video}</div>`;
+}
+
+function renderJobList() {
+  const list = $("job-list");
+  if (!allJobs.length) {
+    list.innerHTML = '<div class="empty-state">No jobs yet. Create one with “+ New Dubbing Job”.</div>';
+    return;
+  }
+
+  list.innerHTML = allJobs.map((job) => {
+    const state = jobState(job);
+    const title = job.job_id || basename(job.input_path);
+    const dur = humanDuration(job.source_duration_ms);
+    const voice = (job.models && job.models.voice) || null;
+    const segCount = job.segment_count != null ? job.segment_count : null;
+
+    return `
+      <article class="job-card${job.job_id === activeJobId ? " is-active" : ""}" data-job="${escapeHtml(job.job_id)}"
+               tabindex="0" role="button" aria-label="Open job ${escapeHtml(title)}">
+        ${renderThumb(job)}
+        <div class="job-body">
+          <div class="job-title-row">
+            ${STATE_ICON[state]}
+            <span class="job-title">${escapeHtml(title)}</span>
+          </div>
+          <div class="job-meta-row">
+            <span class="m lang-pair">${icon(ICONS.languages)}${escapeHtml(languageName(job.source_language))} → ${escapeHtml(languageName(job.target_language))}</span>
+            <span class="m">${icon(ICONS.clock)}${escapeHtml(dur)}</span>
+            <span class="m">${escapeHtml(relativeTime(job.updated_at))}</span>
+            ${segCount != null ? `<span class="m">${icon(ICONS.list)}${segCount} segment${segCount === 1 ? "" : "s"}</span>` : ""}
+            ${voice ? `<span class="m">${icon(ICONS.mic)}${escapeHtml(voice)}</span>` : ""}
+          </div>
+          ${renderStepDots(job)}
+          <div class="job-status-line">${jobStatusLine(job)}</div>
+        </div>
+      </article>`;
+  }).join("");
+
+  list.querySelectorAll(".job-card").forEach((card) => {
+    const open = () => selectJob(card.dataset.job);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+    });
+  });
+
+  // Lazily attach thumbnail sources only for cards near the viewport.
+  if (thumbObserver) {
+    list.querySelectorAll("video[data-src]").forEach((v) => thumbObserver.observe(v));
+  } else {
+    list.querySelectorAll("video[data-src]").forEach((v) => { v.src = v.dataset.src; });
+  }
+}
+
+/* ----------------------------------------------------------- job detail --- */
+function selectJob(jobId) {
+  if (!jobId) return;
+  activeJobId = jobId;
+  setView("job");
+  renderJobList();
+
+  const video = $("studio-video");
+  if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+  $("panel-player").hidden = true;
+  $("panel-timeline").hidden = true;
+  $("panel-segments").hidden = true;
+  $("job-alert-slot").innerHTML = "";
+  currentSegments = [];
+  renderStepperPlaceholder();
+
+  loadJobSegments(jobId);
+  connectSSE(jobId);
+}
+
+function renderStepperPlaceholder() {
+  $("pipeline-steps").innerHTML = "";
+  $("pipeline-progress").style.width = "0%";
+  $("pipeline-summary").textContent = "";
+  $("job-title").textContent = "Loading…";
+  $("job-id").textContent = "";
+  $("job-meta").innerHTML = "";
+  $("job-actions").innerHTML = "";
+}
+
+function connectSSE(jobId) {
+  if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+
+  setLive("sse");
+
+  try {
+    activeEventSource = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+
+    const onChange = () => { pollJobStatus(jobId); loadJobList(); };
+
+    activeEventSource.addEventListener("snapshot", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.data) updateJobView(payload.data);
+      } catch (err) { console.error("snapshot parse failed:", err); }
+    });
+    ["stage_completed", "stage_paused", "job_paused", "stage_failed", "stages_invalidated"].forEach((evt) => {
+      activeEventSource.addEventListener(evt, onChange);
+    });
+    ["segment_updated", "manual_override_added"].forEach((evt) => {
+      activeEventSource.addEventListener(evt, () => loadJobSegments(jobId));
+    });
+    activeEventSource.addEventListener("job_deleted", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.job_id === activeJobId) { resetJobView(); loadJobList(); setView("dashboard"); }
+      } catch (err) { console.error("job_deleted parse failed:", err); }
+    });
+
+    activeEventSource.onerror = () => {
+      setLive("polling");
+      if (!pollTimer) {
+        pollJobStatus(jobId);
+        pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
+      }
+    };
+  } catch (err) {
+    console.error("SSE connect failed:", err);
+    setLive("polling");
+    pollJobStatus(jobId);
+    pollTimer = setInterval(() => pollJobStatus(jobId), POLL_INTERVAL_MS);
+  }
+}
+
+async function pollJobStatus(jobId) {
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.job) return;
+    updateJobView(data.job);
+    if (!data.job.is_running && ["COMPLETED", "FAILED"].includes(data.job.status) && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      loadJobList();
+    }
+  } catch (err) {
+    console.error("Poll status failed:", err);
+  }
+}
+
+function updateJobView(job) {
+  currentJob = job;
+  const state = jobState(job);
+  const p = stageProgress(job);
+
+  $("job-title").textContent = job.job_id || basename(job.input_path);
+  $("job-id").textContent = basename(job.input_path);
+
+  renderMetaChips(job, state);
+  renderActions(job, state);
+  renderAlert(job, state);
+  renderStepper(job, p);
+  renderPlayer(job);
+  renderArtifacts(job);
+
+  if (job.job_id === activeJobId) loadJobSegments(job.job_id, job.source_duration_ms);
+}
+
+/* ---- meta chips */
+function renderMetaChips(job, state) {
+  const chip = (ic, inner) => `<span class="chip">${icon(ic)}${inner}</span>`;
+  const segCount = job.segment_count != null ? job.segment_count : currentSegments.length;
+  const voice = (job.models && job.models.voice) || null;
+
+  $("job-meta").innerHTML = [
+    chip(ICONS.languages, `<span class="chip-strong">${escapeHtml(languageName(job.source_language))}</span> → <span class="chip-strong">${escapeHtml(languageName(job.target_language))}</span>`),
+    chip(ICONS.clock, `<span class="chip-strong">${escapeHtml(humanDuration(job.source_duration_ms))}</span>`),
+    chip(ICONS.list, `<span class="chip-strong">${segCount}</span> segment${segCount === 1 ? "" : "s"}`),
+    voice ? chip(ICONS.mic, escapeHtml(voice)) : "",
+    `<span class="badge badge-${state === "pending" ? "pending" : state}">${escapeHtml(STATE_LABEL[state])}</span>`,
+    `<span class="chip-rel">${escapeHtml(relativeTime(job.updated_at))}</span>`,
+  ].filter(Boolean).join("");
+}
+
+/* ---- action buttons: only the actions this backend actually supports */
+function renderActions(job, state) {
+  const jid = encodeURIComponent(job.job_id);
+  const btns = [];
+
+  if (state === "running") {
+    btns.push(`<button type="button" class="btn btn-warning" data-action="pause">${icon(ICONS.pause)}Pause</button>`);
+    btns.push(`<button type="button" class="btn btn-danger" data-action="cancel">${icon(ICONS.x)}Cancel</button>`);
+  } else if (state === "paused" || state === "stopped") {
+    btns.push(`<button type="button" class="btn btn-success" data-action="resume">${icon(ICONS.play)}Resume</button>`);
+    btns.push(`<button type="button" class="btn btn-danger" data-action="cancel">${icon(ICONS.x)}Cancel</button>`);
+  } else if (state === "failed" || state === "cancelled") {
+    btns.push(`<button type="button" class="btn btn-primary" data-action="retry">${icon(ICONS.rotate)}Retry</button>`);
+    if (job.failed_stage) {
+      btns.push(`<button type="button" class="btn btn-warning" data-action="retry-stage">${icon(ICONS.rotate)}Retry ${escapeHtml(shortStageName(job.failed_stage))}</button>`);
+    }
+  } else if (state === "completed") {
+    const outName = basename(job.output_path) || `${job.job_id}_dubbed.mp4`;
+    btns.push(`<a class="btn btn-success" data-action="download" href="/media/${jid}/final" download="${escapeHtml(outName)}">${icon(ICONS.download)}Download</a>`);
+  }
+
+  btns.push(`<button type="button" class="btn btn-danger" data-action="delete" title="Delete this job and all its files">${icon(ICONS.trash)}</button>`);
+
+  $("job-actions").innerHTML = btns.join("");
+  $("job-actions").querySelectorAll("[data-action]").forEach((btn) => {
+    btn.addEventListener("click", () => handleJobAction(btn.dataset.action, job));
+  });
+}
+
+function shortStageName(id) {
+  const s = PIPELINE_STAGES.find((x) => x.id === id);
+  return s ? s.short : id;
+}
+
+async function handleJobAction(action, job) {
+  const jid = encodeURIComponent(job.job_id);
+  try {
+    if (action === "pause") {
+      await fetch(`/api/jobs/${jid}/pause`, { method: "POST" });
+      toast("Job paused");
+    } else if (action === "resume" || action === "retry") {
+      await fetch(`/api/jobs/${jid}/resume`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
+      });
+      toast("Job resumed from its last completed stage");
+    } else if (action === "retry-stage") {
+      await fetch(`/api/jobs/${jid}/resume`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force_stage: job.failed_stage }),
+      });
+      toast(`Re-running from ${shortStageName(job.failed_stage)}`);
+    } else if (action === "cancel") {
+      if (!confirm(`Cancel job "${job.job_id}"? Completed stages stay cached on disk.`)) return;
+      await fetch(`/api/jobs/${jid}/cancel`, { method: "POST" });
+      toast("Job cancelled");
+    } else if (action === "delete") {
+      await deleteJob(job.job_id);
+      return;
+    }
+    pollJobStatus(job.job_id);
+    loadJobList();
+  } catch (err) {
+    console.error(`${action} failed:`, err);
+    toast(`${action} failed: ${err.message}`, "error");
+  }
+}
+
+/* ---- failure alert */
+function renderAlert(job, state) {
+  const slot = $("job-alert-slot");
+
+  // A cancelled job also carries an `error` string ("Cancelled by user"), but it
+  // is not a pipeline failure — report it neutrally instead of as a red alert.
+  if (state === "cancelled") {
+    slot.innerHTML = job.error ? `
+      <div class="alert alert-neutral">
+        <div class="alert-icon neutral">${icon(ICONS.pause)}</div>
+        <div class="alert-content">
+          <div class="alert-title"><span>Job cancelled</span></div>
+          <div class="alert-msg neutral-msg">${escapeHtml(parseError(job.error).message)}</div>
+        </div>
+      </div>` : "";
+    return;
+  }
+
+  if (state !== "failed" || !job.error) { slot.innerHTML = ""; return; }
+
+  const { code, message } = parseError(job.error);
+  const stage = PIPELINE_STAGES.find((s) => s.id === job.failed_stage);
+  const segIds = extractSegmentIdsFromError(job.error);
+  activeJobFailedSegmentIds = segIds;
+  if (timelineInstance) timelineInstance.setFailedSegments(segIds);
+
+  const seg = segIds.length ? currentSegments.find((s) => s.id === segIds[0]) : null;
+  const segRef = seg
+    ? `Failed segment: #${seg.id} — ${formatClockMs(seg.start_ms)} → ${formatClockMs(seg.end_ms)} (${humanDuration(seg.end_ms - seg.start_ms)})`
+    : segIds.length ? `Failed segment: ${segIds.map((s) => `#${s}`).join(", ")}` : "";
+
+  slot.innerHTML = `
+    <div class="alert alert-error">
+      <div class="alert-icon">${icon(ICONS.alert)}</div>
+      <div class="alert-content">
+        <div class="alert-title">
+          <span>Pipeline failed at ${escapeHtml(stage ? stage.name : job.failed_stage || "unknown stage")}</span>
+          ${code ? `<span class="error-code">${escapeHtml(code)}</span>` : ""}
+        </div>
+        <div class="alert-msg">${linkifySegmentErrorText(message)}</div>
+        ${segRef ? `<div class="alert-ref">${escapeHtml(segRef)}</div>` : ""}
+        <div class="alert-actions">
+          ${seg ? `<button type="button" class="btn btn-warning" data-action="alert-regen" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.rotate)}Regenerate ${escapeHtml(seg.id)}</button>` : ""}
+          ${seg ? `<button type="button" class="btn btn-success" data-action="alert-approve" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.checkCircle)}Accept alignment</button>` : ""}
+          <button type="button" class="btn btn-primary" data-action="alert-retry">${icon(ICONS.rotate)}Retry ${escapeHtml(shortStageName(job.failed_stage))} stage</button>
+        </div>
+      </div>
+    </div>`;
+
+  slot.querySelector('[data-action="alert-retry"]').addEventListener("click", () => handleJobAction("retry-stage", job));
+  const regen = slot.querySelector('[data-action="alert-regen"]');
+  if (regen) regen.addEventListener("click", () => regenerateSegment(regen.dataset.seg));
+  const approve = slot.querySelector('[data-action="alert-approve"]');
+  if (approve) approve.addEventListener("click", () => approveAlignment(approve.dataset.seg));
+  slot.querySelectorAll(".err-seg-link").forEach((a) => {
+    a.addEventListener("click", (e) => { e.preventDefault(); expandAndScrollToSegment(a.dataset.segLink); });
+  });
+}
+
+/* ---- pipeline stepper */
+function renderStepper(job, p) {
+  const wrap = $("pipeline-steps");
+  const state = p.state;
+
+  wrap.innerHTML = PIPELINE_STAGES.map((stage, i) => {
+    let cls = "";
+    let inner = `<span>${i + 1}</span>`;
+    if (p.failedStage === stage.id) {
+      cls = "is-failed";
+      inner = icon(ICONS.alert);
+    } else if (p.done.has(stage.id)) {
+      cls = "is-done";
+      inner = icon(ICONS.checkCircle);
+    } else if (state === "running" && stage.id === p.currentId) {
+      cls = "is-current";
+      inner = "";
+    }
+    const label = stage.short;
+    return `
+      <div class="pstep ${cls}" title="${escapeHtml(stage.name)} — ${escapeHtml(stage.desc)}">
+        <div class="pstep-marker"><div class="pstep-dot">${inner}</div></div>
+        <div class="pstep-label">${escapeHtml(label)}</div>
+        ${p.failedStage === stage.id ? `<div class="pstep-sub">failed</div>` : ""}
+      </div>`;
+  }).join("");
+
+  const fill = $("pipeline-progress");
+  fill.style.width = `${p.percent}%`;
+  fill.className = `progress-fill${state === "failed" ? " is-failed" : state === "completed" ? " is-done" : ""}`;
+
+  const summary = $("pipeline-summary");
+  if (state === "completed") {
+    summary.innerHTML = `<span class="badge badge-completed">Completed</span>`;
+  } else if (state === "failed") {
+    summary.innerHTML = `<span class="badge badge-failed">Failed</span>`;
+  } else if (state === "paused") {
+    summary.innerHTML = `<span class="badge badge-warning">Paused</span>`;
+  } else if (state === "stopped") {
+    summary.innerHTML = `<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
+  } else {
+    summary.innerHTML = `<span class="badge badge-running">${p.percent}%</span>`;
+  }
+}
+
+/* ---- media player */
+function renderPlayer(job) {
+  const panel = $("panel-player");
+  const artifacts = job.artifacts || {};
+  const tracks = [
+    ["final", Boolean(artifacts.final)],
+    ["mixed", Boolean(artifacts.mixed)],
+    ["source", Boolean(artifacts.source_audio || artifacts.audio)],
+  ].filter(([, ok]) => ok);
+
+  if (!tracks.length) { panel.hidden = true; return; }
+
+  panel.hidden = false;
+  const video = $("studio-video");
+  document.querySelectorAll("#track-tabs .track-tab").forEach((t) => {
+    t.hidden = !tracks.some(([k]) => k === t.dataset.track);
+  });
+
+  if (video && !video.getAttribute("src")) {
+    const preferred = tracks.find(([k]) => k === "final") || tracks[0];
+    const names = { final: "output/final.mp4", mixed: "mix/mixed.wav", source: "source/audio.wav" };
+    loadMediaTrack(preferred[0], names[preferred[0]]);
+  }
+}
+
+function loadMediaTrack(trackKey, displayName) {
+  if (!activeJobId) return;
+  currentTrack = trackKey;
+  const video = $("studio-video");
+  if (!video) return;
+
+  document.querySelectorAll("#track-tabs .track-tab").forEach((t) => {
+    t.classList.toggle("is-active", t.dataset.track === trackKey);
+  });
+
+  const url = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(trackKey)}`;
+  video.src = url;
+  video.load();
+  $("player-track-name").textContent = displayName || trackKey;
+  if (waveformInstance) waveformInstance.loadAudio(url);
+}
+
+function playMediaArtifact(relPath) {
+  if (!activeJobId) return;
+  $("panel-player").hidden = false;
+  loadMediaTrack(relPath, relPath);
+  $("panel-player").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ---- media player controls ----------------------------------------------
+ * The native <video controls> bar renders light chrome that clashes with the
+ * dark page, so the control surface is reimplemented here to match the design
+ * system tokens. Keeps: play/pause, scrub, mute, speed, fullscreen. */
+const PLAYER_RATES = [1, 1.25, 1.5, 0.75];
+
+const PLAYER_GLYPHS = {
+  play: '<path d="M8 5.14v13.72a1 1 0 0 0 1.54.84l10.28-6.86a1 1 0 0 0 0-1.68L9.54 4.3A1 1 0 0 0 8 5.14z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor" stroke="none"/>',
+  volumeOn: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  volumeOff: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M22 9l-5 6M17 9l5 6"/>',
+  fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  fullscreenExit: '<path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>',
+};
+
+function playerSvg(inner) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+}
+
+function initPlayerControls() {
+  const video = $("studio-video");
+  const bar = $("player-controls");
+  if (!video || !bar) return;
+
+  const playBtn = $("pc-play");
+  const timeEl = $("pc-time");
+  const seek = $("pc-seek");
+  const fill = $("pc-seek-fill");
+  const buffer = $("pc-seek-buffer");
+  const knob = $("pc-seek-knob");
+  const muteBtn = $("pc-mute");
+  const rateBtn = $("pc-rate");
+  const fullBtn = $("pc-full");
+
+  const fmt = (s) => {
+    if (!isFinite(s) || s < 0) s = 0;
+    const m = Math.floor(s / 60);
+    return `${m}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  };
+
+  const paintProgress = () => {
+    const d = video.duration || 0;
+    const pct = d ? (video.currentTime / d) * 100 : 0;
+    fill.style.width = `${pct}%`;
+    knob.style.left = `${pct}%`;
+    timeEl.textContent = `${fmt(video.currentTime)} / ${fmt(d)}`;
+    seek.setAttribute("aria-valuenow", String(Math.round(pct)));
+    seek.setAttribute("aria-valuetext", `${fmt(video.currentTime)} of ${fmt(d)}`);
+  };
+
+  const paintPlay = () => {
+    const playing = !video.paused && !video.ended;
+    playBtn.innerHTML = playerSvg(playing ? PLAYER_GLYPHS.pause : PLAYER_GLYPHS.play);
+    playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+  };
+
+  const paintMute = () => {
+    const muted = video.muted || video.volume === 0;
+    muteBtn.innerHTML = playerSvg(muted ? PLAYER_GLYPHS.volumeOff : PLAYER_GLYPHS.volumeOn);
+    muteBtn.setAttribute("aria-label", muted ? "Unmute" : "Mute");
+  };
+
+  const paintFull = () => {
+    const on = Boolean(document.fullscreenElement);
+    fullBtn.innerHTML = playerSvg(on ? PLAYER_GLYPHS.fullscreenExit : PLAYER_GLYPHS.fullscreen);
+    fullBtn.setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
+  };
+
+  video.addEventListener("loadedmetadata", () => { bar.hidden = false; paintProgress(); paintPlay(); });
+  video.addEventListener("timeupdate", paintProgress);
+  video.addEventListener("progress", () => {
+    if (!video.duration || !video.buffered || !video.buffered.length) return;
+    buffer.style.width = `${(video.buffered.end(video.buffered.length - 1) / video.duration) * 100}%`;
+  });
+  ["play", "pause", "ended", "emptied"].forEach((evt) => video.addEventListener(evt, paintPlay));
+  ["volumechange", "loadeddata"].forEach((evt) => video.addEventListener(evt, paintMute));
+  document.addEventListener("fullscreenchange", paintFull);
+
+  const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+  playBtn.addEventListener("click", toggle);
+  video.addEventListener("click", toggle);
+  video.addEventListener("dblclick", () => fullBtn.click());
+
+  muteBtn.addEventListener("click", () => { video.muted = !video.muted; });
+
+  rateBtn.addEventListener("click", () => {
+    const i = PLAYER_RATES.indexOf(video.playbackRate);
+    const next = PLAYER_RATES[(i + 1) % PLAYER_RATES.length] || 1;
+    video.playbackRate = next;
+    rateBtn.textContent = `${next}×`;
+  });
+
+  fullBtn.addEventListener("click", () => {
+    const wrap = video.closest(".player-wrap");
+    if (!wrap) return;
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (wrap.requestFullscreen) wrap.requestFullscreen().catch(() => {});
+  });
+
+  /* --- scrubbing: pointer drag plus keyboard, since there is no native bar --- */
+  const seekToClientX = (clientX) => {
+    const rect = seek.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    if (video.duration) video.currentTime = ratio * video.duration;
+  };
+  let scrubbing = false;
+  seek.addEventListener("pointerdown", (e) => {
+    scrubbing = true;
+    try { seek.setPointerCapture(e.pointerId); } catch (_) { /* older engines */ }
+    seekToClientX(e.clientX);
+    e.preventDefault();
+  });
+  seek.addEventListener("pointermove", (e) => { if (scrubbing) seekToClientX(e.clientX); });
+  const endScrub = (e) => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    try { seek.releasePointerCapture(e.pointerId); } catch (_) { /* noop */ }
+  };
+  seek.addEventListener("pointerup", endScrub);
+  seek.addEventListener("pointercancel", endScrub);
+
+  seek.addEventListener("keydown", (e) => {
+    const d = video.duration || 0;
+    if (e.key === "ArrowRight") { video.currentTime = Math.min(d, video.currentTime + 5); e.preventDefault(); }
+    else if (e.key === "ArrowLeft") { video.currentTime = Math.max(0, video.currentTime - 5); e.preventDefault(); }
+    else if (e.key === "Home") { video.currentTime = 0; e.preventDefault(); }
+    else if (e.key === "End" && d) { video.currentTime = d; e.preventDefault(); }
+    else if (e.key === " " || e.key === "Enter") { toggle(); e.preventDefault(); }
+  });
+
+  paintFull();
+  paintMute();
+}
+
+/* ---- artifacts */
+function renderArtifacts(job) {
+  const entries = Object.entries(job.artifacts || {});
+  $("artifacts-count").textContent = entries.length;
+  $("artifacts-hint").textContent = entries.length
+    ? `${entries.length} stage output${entries.length === 1 ? "" : "s"} re-confirmed on disk for this job.`
+    : "Nothing verified on disk yet.";
+  const list = $("artifacts-list");
+  if (!entries.length) {
+    list.innerHTML = "";
+    return;
+  }
+  list.innerHTML = entries.map(([k, v]) => {
+    const norm = String(v).replace(/\\/g, "/");
+    const isMedia = /\.(mp4|wav|m4a|mp3|mkv)$/i.test(norm);
+    return `<div class="artifact-pill${isMedia ? " clickable" : ""}"${isMedia ? ` data-media="${escapeHtml(norm)}"` : ""}>
+      <span class="key">${escapeHtml(k)}</span>
+      <span class="val">${escapeHtml(norm)}</span>
+    </div>`;
+  }).join("");
+  list.querySelectorAll("[data-media]").forEach((el) => {
+    el.addEventListener("click", () => playMediaArtifact(el.dataset.media));
+  });
+}
+
+/* ---- segments */
+async function loadJobSegments(jobId, durationMs) {
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
+    if (!res.ok) return;
+    const data = await res.json();
+    currentSegments = data.segments || [];
+
+    const hasSegs = currentSegments.length > 0;
+    $("panel-timeline").hidden = !hasSegs;
+    $("panel-segments").hidden = !hasSegs;
+    if (!hasSegs) { $("segment-list").innerHTML = ""; return; }
+
+    $("timeline-count").textContent = `${currentSegments.length} segment${currentSegments.length === 1 ? "" : "s"}`;
+
+    if (timelineInstance) {
+      timelineInstance.setFailedSegments(activeJobFailedSegmentIds);
+      timelineInstance.setSegments(currentSegments, durationMs);
+    }
+    if (waveformInstance) waveformInstance.setSegments(currentSegments, durationMs);
+
+    renderSegments();
+    // The failure alert can only name a segment once segments are loaded, so
+    // re-render it now that currentSegments is populated.
+    if (currentJob) renderAlert(currentJob, jobState(currentJob));
+  } catch (err) {
+    console.error("Error loading segments:", err);
+  }
+}
+
+function isFlagged(seg) {
+  if (activeJobFailedSegmentIds.includes(seg.id)) return true;
+  const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
+  return fit.key === "overflow" || fit.key === "tight" || fit.key === "failed";
+}
+
+function renderSegments() {
+  const list = $("segment-list");
+  if (!currentSegments.length) return;
+
+  $("segments-count").textContent = `${currentSegments.length}`;
+
+  const flaggedCount = currentSegments.filter(isFlagged).length;
+  const flaggedBadge = $("flagged-badge");
+  flaggedBadge.hidden = flaggedCount === 0;
+  flaggedBadge.textContent = `${flaggedCount} flagged`;
+
+  const showFilter = flaggedCount > 0;
+  $("btn-filter-flagged").hidden = !showFilter;
+  $("btn-filter-flagged").textContent = filterFlaggedOnly ? "Show all" : "Show flagged only";
+  $("btn-toggle-expand").textContent = expandAllState ? "Collapse all" : "Expand all";
+
+  const visible = filterFlaggedOnly ? currentSegments.filter(isFlagged) : currentSegments;
+  if (!visible.length) {
+    list.innerHTML = '<div class="empty-state">No flagged segments in this job.</div>';
+    return;
+  }
+
+  list.innerHTML = visible.map((seg) => renderSegmentRow(seg)).join("");
+
+  list.querySelectorAll(".segment-head").forEach((head) => {
+    head.addEventListener("click", () => toggleSegment(head.dataset.seg));
+  });
+  list.querySelectorAll("[data-seg-action]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const segId = btn.dataset.seg;
+      const act = btn.dataset.segAction;
+      if (act === "save") saveSegmentTranslation(segId);
+      else if (act === "regenerate") regenerateSegment(segId);
+      else if (act === "approve") approveAlignment(segId);
+      else if (act === "play") seekToSegment(segId);
+    });
+  });
+  list.querySelectorAll(".target-text-editor").forEach((ta) => {
+    ta.addEventListener("input", () => onSegmentInput(ta.dataset.seg));
+  });
+}
+
+/**
+ * How to show a segment's alignment confidence.
+ *
+ * A manually-approved segment never went through the confidence gate, so its
+ * stored 0.00 is an artefact of the bypass rather than a measurement. Showing
+ * it as a plain "0%" made it indistinguishable from a genuine low-confidence
+ * failure, so it is suppressed and the reason carries the explanation instead.
+ */
+function confidenceDisplay(seg, fit) {
+  if (fit.key === "approved") {
+    return {
+      text: "—",
+      title: "Not scored — this segment was manually approved past the alignment gate",
+      muted: true,
+    };
+  }
+  const conf = seg.alignment_confidence;
+  if (conf == null) return { text: "—", title: "No alignment confidence recorded yet", muted: true };
+  const pct = Math.round(Number(conf) * 100);
+  const low = pct < 50;
+  return {
+    text: `${pct}%`,
+    title: low ? `Alignment confidence ${pct}% — below the 50% gate` : "Alignment confidence",
+    muted: false,
+  };
+}
+
+function renderSegmentRow(seg) {
+  const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
+  const open = expandedSegmentIds.has(seg.id) || expandAllState;
+  const conf = confidenceDisplay(seg, fit);
+  const dur = seg.end_ms - seg.start_ms;
+  const failing = fit.key === "failed";
+  const action = describeTimingAction(seg.timing_outcome || seg.timing);
+
+  const preview = seg.source_text || "(no source text)";
+
+  return `
+    <article class="segment-row${open ? " is-open" : ""}${failing || fit.key === "overflow" ? " is-flagged" : ""}"
+             data-seg-row="${escapeHtml(seg.id)}" id="segment-${escapeHtml(seg.id)}">
+      <button type="button" class="segment-head" data-seg="${escapeHtml(seg.id)}" aria-expanded="${open}">
+        <span class="segment-idx">#${escapeHtml(seg.id)}</span>
+        <span class="segment-status-dot ${fit.cls}"></span>
+        <span class="segment-time">${escapeHtml(formatClockMs(seg.start_ms))}<span class="arrow">›</span>${escapeHtml(formatClockMs(seg.end_ms))}</span>
+        <span class="segment-preview">${escapeHtml(preview)}</span>
+        <span class="segment-tail">
+          <span class="segment-conf${conf.muted ? " is-muted" : ""}" title="${escapeHtml(conf.title)}">${conf.muted ? escapeHtml(conf.text) : `${icon(ICONS.checkCircle)}${escapeHtml(conf.text)}`}</span>
+          <span class="badge badge-${fit.key === "failed" ? "failed" : fit.key}">${escapeHtml(fit.label)}</span>
+          <span class="chevron">${icon(ICONS.chevron)}</span>
+        </span>
+      </button>
+      ${open ? renderSegmentDetail(seg, fit, action, dur) : ""}
+    </article>`;
+}
+
+function renderSegmentDetail(seg, fit, action, dur) {
+  const conf = confidenceDisplay(seg, fit);
+  const failing = fit.key === "failed";
+  const isApproved = fit.key === "approved";
+  const originalText = seg.target_text || "";
+
+  const metaItem = (ic, label, value) =>
+    `<span class="sm">${icon(ic)}${escapeHtml(label)}: <b>${escapeHtml(value)}</b></span>`;
+
+  const chunkNote = seg.chunk_id
+    ? `TTS chunk <b>${escapeHtml(seg.chunk_id)}</b> (${seg.chunk_segment_count || 1} segments)`
+    : "";
+
+  return `
+    <div class="segment-detail">
+      <div class="segment-text-grid">
+        <div class="segment-text-box">
+          <h4>Source Text · ${escapeHtml(languageName(currentJob && currentJob.source_language))}</h4>
+          <div class="segment-text-body" dir="ltr">${escapeHtml(seg.source_text || "—")}</div>
+        </div>
+        <div class="segment-text-box">
+          <h4>Translated Text · ${escapeHtml(languageName(currentJob && currentJob.target_language))}</h4>
+          <textarea class="textarea target-text-editor" dir="rtl" rows="3"
+                    data-seg="${escapeHtml(seg.id)}"
+                    data-original="${escapeHtml(originalText)}">${escapeHtml(originalText)}</textarea>
+          <div class="quota-callout" id="quota-${escapeHtml(seg.id)}" hidden>
+            ${icon(ICONS.alert)}
+            <span>Editing invalidates ${chunkNote} and will consume 1 TTS quota call on resume.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="segment-meta-row">
+        ${metaItem(ICONS.zap, "Status", String(seg.status || "—").replace(/_/g, " "))}
+        ${metaItem(ICONS.bolt, "Confidence", conf.text)}
+        ${isApproved
+          ? `<span class="sm" title="No fit score applies — the alignment gate was bypassed">${icon(ICONS.checkCircle)}Fit: <b>not scored</b></span>`
+          : metaItem(ICONS.checkCircle, "Fit", fit.label)}
+        ${metaItem(ICONS.clock, "Duration", humanDuration(dur))}
+      </div>
+
+      ${isApproved ? `
+        <div class="segment-approval">
+          ${icon(ICONS.checkCircle)}
+          <div><b>Manually approved</b><br>${escapeHtml(fit.reason)} — the alignment confidence gate was bypassed for this
+          segment, so no timing-fit score applies and the recorded confidence is not meaningful.</div>
+        </div>` : `
+        <p class="field-hint" style="margin-top:7px;">${escapeHtml(fit.reason)}${fit.fromTiming && action ? ` · ${escapeHtml(action)}` : ""}</p>`}
+
+      ${failing ? `
+        <div class="segment-error">
+          ${icon(ICONS.alert)}
+          <div><b>Segment Error</b><br>${escapeHtml(segmentErrorReason(seg, fit))}</div>
+        </div>` : ""}
+
+      <div class="segment-actions">
+        ${failing ? `<button type="button" class="btn btn-success btn-sm" data-seg-action="approve" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.checkCircle)}Accept Alignment</button>` : ""}
+        ${fit.key === "overflow" || failing ? `<button type="button" class="btn btn-warning btn-sm" data-seg-action="regenerate" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.rotate)}Regenerate</button>` : ""}
+        <button type="button" class="btn btn-primary btn-sm" data-seg-action="save" data-seg="${escapeHtml(seg.id)}" disabled>${icon(ICONS.checkCircle)}Save Translation</button>
+        <button type="button" class="btn btn-sm" data-seg-action="play" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.play)}Play Segment</button>
+      </div>
+    </div>`;
+}
+
+function segmentErrorReason(seg, fit) {
+  if (currentJob && currentJob.error) {
+    const ids = extractSegmentIdsFromError(currentJob.error);
+    if (ids.includes(seg.id)) return parseError(currentJob.error).message;
+  }
+  return `${fit.reason}.`;
+}
+
+function toggleSegment(segId) {
+  if (expandedSegmentIds.has(segId)) expandedSegmentIds.delete(segId);
+  else expandedSegmentIds.add(segId);
+  renderSegments();
+}
+
+function expandAndScrollToSegment(segId) {
+  if (filterFlaggedOnly) {
+    const seg = currentSegments.find((s) => s.id === segId);
+    if (!seg || !isFlagged(seg)) { filterFlaggedOnly = false; }
+  }
+  expandedSegmentIds.add(segId);
+  renderSegments();
+  if (timelineInstance) timelineInstance.selectSegment(segId);
+
+  setTimeout(() => {
+    const row = $(`segment-${segId}`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.remove("is-targeted");
+    void row.offsetWidth;
+    row.classList.add("is-targeted");
+    setTimeout(() => row.classList.remove("is-targeted"), 3200);
+  }, 60);
+}
+
+function onSegmentInput(segId) {
+  const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
+  if (!ta) return;
+  const row = ta.closest(".segment-detail");
+  if (!row) return;
+  const changed = (ta.dataset.original || "").trim() !== ta.value.trim();
+  const save = row.querySelector('[data-seg-action="save"]');
+  if (save) save.disabled = !changed;
+  const callout = row.querySelector(".quota-callout");
+  if (callout) callout.hidden = !changed;
+}
+
+async function saveSegmentTranslation(segId) {
+  const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
+  if (!ta || !activeJobId) return;
+  const btn = ta.closest(".segment-detail").querySelector('[data-seg-action="save"]');
+  const newText = ta.value.trim();
+  btn.disabled = true;
+
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_text: newText }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.updated) throw new Error(data.error || `HTTP ${res.status}`);
+    ta.dataset.original = newText;
+    const callout = ta.closest(".segment-detail").querySelector(".quota-callout");
+    if (callout) callout.hidden = true;
+    toast(`Segment ${segId} saved — downstream stages invalidated`);
+    await loadJobSegments(activeJobId);
+    pollJobStatus(activeJobId);
+  } catch (err) {
+    console.error("Save segment failed:", err);
+    toast(`Save failed: ${err.message}`, "error");
+    btn.disabled = false;
+  }
+}
+
+async function regenerateSegment(segId) {
+  if (!activeJobId) return;
+  if (!confirm(`Regenerate ${segId}? Its TTS chunk and alignment audio will be invalidated, then re-synthesised on resume.`)) return;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/regenerate`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    toast(`Segment ${segId} invalidated (chunk ${data.chunk_id || "—"}) — resume to re-synthesise`);
+    await loadJobSegments(activeJobId);
+    pollJobStatus(activeJobId);
+  } catch (err) {
+    console.error("Regenerate failed:", err);
+    toast(`Regenerate failed: ${err.message}`, "error");
+  }
+}
+
+async function approveAlignment(segId) {
+  if (!activeJobId) return;
+  const reason = prompt("Approval note for the manifest audit record (optional):", "Audited in Studio player — pronunciation acceptable");
+  if (reason === null) return;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/override`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason || "Audited in Studio player" }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    toast(`Alignment override recorded for ${segId}`);
+    await loadJobSegments(activeJobId);
+    pollJobStatus(activeJobId);
+  } catch (err) {
+    console.error("Override failed:", err);
+    toast(`Override failed: ${err.message}`, "error");
+  }
+}
+
+function seekToSegment(segId) {
+  const seg = currentSegments.find((s) => s.id === segId);
+  const video = $("studio-video");
+  if (!seg || !video) return;
+  $("panel-player").hidden = false;
+  if (!video.getAttribute("src")) loadMediaTrack("final", "output/final.mp4");
+  video.currentTime = seg.start_ms / 1000;
+  video.play().catch(() => {});
+}
+
+function resetJobView() {
+  if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  activeJobId = null;
+  currentJob = null;
+  currentSegments = [];
+  activeJobFailedSegmentIds = [];
+  const video = $("studio-video");
+  if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+  ["panel-player", "panel-timeline", "panel-segments"].forEach((id) => { $(id).hidden = true; });
+  $("job-alert-slot").innerHTML = "";
+  renderStepperPlaceholder();
+}
+
+async function deleteJob(jobId) {
+  const msg = `Permanently delete "${jobId}"?\n\nThis erases the source video, the dubbed output, and every intermediate transcript, translation, TTS chunk and alignment file.`;
+  if (!confirm(msg)) return;
+
+  if (activeJobId === jobId) resetJobView();
+
+  try {
+    let res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+    if (!res.ok && [404, 405].includes(res.status)) {
+      res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/delete`, { method: "POST" });
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
+    }
+    const data = await res.json().catch(() => ({}));
+    const n = data.details && Array.isArray(data.details.deleted_files) ? data.details.deleted_files.length : 0;
+    toast(`Deleted ${jobId}${n ? ` (${n} files removed)` : ""}`);
+    setView("dashboard");
+    await loadJobList();
+  } catch (err) {
+    console.error("Delete failed:", err);
+    toast(`Delete failed: ${err.message}`, "error");
+  }
+}

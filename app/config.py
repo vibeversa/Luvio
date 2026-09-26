@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping
 
 from app.errors import ConfigurationError
@@ -69,6 +70,132 @@ class AppConfig:
     bed_db: float = -28.0
     dialogue_db: float = 4.0
     subprocess_timeout: float = 3600.0
+    default_voice: str = "fa-narrator-01"
+
+
+# Keys the Studio Settings screen is allowed to read and persist back to .env.
+# Deliberately excludes every secret (GOOGLE_API_KEY / GOOGLE_API_KEYS) and the
+# legacy live-session knobs, so a settings write can never leak or clobber them.
+SETTABLE_ENV_KEYS: tuple[str, ...] = (
+    "DUB_TRANSCRIBE_MODEL",
+    "DUB_TRANSCRIBE_FALLBACKS",
+    "DUB_TRANSLATION_MODEL",
+    "DUB_TRANSLATION_FALLBACKS",
+    "DUB_TTS_MODEL",
+    "DUB_TTS_FALLBACKS",
+    "DUB_REPAIR_MODEL",
+    "DUB_REPAIR_FALLBACKS",
+    "DUB_MAX_DURATION",
+    "DUB_CHUNK_MS",
+    "DUB_OUTPUT_AUDIO_BITRATE",
+    "DUB_SUBPROCESS_TIMEOUT",
+    "DUB_LOG_LEVEL",
+    "DUB_SOURCE_LANGUAGE",
+    "DUB_TARGET_LANGUAGE",
+    "DUB_VOICE",
+    "DUB_GENDER",
+    "DUB_CONTEXT",
+    "DUB_VOCAL_REMOVAL",
+    "DUB_MUTE_SPEECH",
+    "DUB_BED_DB",
+    "DUB_DIALOGUE_DB",
+)
+
+# Config field -> env key. Drives both the settings payload and the .env write.
+SETTABLE_FIELDS: dict[str, str] = {
+    "transcribe_model": "DUB_TRANSCRIBE_MODEL",
+    "transcribe_fallbacks": "DUB_TRANSCRIBE_FALLBACKS",
+    "translation_model": "DUB_TRANSLATION_MODEL",
+    "translation_fallbacks": "DUB_TRANSLATION_FALLBACKS",
+    "tts_model": "DUB_TTS_MODEL",
+    "tts_fallbacks": "DUB_TTS_FALLBACKS",
+    "repair_model": "DUB_REPAIR_MODEL",
+    "repair_fallbacks": "DUB_REPAIR_FALLBACKS",
+    "max_duration_seconds": "DUB_MAX_DURATION",
+    "chunk_ms": "DUB_CHUNK_MS",
+    "output_audio_bitrate": "DUB_OUTPUT_AUDIO_BITRATE",
+    "subprocess_timeout": "DUB_SUBPROCESS_TIMEOUT",
+    "log_level": "DUB_LOG_LEVEL",
+    "source_language": "DUB_SOURCE_LANGUAGE",
+    "target_language": "DUB_TARGET_LANGUAGE",
+    "default_voice": "DUB_VOICE",
+    "gender": "DUB_GENDER",
+    "context": "DUB_CONTEXT",
+    "vocal_removal": "DUB_VOCAL_REMOVAL",
+    "mute_speech": "DUB_MUTE_SPEECH",
+    "bed_db": "DUB_BED_DB",
+    "dialogue_db": "DUB_DIALOGUE_DB",
+}
+
+_BOOL_FIELDS = {"mute_speech"}
+_LIST_FIELDS = {
+    "transcribe_fallbacks",
+    "translation_fallbacks",
+    "tts_fallbacks",
+    "repair_fallbacks",
+}
+
+
+def serialize_env_value(field: str, value: object) -> str:
+    """Render a config field value as the string that belongs in .env."""
+    if field in _LIST_FIELDS:
+        if isinstance(value, (list, tuple)):
+            return ",".join(str(v).strip() for v in value if str(v).strip())
+        return str(value).strip()
+    if field in _BOOL_FIELDS:
+        if isinstance(value, str):
+            return "true" if value.strip().lower() in ("true", "1", "yes") else "false"
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return repr(value)
+    return str(value)
+
+
+def update_env_file(updates: Mapping[str, str], path: str | Path = ".env") -> Path:
+    """Persist ``updates`` into a .env file, preserving comments and unrelated keys.
+
+    Only keys present in ``updates`` are touched. Existing values are replaced in
+    place; keys not yet present are appended in a trailing block. The file is
+    created if missing. Values are written verbatim (the caller has already
+    validated them), and any existing key the caller does not mention is left
+    exactly as it was, including secrets.
+    """
+    target = Path(path)
+    if not target.is_absolute():
+        project_root = Path(__file__).resolve().parent.parent
+        target = project_root / target
+
+    existing_lines: list[str] = []
+    if target.exists():
+        existing_lines = target.read_text(encoding="utf-8").splitlines()
+
+    remaining = dict(updates)
+    out: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in remaining:
+                out.append(f"{key}={remaining.pop(key)}")
+                continue
+        out.append(line)
+
+    if remaining:
+        # Separate appended settings from any trailing comment block.
+        while out and not out[-1].strip():
+            out.pop()
+        if out:
+            out.append("")
+        out.append("# --- updated from Dubbing Studio Settings ---")
+        for key in SETTABLE_ENV_KEYS:
+            if key in remaining:
+                out.append(f"{key}={remaining.pop(key)}")
+        for key, value in remaining.items():
+            out.append(f"{key}={value}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    return target
 
 
 def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -218,6 +345,8 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     except ValueError:
         subprocess_timeout = 3600.0
 
+    default_voice = env.get("DUB_VOICE", "fa-narrator-01").strip() or "fa-narrator-01"
+
     return AppConfig(
         google_api_key=api_key,
         google_api_keys=api_keys,
@@ -243,4 +372,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         bed_db=bed_db,
         dialogue_db=dialogue_db,
         subprocess_timeout=subprocess_timeout,
+        default_voice=default_voice,
     )

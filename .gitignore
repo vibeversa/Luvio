@@ -39,6 +39,7 @@ pip-wheel-metadata/
 videos/
 jobs/
 .dub/
+.studio-fixture/
 .vscode/
 .idea/
 *.swp

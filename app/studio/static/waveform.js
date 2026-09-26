@@ -151,12 +151,13 @@ class StudioWaveform {
     if (!this.canvas || !this.ctx) return;
 
     const width = this.canvas.clientWidth || 600;
-    const height = this.canvas.clientHeight || 70;
+    const height = this.canvas.clientHeight || 66;
     const dpr = window.devicePixelRatio || 1;
 
     this.canvas.width = width * dpr;
     this.canvas.height = height * dpr;
-    this.ctx.scale(dpr, dpr);
+    // setTransform (not scale) so repeated renders never accumulate DPR zoom.
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     this.ctx.clearRect(0, 0, width, height);
 
@@ -176,11 +177,18 @@ class StudioWaveform {
       const barHeight = Math.max(3, amp * (height * 0.85));
       const y = centerY - barHeight / 2;
 
-      // Gradient color based on intensity
+      // Loud bars read as speech, quiet bars as the silent background bed.
+      const loud = amp > 0.4;
       const grad = this.ctx.createLinearGradient(0, y, 0, y + barHeight);
-      grad.addColorStop(0, "rgba(99, 102, 241, 0.85)");
-      grad.addColorStop(0.5, "rgba(168, 85, 247, 0.95)");
-      grad.addColorStop(1, "rgba(59, 130, 246, 0.85)");
+      if (loud) {
+        grad.addColorStop(0, "rgba(59, 130, 246, 0.30)");
+        grad.addColorStop(0.5, "rgba(59, 130, 246, 0.85)");
+        grad.addColorStop(1, "rgba(59, 130, 246, 0.30)");
+      } else {
+        grad.addColorStop(0, "rgba(107, 114, 128, 0.20)");
+        grad.addColorStop(0.5, "rgba(107, 114, 128, 0.55)");
+        grad.addColorStop(1, "rgba(107, 114, 128, 0.20)");
+      }
 
       this.ctx.fillStyle = grad;
       this.ctx.beginPath();
@@ -194,7 +202,7 @@ class StudioWaveform {
     }
 
     // Baseline center rule
-    this.ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    this.ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
     this.ctx.lineWidth = 1;
     this.ctx.beginPath();
     this.ctx.moveTo(0, centerY);

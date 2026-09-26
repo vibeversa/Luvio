@@ -83,6 +83,40 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --vocal-removal demucs -
 python -m app.cli --input video.mp4 --output dubbed.mp4 --resume
 ```
 
+## Web Studio
+
+A local web UI is served alongside the CLI:
+
+```bash
+python -m app.studio              # http://127.0.0.1:8765
+python -m app.studio --port 9000 --job-dir .dub
+```
+
+The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no bundler, no preprocessor. `app/studio/server.py` (stdlib `ThreadingHTTPServer`) serves `/static/*` straight from disk, so `studio.css` and `studio.js` keep their names.
+
+### HTTP routes
+
+| Route | Purpose |
+|-------|---------|
+| `GET /api/jobs` | All job statuses, read from on-disk manifests |
+| `GET /api/jobs/<id>` | Full job snapshot (stages, artifacts, models, errors) |
+| `GET /api/jobs/<id>/segments` | Per-segment transcript, alignment and timing data |
+| `GET /api/jobs/<id>/events` | SSE stage stream (snapshot first, then live events) |
+| `GET /media/<id>/<artifact>` | Artifact streaming with HTTP Range support |
+| `POST /api/jobs` | Start a job |
+| `POST /api/jobs/<id>/{pause,resume,cancel,delete}` | Job lifecycle |
+| `POST /api/jobs/<id>/segments/<seg>` | Save a translation (invalidates that TTS chunk) |
+| `POST /api/jobs/<id>/segments/<seg>/{override,regenerate}` | Alignment recovery |
+| `GET /api/config` | Non-secret, editable configuration (never exposes API keys) |
+| `POST /api/config` | Validate and persist settings to `.env` |
+| `GET /api/inspect?path=` | Pre-flight media probe and TTS quota estimate |
+
+`GET`/`POST /api/config` are backed by `StudioApplication.get_settings()` / `.update_settings()`. Writes go through `app.config.update_env_file()`, which preserves comments and unrelated keys, and the allowed key set (`SETTABLE_ENV_KEYS`) deliberately excludes every secret. Client-supplied job titles are turned into directory names by `sanitize_job_id()`.
+
+### Segment fit classification
+
+The UI derives a good/tight/overflow badge from the pipeline's own timing decisions in `app/media/timing.py` — `accept` (≤5%) → good, `atempo` (≤10%) → tight, `rewrite` (≤20%) and `regenerate` (>20%) → overflow, plus a manual-override state. Nothing is hard-coded.
+
 ## Testing instructions
 
 - Test runner: `pytest` (configured via `[tool.pytest.ini_options]` in `pyproject.toml`).

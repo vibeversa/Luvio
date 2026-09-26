@@ -138,16 +138,14 @@ class TestStudioPhase7:
         with urllib.request.urlopen(f"{base_url}/static/index.html") as resp:
             assert resp.status == 200
             content = resp.read().decode("utf-8")
-            # 7.1.4 Status caption
-            assert 'id="active-job-caption"' in content
-            # 7.1.1 Jump targets
-            assert 'id="job-error-jump-targets"' in content
-            # 7.2 Stepper completed stages toggle
-            assert 'id="btn-toggle-completed-stages"' in content
+            # 7.1.4 Status caption (pipeline percentage / Completed / Failed label)
+            assert 'id="pipeline-summary"' in content
+            # 7.1.1 Jump targets (failing-segment alert region)
+            assert 'id="job-alert-slot"' in content
             # 7.4.1 Expand all toggle
-            assert 'id="btn-toggle-expand-all"' in content
+            assert 'id="btn-toggle-expand"' in content
             # 7.5.2 Artifacts disclosure
-            assert 'class="artifacts-disclosure"' in content
+            assert 'id="panel-artifacts"' in content
 
     def test_static_js_contains_phase7_logic(self, studio_server):
         """Check studio.js contains failure-recovery, jump-to-scroll, and severity logic."""
@@ -156,23 +154,21 @@ class TestStudioPhase7:
             assert resp.status == 200
             content = resp.read().decode("utf-8")
             # 7.1.1 click-to-scroll and jump
-            assert "scrollToAndHighlightSegment" in content
+            assert "expandAndScrollToSegment" in content
             assert "extractSegmentIdsFromError" in content
             assert "linkifySegmentErrorText" in content
             # 7.1.3 inline recovery
-            assert "handleRegenerateSegment" in content
-            assert "Accept Alignment Anyway" in content
+            assert "regenerateSegment" in content
+            assert "Accept Alignment" in content
             # 7.1.4 status caption
-            assert "Failed at stage" in content
-            # 7.2 completed breadcrumbs
-            assert "completed-stages-breadcrumbs" in content
-            # 7.4.1 collapsed view
-            assert "segment-card-compact-row" in content
-            assert "toggleSegmentExpand" in content
-            # 7.4.2 severity indicators
-            assert "severity-" in content
-            # 7.5.3 inline history resume
-            assert "resumeJobDirectly" in content
+            assert "Pipeline failed at" in content
+            # 7.4.1 collapsed/expandable segment row
+            assert "segment-head" in content
+            assert "toggleSegment" in content
+            # 7.4.2 fit classification (drives every severity colour)
+            assert "classifySegmentFit" in content
+            # 7.5.3 resume / retry / cancel / delete actions
+            assert "handleJobAction" in content
 
     def test_static_css_contains_phase7_rules(self, studio_server):
         """Check studio.css has high contrast, pulse animations, and layout separation."""
@@ -181,18 +177,18 @@ class TestStudioPhase7:
             assert resp.status == 200
             content = resp.read().decode("utf-8")
             # 7.1.1 targeted pulse
-            assert ".segment-card-targeted" in content
-            assert "@keyframes targetedPulse" in content
-            # 7.1.4 status captions
-            assert ".active-job-caption" in content
-            assert ".status-caption-failed" in content
-            # 7.3 high contrast legend & blocks
-            assert ".block-fit" in content
-            assert ".block-atempo" in content
-            assert ".block-warning" in content
-            assert ".block-approved" in content
-            # 7.4.2 severity dots
-            assert ".severity-dot" in content
+            assert ".is-targeted" in content
+            assert "@keyframes targeted" in content
+            # 7.1.4 distinct running / failed / completed progress states
+            assert ".progress-fill.is-failed" in content
+            assert ".progress-fill.is-done" in content
+            # 7.3 high contrast legend & timeline blocks
+            assert ".fit-legend" in content
+            assert ".timeline-segment-block.seg-tight" in content
+            assert ".timeline-segment-block.seg-overflow" in content
+            assert ".timeline-segment-block.seg-approved" in content
+            # 7.4.2 status dots
+            assert ".segment-status-dot" in content
             # 7.5.1 LTR vs RTL
-            assert ".dir-ltr" in content
-            assert ".dir-rtl" in content
+            assert '[dir="ltr"]' in content
+            assert '[dir="rtl"]' in content

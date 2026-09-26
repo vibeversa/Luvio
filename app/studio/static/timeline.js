@@ -1,17 +1,144 @@
 /**
- * youtube-dub Studio UI - Interactive Segment Timeline (Phase 4a)
- * Renders proportional segment blocks with honest timing outcomes,
- * alignment confidence warnings, manual approval badges, and playhead sync.
+ * youtube-dub Studio — Segment Timeline & Fit Classification
+ *
+ * Fit classification is derived from the pipeline's own timing decisions in
+ * app/media/timing.py, so nothing here is invented:
+ *
+ *   dev <= 5%   -> accept     -> good
+ *   dev <= 10%  -> atempo     -> tight
+ *   dev <= 20%  -> rewrite    -> overflow  (translation will not fit)
+ *   dev >  20%  -> regenerate -> overflow  (TTS duration blew the window)
+ *
+ * A segment named in the job error, or with status FAILED, is always overflow.
+ * A manually approved segment is reported as `approved` regardless of score.
  */
+
+const TIMING_ACCEPT = 0.05;
+const TIMING_GENTLE_ATEMPO = 0.10;
+const TIMING_REWRITE = 0.20;
+
+const FIT_META = {
+  good: { label: "good", cls: "f-good", segCls: "seg-good", blockCls: "seg-good" },
+  tight: { label: "tight", cls: "f-tight", segCls: "seg-tight", blockCls: "seg-tight" },
+  overflow: { label: "overflow", cls: "f-overflow", segCls: "seg-overflow", blockCls: "seg-overflow" },
+  failed: { label: "failed", cls: "f-overflow", segCls: "seg-failed", blockCls: "seg-failed" },
+  approved: { label: "approved", cls: "f-approved", segCls: "seg-approved", blockCls: "seg-approved" },
+  pending: { label: "pending", cls: "f-pending", segCls: "seg-pending", blockCls: "seg-pending" },
+};
+
+/**
+ * Classify one segment's timing fit from real pipeline data.
+ * @param {object} seg segment payload from /api/jobs/<id>/segments
+ * @param {string[]} failedIds segment ids named in the job error string
+ */
+function classifySegmentFit(seg, failedIds) {
+  if (!seg) return { key: "pending", ...FIT_META.pending, fromTiming: false, reason: "No data" };
+
+  const failed = (failedIds || []).includes(seg.id);
+  const status = String(seg.status || "").toLowerCase();
+  const timing = seg.timing_outcome || seg.timing || null;
+  const action = timing ? String(timing.action || "") : "";
+  const conf = seg.alignment_confidence;
+
+  if (failed || status === "failed") {
+    return {
+      key: "failed",
+      ...FIT_META.failed,
+      fromTiming: false,
+      reason: failed ? "Named in the job failure" : "Segment status is FAILED",
+    };
+  }
+  if (seg.manual_override) {
+    return {
+      key: "approved",
+      ...FIT_META.approved,
+      fromTiming: false,
+      reason: "Manually approved past the alignment gate",
+    };
+  }
+
+  if (action === "regenerate") {
+    return {
+      key: "overflow",
+      ...FIT_META.overflow,
+      fromTiming: true,
+      reason: "TTS audio exceeds the segment window by more than 20%",
+    };
+  }
+  if (action === "rewrite") {
+    return {
+      key: "overflow",
+      ...FIT_META.overflow,
+      fromTiming: true,
+      reason: "Translation is 10–20% longer than the source window",
+    };
+  }
+  if (action === "atempo") {
+    const ratio = timing && timing.ratio ? Number(timing.ratio) : null;
+    return {
+      key: "tight",
+      ...FIT_META.tight,
+      fromTiming: true,
+      reason: ratio ? `Locally tempo-stretched to ${ratio.toFixed(2)}x to fit` : "Locally tempo-stretched to fit",
+    };
+  }
+
+  // No timing decision yet: fall back on how far the segment has progressed.
+  const hasAudio = seg.target_audio_duration_ms != null || seg.has_audio;
+  if (!action && !hasAudio && !seg.target_text) {
+    return { key: "pending", ...FIT_META.pending, fromTiming: false, reason: "Not synthesised yet" };
+  }
+  // Classified by the alignment gate rather than by timing, so the timing action
+  // must not be shown as the explanation — the two can disagree.
+  if (conf != null && conf < 0.5) {
+    return {
+      key: "overflow",
+      ...FIT_META.overflow,
+      fromTiming: false,
+      reason: `Alignment confidence ${conf.toFixed(2)} is below the 0.50 gate`,
+    };
+  }
+
+  return { key: "good", ...FIT_META.good, fromTiming: true, reason: "Fits the source window within 5%" };
+}
+
+/** Human label for a timing action, using the real threshold semantics. */
+function describeTimingAction(timing) {
+  if (!timing) return null;
+  const dev = timing.deviation != null ? Number(timing.deviation) : null;
+  switch (String(timing.action)) {
+    case "accept":
+      return dev != null ? `Fits within 5% (deviation ${(dev * 100).toFixed(1)}%)` : "Fits within 5%";
+    case "atempo":
+      return timing.ratio ? `Tempo-stretched to ${Number(timing.ratio).toFixed(2)}x (5–10% over)` : "Tempo-stretched (5–10% over)";
+    case "rewrite":
+      return "Translation too long by 10–20% — rewrite required";
+    case "regenerate":
+      return "TTS audio over 20% too long — regenerate required";
+    default:
+      return null;
+  }
+}
+
+function formatClockMs(ms) {
+  if (ms == null) return "—";
+  const totalS = Math.max(0, ms) / 1000;
+  const m = Math.floor(totalS / 60);
+  const s = totalS - m * 60;
+  return `${m}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
+}
 
 class StudioTimeline {
   constructor(trackId, playheadId, options = {}) {
     this.track = document.getElementById(trackId);
     this.playhead = document.getElementById(playheadId);
+    this.ruler = options.rulerId ? document.getElementById(options.rulerId) : null;
+    this.fitBar = options.fitBarId ? document.getElementById(options.fitBarId) : null;
     this.options = options;
 
     this.videoEl = null;
     this.segments = [];
+    this.failedIds = [];
     this.totalDurationMs = 0;
     this.selectedSegmentId = null;
 
@@ -25,7 +152,12 @@ class StudioTimeline {
     this.videoEl = videoEl;
     if (this.videoEl) {
       this.videoEl.addEventListener("timeupdate", this._onTimeUpdate);
+      this.playhead.classList.add("is-visible");
     }
+  }
+
+  setFailedSegments(ids) {
+    this.failedIds = ids || [];
   }
 
   setSegments(segments, totalDurationMs) {
@@ -46,44 +178,53 @@ class StudioTimeline {
   selectSegment(segmentId) {
     this.selectedSegmentId = segmentId;
     if (!this.track) return;
-    const blocks = this.track.querySelectorAll(".timeline-segment-block");
-    blocks.forEach((el) => {
-      if (el.dataset.id === segmentId) {
-        el.classList.add("is-selected");
-      } else {
-        el.classList.remove("is-selected");
-      }
+    this.track.querySelectorAll(".timeline-segment-block").forEach((el) => {
+      el.classList.toggle("is-selected", el.dataset.id === segmentId);
     });
-  }
-
-  _formatTime(ms) {
-    const totalS = Math.floor(ms / 1000);
-    const m = Math.floor(totalS / 60);
-    const s = totalS % 60;
-    const remMs = Math.floor(ms % 1000);
-    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(remMs).padStart(3, "0").slice(0, 1)}`;
   }
 
   _onTimeUpdate() {
     if (!this.videoEl || !this.playhead) return;
-    const curMs = this.videoEl.currentTime * 1000;
     const totalMs = this.totalDurationMs || (this.videoEl.duration * 1000) || 1;
-    const pct = Math.max(0, Math.min(100, (curMs / totalMs) * 100));
+    const pct = Math.max(0, Math.min(100, ((this.videoEl.currentTime * 1000) / totalMs) * 100));
     this.playhead.style.left = `${pct}%`;
 
-    // Highlight currently playing segment block
     if (this.track) {
-      const blocks = this.track.querySelectorAll(".timeline-segment-block");
-      blocks.forEach((el) => {
+      this.track.querySelectorAll(".timeline-segment-block").forEach((el) => {
         const start = parseFloat(el.dataset.start);
         const end = parseFloat(el.dataset.end);
-        if (curMs >= start && curMs < end) {
-          el.classList.add("is-active-playing");
-        } else {
-          el.classList.remove("is-active-playing");
-        }
+        const curMs = this.videoEl.currentTime * 1000;
+        el.classList.toggle("is-active-playing", curMs >= start && curMs < end);
       });
     }
+  }
+
+  _renderRuler(totalMs) {
+    if (!this.ruler) return;
+    const ticks = 5;
+    this.ruler.innerHTML = "";
+    for (let i = 0; i < ticks; i++) {
+      const label = (totalMs / 1000) * (i / (ticks - 1));
+      const span = document.createElement("span");
+      span.textContent = formatClockMs(label * 1000);
+      this.ruler.appendChild(span);
+    }
+  }
+
+  _renderFitBar() {
+    if (!this.fitBar) return;
+    const totalMs = this.totalDurationMs || 60000;
+    this.fitBar.innerHTML = "";
+    this.segments.forEach((seg) => {
+      const fit = classifySegmentFit(seg, this.failedIds);
+      const durMs = Math.max((seg.end_ms || 0) - (seg.start_ms || 0), 1);
+      const bar = document.createElement("div");
+      // Width matches the timeline block above so the two rows read as one chart.
+      bar.className = `fb ${fit.cls}`;
+      bar.style.width = `${Math.max(0.6, (durMs / totalMs) * 100)}%`;
+      bar.title = `#${seg.id} — ${fit.label}: ${fit.reason}`;
+      this.fitBar.appendChild(bar);
+    });
   }
 
   render() {
@@ -91,105 +232,62 @@ class StudioTimeline {
     this.track.innerHTML = "";
 
     if (!this.segments || this.segments.length === 0) {
-      this.track.innerHTML = `<div class="timeline-empty dim">No segments to display</div>`;
+      this.track.innerHTML = '<div class="timeline-empty">No segments to display</div>';
+      if (this.fitBar) this.fitBar.innerHTML = "";
       return;
     }
 
     const totalMs = this.totalDurationMs || 60000;
+    this._renderRuler(totalMs);
+    this._renderFitBar();
 
-    this.segments.forEach((seg, idx) => {
+    // Blocks are laid out proportionally against the source timeline.
+    this.segments.forEach((seg) => {
       const startMs = seg.start_ms || 0;
       const endMs = seg.end_ms || startMs + 1000;
-      const durMs = Math.max(endMs - startMs, 500);
+      const durMs = Math.max(endMs - startMs, 1);
 
       const leftPct = (startMs / totalMs) * 100;
-      const widthPct = Math.max(0.8, (durMs / totalMs) * 100);
+      const widthPct = Math.max(0.6, (durMs / totalMs) * 100);
+
+      const fit = classifySegmentFit(seg, this.failedIds);
 
       const block = document.createElement("div");
-      block.className = "timeline-segment-block";
+      block.className = `timeline-segment-block ${fit.blockCls}`;
       block.dataset.id = seg.id;
       block.dataset.start = String(startMs);
       block.dataset.end = String(endMs);
       block.style.left = `${leftPct}%`;
       block.style.width = `${widthPct}%`;
+      block.tabIndex = 0;
+      block.setAttribute("role", "button");
 
-      if (seg.id === this.selectedSegmentId) {
-        block.classList.add("is-selected");
-      }
+      if (seg.id === this.selectedSegmentId) block.classList.add("is-selected");
 
-      // Determine outcome badge and color class
-      let statusClass = "block-fit";
-      let badgeLabel = seg.id;
-      let outcomeDesc = "Fit cleanly";
+      const span = document.createElement("span");
+      span.className = "block-id";
+      span.textContent = seg.id;
+      block.appendChild(span);
 
-      const hasOverride = !!seg.manual_override;
       const conf = seg.alignment_confidence;
-      const isLowConf = conf !== null && conf !== undefined && conf < 0.50;
-      const timing = seg.timing_outcome || (seg.timing ? {
-        action: seg.timing.action,
-        ratio: seg.timing.forced_ratio || (seg.timing.action === "atempo" && seg.timing.source_ms ? seg.timing.target_ms / seg.timing.source_ms : 1.0),
-      } : null);
-
-      if (hasOverride) {
-        statusClass = "block-approved";
-        badgeLabel = `⚡ ${seg.id}`;
-        outcomeDesc = `Manually Approved (${conf ? conf.toFixed(2) : "Override"})`;
-      } else if (isLowConf) {
-        statusClass = "block-warning";
-        badgeLabel = `⚠ ${conf.toFixed(2)}`;
-        outcomeDesc = `Low alignment confidence: ${conf.toFixed(2)}`;
-      } else if (timing) {
-        if (timing.action === "regenerate") {
-          statusClass = "block-regenerate";
-          badgeLabel = `🔄 Regen`;
-          outcomeDesc = "Flagged for TTS regeneration (overlong >20%)";
-        } else if (timing.action === "rewrite") {
-          statusClass = "block-rewrite";
-          badgeLabel = `✏ Rewrite`;
-          outcomeDesc = "Flagged for text rewrite (overlong 10-20%)";
-        } else if (timing.action === "atempo") {
-          statusClass = "block-atempo";
-          const ratioStr = timing.ratio ? timing.ratio.toFixed(2) : "1.05";
-          badgeLabel = `⏱ ${ratioStr}x`;
-          outcomeDesc = `Atempo stretch applied: ${ratioStr}x`;
-        } else {
-          statusClass = "block-fit";
-          badgeLabel = `✓ ${seg.id}`;
-          outcomeDesc = "Timing fit as-is within safe bounds (≤5%)";
-        }
-      } else if (seg.status === "ALIGNED" || seg.status === "SYNTHESIZED" || seg.status === "TIMED") {
-        statusClass = "block-fit";
-        badgeLabel = seg.id;
-      }
-
-      block.classList.add(statusClass);
-
-      block.innerHTML = `
-        <div class="block-content">
-          <span class="block-id">${badgeLabel}</span>
-        </div>
-      `;
-
-      // Accessible tooltip with full metrics
-      const tooltip = [
-        `Segment: ${seg.id}`,
-        `Span: ${this._formatTime(startMs)} → ${this._formatTime(endMs)} (${(durMs / 1000).toFixed(1)}s)`,
-        `Outcome: ${outcomeDesc}`,
-        conf !== null && conf !== undefined ? `Alignment confidence: ${conf.toFixed(2)}` : null,
-        seg.chunk_id ? `Chunk: #${seg.chunk_id}` : null,
+      block.title = [
+        `Segment ${seg.id}`,
+        `Span: ${formatClockMs(startMs)} → ${formatClockMs(endMs)}`,
+        `Fit: ${fit.label} — ${fit.reason}`,
+        conf != null ? `Alignment confidence: ${Number(conf).toFixed(2)}` : null,
+        seg.chunk_id ? `TTS chunk: ${seg.chunk_id}` : null,
       ].filter(Boolean).join("\n");
 
-      block.title = tooltip;
-
-      // Click: seek player and trigger callback
       block.addEventListener("click", (e) => {
         e.stopPropagation();
         this.selectSegment(seg.id);
-        if (this.videoEl) {
-          this.videoEl.currentTime = startMs / 1000;
-        }
-        if (typeof this.options.onSelectSegment === "function") {
-          this.options.onSelectSegment(seg);
+        if (this.videoEl) this.videoEl.currentTime = startMs / 1000;
+        if (typeof this.options.onSelectSegment === "function") this.options.onSelectSegment(seg);
+      });
+      block.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          block.click();
         }
       });
 
@@ -199,3 +297,7 @@ class StudioTimeline {
 }
 
 window.StudioTimeline = StudioTimeline;
+window.classifySegmentFit = classifySegmentFit;
+window.describeTimingAction = describeTimingAction;
+window.formatClockMs = formatClockMs;
+window.FIT_META = FIT_META;

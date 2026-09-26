@@ -374,4 +374,146 @@ class TestStudioServer:
         assert exc_info.value.code == 404
 
 
+class TestStudioConfigEndpoint:
+    """GET/POST /api/config — read-only view of, and persistence to, .env."""
+
+    def _post(self, base_url, payload):
+        req = urllib.request.Request(
+            f"{base_url}/api/config",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def test_get_config_returns_real_config_shape(self, studio_server):
+        base_url, _, _ = studio_server
+        with urllib.request.urlopen(f"{base_url}/api/config") as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+        s = data["settings"]
+        assert s["models"]["transcribe"]
+        assert s["models"]["translation"]
+        assert s["models"]["tts"]
+        assert s["models"]["repair"]
+        assert "log_level" in s["system"]
+        assert s["defaults"]["target_language"] == "fa"
+        assert s["defaults"]["default_voice"]
+
+    def test_get_config_never_exposes_api_keys(self, studio_server):
+        base_url, _, _ = studio_server
+        with urllib.request.urlopen(f"{base_url}/api/config") as resp:
+            body = resp.read().decode("utf-8")
+        assert "google_api_key" not in body
+        assert "GOOGLE_API_KEY" not in body
+
+    def test_post_config_persists_to_env(self, studio_server, tmp_path, monkeypatch):
+        base_url, app, _ = studio_server
+        import app.config as config_mod
+
+        # Isolate os.environ: update_settings writes accepted values back into it.
+        monkeypatch.setattr(config_mod.os, "environ", dict(config_mod.os.environ))
+
+        env_file = tmp_path / "studio_test.env"
+        env_file.write_text(
+            "# keep this comment\nGOOGLE_API_KEY=super-secret\nDUB_LOG_LEVEL=WARNING\n",
+            encoding="utf-8",
+        )
+        # update_settings imports update_env_file at call time, so patching the
+        # module attribute redirects the write to our temp file.
+        real_update = config_mod.update_env_file
+        monkeypatch.setattr(
+            config_mod,
+            "update_env_file",
+            lambda updates, path=".env": real_update(updates, env_file),
+        )
+
+        result = self._post(base_url, {"settings": {"log_level": "DEBUG"}})
+        assert result["status"] == "saved"
+        assert result["settings"]["system"]["log_level"] == "DEBUG"
+
+        saved = env_file.read_text(encoding="utf-8")
+        assert "DUB_LOG_LEVEL=DEBUG" in saved
+        assert "# keep this comment" in saved
+        # The secret must survive untouched.
+        assert "GOOGLE_API_KEY=super-secret" in saved
+        # And the change must be live in memory for new jobs.
+        assert app.get_settings()["system"]["log_level"] == "DEBUG"
+
+    def test_post_config_rejects_secret_field(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/config",
+            data=json.dumps({"settings": {"google_api_key": "leaked"}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+        assert "google_api_key" in exc_info.value.read().decode("utf-8")
+
+    def test_post_config_rejects_invalid_value(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/config",
+            data=json.dumps({"settings": {"log_level": "NOPE"}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
+    def test_post_config_requires_settings_object(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/config",
+            data=json.dumps({}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+
+
+class TestSanitizeJobId:
+    """A user-supplied job title becomes a directory name, so it is sanitised."""
+
+    def test_strips_path_separators_and_traversal(self):
+        from app.studio.application import sanitize_job_id
+
+        assert "/" not in sanitize_job_id("../../etc/passwd")
+        assert "\\" not in sanitize_job_id(r"..\..\windows\system32")
+        assert sanitize_job_id("../../etc/passwd") == "passwd"
+
+    def test_replaces_reserved_and_control_characters(self):
+        from app.studio.application import sanitize_job_id
+
+        out = sanitize_job_id('a<b>c:d"e|f?g*h\x00i')
+        assert not set(out) & set('<>:"/\\|?*')
+        assert "\x00" not in out
+
+    def test_collapses_whitespace_and_strips_dots(self):
+        from app.studio.application import sanitize_job_id
+
+        assert sanitize_job_id("  My Great Video  ") == "My_Great_Video"
+        assert sanitize_job_id("...hidden...") == "hidden"
+
+    def test_bounds_length(self):
+        from app.studio.application import sanitize_job_id
+
+        assert len(sanitize_job_id("x" * 500)) <= 96
+
+    @pytest.mark.parametrize("bad", ["", "   ", "..", ".", "___"])
+    def test_rejects_names_that_reduce_to_nothing(self, bad):
+        from app.errors import ConfigurationError
+        from app.studio.application import sanitize_job_id
+
+        with pytest.raises(ConfigurationError):
+            sanitize_job_id(bad)
+
+
 

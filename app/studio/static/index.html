@@ -3,398 +3,613 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>youtube-dub Local Studio</title>
+  <title>youtube-dub · Dubbing Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232f6fed'/%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='4' width='6' height='11' rx='3'/%3E%3Cpath d='M5.5 12a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/studio.css">
 </head>
 <body>
-  <div class="studio-app">
-    <!-- Header -->
-    <header class="studio-header">
-      <div class="brand">
-        <div class="brand-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 2v20M17 5v14M7 9v6M22 10v4M2 11v2"/>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <h1>youtube-dub <span>Studio</span></h1>
-          <p>Local AI Video Dubbing Pipeline</p>
-        </div>
+<div class="app-shell">
+
+  <!-- ============ Sidebar ============ -->
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"></path>
+        </svg>
       </div>
-      <div class="header-actions">
-        <span class="status-pill server-ok">
-          <span class="pulse-dot"></span> 127.0.0.1:8765
+      <div class="brand-copy">
+        <strong>youtube-dub</strong>
+        <span>Dubbing Studio</span>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav" aria-label="Primary">
+      <button type="button" class="nav-item is-active" data-view="dashboard" id="nav-dashboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+        </svg>
+        Dashboard
+        <span class="nav-count" id="nav-job-count">0</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings" id="nav-settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        Settings
+      </button>
+    </nav>
+
+    <div class="sidebar-section">
+      <div class="sidebar-section-label">Pipeline Stages</div>
+      <ul class="stage-legend" id="stage-legend"></ul>
+    </div>
+
+    <div class="sidebar-foot">
+      <button type="button" class="btn btn-primary btn-block" id="btn-new-job">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+        New Dubbing Job
+      </button>
+      <div class="system-status">
+        <span>system: <em id="system-state">ready</em></span>
+        <span class="live-pill" id="live-pill">
+          <span class="live-dot"></span>
+          <span id="live-label">live</span>
         </span>
-        <button id="btn-refresh-jobs" class="btn btn-secondary btn-sm" title="Refresh Job List">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ Main column ============ -->
+  <div class="app-main">
+    <header class="topbar">
+      <div class="topbar-heading">
+        <h1 id="page-title">Dashboard</h1>
+        <p id="page-subtitle">Manage the local dubbing pipeline from source to final render</p>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="btn-refresh-jobs" title="Refresh job list" aria-label="Refresh job list">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
           </svg>
-          Refresh
         </button>
       </div>
     </header>
 
-    <!-- Main Workspace Grid -->
-    <main class="studio-main">
-      <!-- Left Column: Controls & History -->
-      <section class="left-pane">
-        <!-- New Job Card -->
-        <div class="card glass-card">
-          <div class="card-header">
-            <h2>Start Dubbing Job</h2>
-            <span class="badge">V2 Studio</span>
+    <div class="content-scroll">
+
+      <!-- ---------- Dashboard ---------- -->
+      <section class="view" id="view-dashboard">
+        <div class="stat-grid" id="stat-grid"></div>
+
+        <div class="section-head">
+          <h2>Recent Jobs</h2>
+          <button type="button" class="link-btn" data-open-modal>+ New Job</button>
+        </div>
+        <div class="job-list" id="job-list"></div>
+      </section>
+
+      <!-- ---------- Job detail ---------- -->
+      <section class="view" id="view-job" hidden>
+        <div class="job-head">
+          <button type="button" class="icon-btn" id="btn-back" title="Back to dashboard" aria-label="Back to dashboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"></path></svg>
+          </button>
+          <div class="job-head-title">
+            <h2 id="job-title">—</h2>
+            <code id="job-id"></code>
+          </div>
+          <div class="job-head-actions" id="job-actions"></div>
+        </div>
+
+        <div class="meta-chips" id="job-meta"></div>
+
+        <div id="job-alert-slot"></div>
+
+        <!-- Pipeline progress -->
+        <section class="panel" id="panel-pipeline">
+          <div class="panel-head">
+            <h2>Pipeline Progress</h2>
+            <span id="pipeline-summary"></span>
+          </div>
+          <div class="pipeline-steps" id="pipeline-steps"></div>
+          <div class="progress-track"><div class="progress-fill" id="pipeline-progress"></div></div>
+        </section>
+
+        <!-- Media preview -->
+        <section class="panel" id="panel-player" hidden>
+          <div class="panel-head">
+            <h2>Media Preview</h2>
+            <div class="track-tabs" id="track-tabs">
+              <button type="button" class="track-tab is-active" data-track="final">Dubbed</button>
+              <button type="button" class="track-tab" data-track="mixed">Mixed</button>
+              <button type="button" class="track-tab" data-track="source">Source</button>
+            </div>
+          </div>
+          <div class="player-wrap">
+            <video id="studio-video" preload="metadata" playsinline></video>
+            <div class="player-controls" id="player-controls" hidden>
+              <button type="button" class="pc-btn pc-play" id="pc-play" aria-label="Play"></button>
+              <span class="pc-time" id="pc-time">0:00 / 0:00</span>
+              <div class="pc-seek" id="pc-seek" role="slider" tabindex="0"
+                   aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0:00">
+                <div class="pc-seek-buffer" id="pc-seek-buffer"></div>
+                <div class="pc-seek-fill" id="pc-seek-fill"></div>
+                <div class="pc-seek-knob" id="pc-seek-knob"></div>
+              </div>
+              <button type="button" class="pc-btn pc-mute" id="pc-mute" aria-label="Mute"></button>
+              <button type="button" class="pc-btn pc-rate" id="pc-rate" aria-label="Playback speed" title="Playback speed">1×</button>
+              <button type="button" class="pc-btn pc-full" id="pc-full" aria-label="Fullscreen" title="Fullscreen"></button>
+            </div>
+          </div>
+          <div class="player-meta">
+            <span class="badge" id="player-track-name">output/final.mp4</span>
+            <span class="muted">HTTP 206 range-request scrubbing</span>
+          </div>
+        </section>
+
+        <!-- Segment timeline -->
+        <section class="panel" id="panel-timeline" hidden>
+          <div class="panel-head">
+            <h2>Segment Timeline</h2>
+            <div class="panel-tools">
+              <span class="badge" id="timeline-count">0 segments</span>
+              <div class="fit-legend">
+                <span class="fl g"><i></i>Good fit</span>
+                <span class="fl a"><i></i>Tight</span>
+                <span class="fl v"><i></i>Approved</span>
+                <span class="fl p"><i></i>Pending</span>
+                <span class="fl o"><i></i>Overflow</span>
+                <span class="fl r"><i></i>Failed</span>
+              </div>
+            </div>
           </div>
 
-          <form id="job-form" class="job-form">
-            <!-- Video File Input -->
-            <div class="form-group">
-              <label for="input-path">Source Video Path</label>
-              <div class="input-with-action">
-                <input type="text" id="input-path" name="input_path" placeholder="e.g. videos/input.mp4" required autocomplete="off">
-                <button type="button" id="btn-pick-file" class="btn btn-secondary" title="Pick local video via browser file picker (uploads to server)">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                  </svg>
-                  Browse...
-                </button>
-                <input type="file" id="file-upload-input" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v" style="display:none">
-              </div>
-              <div id="upload-status" class="dim mt-1" aria-live="polite"></div>
-              <button type="button" id="btn-inspect" class="btn btn-ghost btn-sm mt-1" style="display:none;">
-                🔍 Inspect Media & Quota
-              </button>
-            </div>
+          <div class="timeline-ruler" id="timeline-ruler"></div>
+          <div class="waveform-container" id="waveform-container" title="Click to seek">
+            <canvas id="waveform-canvas"></canvas>
+            <div class="playhead" id="waveform-playhead"></div>
+          </div>
+          <div class="timeline-container" id="timeline-container">
+            <div class="timeline-track" id="timeline-track"></div>
+            <div class="playhead" id="timeline-playhead"></div>
+          </div>
+          <div class="fit-bar" id="fit-bar" title="Per-segment timing fit across the timeline"></div>
+        </section>
 
-            <!-- Pre-Flight Inspection & Quota Card -->
-            <div id="media-inspection-card" class="inspection-card" style="display:none;">
-              <div class="inspection-header">
-                <strong>Media Info</strong>
-                <span id="inspect-duration" class="meta-tag">0s</span>
+        <!-- Segments -->
+        <section class="panel" id="panel-segments" hidden>
+          <div class="panel-head">
+            <h2>Segments</h2>
+            <div class="panel-tools">
+              <span class="badge" id="segments-count">0</span>
+              <span class="badge badge-warning" id="flagged-badge" hidden>0 flagged</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-toggle-expand">Expand all</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-filter-flagged">Show flagged only</button>
+            </div>
+          </div>
+          <div class="segment-list" id="segment-list"></div>
+        </section>
+
+        <!-- Artifacts -->
+        <details class="panel panel-quiet" id="panel-artifacts">
+          <summary class="artifacts-summary">
+            <span class="summary-arrow">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg>
+            </span>
+            <span class="artifacts-titles">
+              <span class="artifacts-title">Verified Artifacts</span>
+              <span class="artifacts-sub">On-disk stage outputs the pipeline re-confirms before it will report a job as complete</span>
+            </span>
+            <span class="badge" id="artifacts-count">0</span>
+          </summary>
+          <p class="artifacts-note" id="artifacts-hint">Nothing verified on disk yet.</p>
+          <div class="artifacts-grid" id="artifacts-list"></div>
+        </details>
+      </section>
+
+      <!-- ---------- Settings ---------- -->
+      <section class="view" id="view-settings" hidden>
+        <div class="settings-wrap">
+          <div class="section-head" style="margin-top:0;">
+            <div>
+              <h2 style="font-size:20px;">Pipeline Configuration</h2>
+              <p class="muted" style="font-size:12.5px;margin-top:3px;">
+                Models, media limits and defaults — saved to <code class="mono">.env</code> and applied to new jobs.
+              </p>
+            </div>
+          </div>
+
+          <!-- Model configuration -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M9 9h6v6H9zM9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"></path></svg>
               </div>
-              <div class="inspection-details">
-                <span id="inspect-video-codec">video: -</span>
-                <span id="inspect-audio-codec">audio: -</span>
-                <span id="inspect-calls">est calls: -</span>
+              <div>
+                <div class="settings-card-title">Model Configuration</div>
+                <div class="settings-card-sub">Gemini models and fallback chains per pipeline stage</div>
               </div>
-              <!-- Quota Warning Banner -->
-              <div id="quota-warning-banner" class="quota-warning" style="display:none;">
-                <div class="warning-icon">⚠️</div>
-                <div class="warning-content">
-                  <strong>TTS Quota Overflow Warning</strong>
-                  <p id="quota-warning-text"></p>
+            </div>
+            <div class="settings-fields" id="settings-models">
+              <div class="field">
+                <label class="label" for="cfg-transcribe-model">Transcription Model</label>
+                <input class="input" type="text" id="cfg-transcribe-model" data-field="transcribe_model">
+                <span class="field-hint">Primary model for speech-to-text · <code>DUB_TRANSCRIBE_MODEL</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-translation-model">Translation Model</label>
+                <input class="input" type="text" id="cfg-translation-model" data-field="translation_model">
+                <span class="field-hint">Primary model for text translation · <code>DUB_TRANSLATION_MODEL</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-tts-model">TTS Model</label>
+                <input class="input" type="text" id="cfg-tts-model" data-field="tts_model">
+                <span class="field-hint">Primary model for text-to-speech synthesis · <code>DUB_TTS_MODEL</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-repair-model">Repair Model</label>
+                <input class="input" type="text" id="cfg-repair-model" data-field="repair_model">
+                <span class="field-hint">Model used for exception rewrites and retries · <code>DUB_REPAIR_MODEL</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-translate-fallbacks">Translation Fallbacks</label>
+                <input class="input" type="text" id="cfg-translate-fallbacks" data-field="translation_fallbacks" placeholder="comma,separated,models">
+                <span class="field-hint">Tried in order when the primary model fails or rate-limits</span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-tts-fallbacks">TTS Fallbacks</label>
+                <input class="input" type="text" id="cfg-tts-fallbacks" data-field="tts_fallbacks" placeholder="comma,separated,models">
+                <span class="field-hint">Daily TTS quota overflow routes chunks to these models</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Media processing -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Media Processing</div>
+                <div class="settings-card-sub">FFmpeg and audio limits for the pipeline</div>
+              </div>
+            </div>
+            <div class="settings-fields">
+              <div class="field">
+                <label class="label" for="cfg-subprocess-timeout">Subprocess Timeout (seconds)</label>
+                <input class="input" type="number" id="cfg-subprocess-timeout" data-field="subprocess_timeout" min="1" step="1">
+                <span class="field-hint">Max wall-clock time for any single FFmpeg invocation · <code>DUB_SUBPROCESS_TIMEOUT</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-max-duration">Max Video Duration (seconds)</label>
+                <input class="input" type="number" id="cfg-max-duration" data-field="max_duration_seconds" min="1" step="1">
+                <span class="field-hint">Rejects sources longer than this · <code>DUB_MAX_DURATION</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-chunk-ms">Chunk Size (ms)</label>
+                <input class="input" type="number" id="cfg-chunk-ms" data-field="chunk_ms" min="1" step="1">
+                <span class="field-hint">Timestamp granularity for word-level alignment · <code>DUB_CHUNK_MS</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-bitrate">Output Audio Bitrate</label>
+                <select class="select" id="cfg-bitrate" data-field="output_audio_bitrate">
+                  <option value="96k">96 kbps</option>
+                  <option value="128k">128 kbps</option>
+                  <option value="192k">192 kbps</option>
+                  <option value="256k">256 kbps</option>
+                </select>
+                <span class="field-hint">Final mix audio quality · <code>DUB_OUTPUT_AUDIO_BITRATE</code></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Mixing -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"></path></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Mixing &amp; Bed</div>
+                <div class="settings-card-sub">Ducking levels and vocal isolation for the studio mix</div>
+              </div>
+            </div>
+            <div class="settings-fields">
+              <div class="field-row">
+                <div class="field">
+                  <label class="label" for="cfg-bed-db">Background Bed (dB)</label>
+                  <input class="input" type="number" id="cfg-bed-db" data-field="bed_db" step="0.5">
+                  <span class="field-hint">Attenuation under dubbed speech</span>
+                </div>
+                <div class="field">
+                  <label class="label" for="cfg-dialogue-db">Dialogue Boost (dB)</label>
+                  <input class="input" type="number" id="cfg-dialogue-db" data-field="dialogue_db" step="0.5">
+                  <span class="field-hint">Gain applied to dubbed dialogue</span>
                 </div>
               </div>
-            </div>
-
-            <!-- Optional Custom Output -->
-            <div class="form-group">
-              <label for="output-path">Output Path <span class="dim">(optional, defaults to &lt;input&gt;_dubbed.mp4)</span></label>
-              <input type="text" id="output-path" name="output_path" placeholder="Leave empty for auto-named output">
-            </div>
-
-            <!-- Source & Target Languages -->
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="source-lang-select">Source Language</label>
-                <select id="source-lang-select" name="source_language">
-                  <option value="auto" selected>Auto Detect</option>
-                  <option value="en">English (en)</option>
-                  <option value="fa">Persian / Farsi (fa)</option>
-                  <option value="es">Spanish (es)</option>
-                  <option value="fr">French (fr)</option>
-                  <option value="de">German (de)</option>
-                  <option value="ar">Arabic (ar)</option>
-                  <option value="ru">Russian (ru)</option>
-                  <option value="zh">Chinese (zh)</option>
-                  <option value="ja">Japanese (ja)</option>
-                  <option value="ko">Korean (ko)</option>
-                  <option value="tr">Turkish (tr)</option>
-                  <option value="it">Italian (it)</option>
-                  <option value="hi">Hindi (hi)</option>
-                  <option value="pt">Portuguese (pt)</option>
+              <div class="field">
+                <label class="label" for="cfg-vocal-removal">Vocal Removal</label>
+                <select class="select" id="cfg-vocal-removal" data-field="vocal_removal">
+                  <option value="auto">Auto — use Demucs when installed</option>
+                  <option value="demucs">Demucs — isolate vocals, keep music bed</option>
+                  <option value="none">None — ducking only</option>
                 </select>
+                <span class="field-hint">Requires the optional <code>demucs</code> package to take effect</span>
               </div>
+              <label class="checkbox">
+                <input type="checkbox" id="cfg-mute-speech" data-field="mute_speech">
+                <span>Mute original audio under speech windows instead of ducking</span>
+              </label>
+            </div>
+          </section>
 
-              <div class="form-group">
-                <label for="target-lang-select">Target Language</label>
-                <select id="target-lang-select" name="target_language">
-                  <option value="fa" selected>Persian / Farsi (fa)</option>
-                  <option value="en">English (en)</option>
-                  <option value="ar">Arabic (ar)</option>
-                  <option value="es">Spanish (es)</option>
-                  <option value="fr">French (fr)</option>
-                  <option value="de">German (de)</option>
-                  <option value="ru">Russian (ru)</option>
-                  <option value="tr">Turkish (tr)</option>
-                  <option value="zh">Chinese (zh)</option>
-                  <option value="ja">Japanese (ja)</option>
-                  <option value="ko">Korean (ko)</option>
-                  <option value="it">Italian (it)</option>
-                  <option value="hi">Hindi (hi)</option>
-                  <option value="pt">Portuguese (pt)</option>
-                </select>
+          <!-- Defaults -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h12M10 8v13"></path><path d="M20 4c-1.5 1.5-2 4-2 6 0 3 1 5 2 6 1-1 2-3 2-6 0-2-.5-4.5-2-6z"></path></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Defaults</div>
+                <div class="settings-card-sub">Pre-selected values for new dubbing jobs</div>
               </div>
             </div>
-
-            <!-- Advanced Config Details -->
-            <details class="advanced-details">
-              <summary>Voice & Pipeline Options</summary>
-              <div class="grid-2">
-                <div class="form-group">
-                  <label for="voice-select">Voice Profile</label>
-                  <select id="voice-select" name="voice">
-                    <option value="fa-narrator-01" selected>fa-narrator-01 (Kore / Narrator)</option>
-                    <option value="fa-male-01">fa-male-01 (Male Deep)</option>
-                    <option value="fa-female-01">fa-female-01 (Female Warm)</option>
-                    <option value="charon">Charon (Authoritative Male)</option>
-                    <option value="puck">Puck (Expressive Male)</option>
-                    <option value="fenrir">Fenrir (Deep Male)</option>
-                    <option value="kore">Kore (Smooth Female)</option>
-                    <option value="aoede">Aoede (Bright Female)</option>
+            <div class="settings-fields">
+              <div class="field-row">
+                <div class="field">
+                  <label class="label" for="cfg-source-lang">Default Source Language</label>
+                  <select class="select" id="cfg-source-lang" data-field="source_language"></select>
+                </div>
+                <div class="field">
+                  <label class="label" for="cfg-target-lang">Default Target Language</label>
+                  <select class="select" id="cfg-target-lang" data-field="target_language"></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label class="label" for="cfg-gender">Default Speaker Gender</label>
+                  <select class="select" id="cfg-gender" data-field="gender">
+                    <option value="auto">Auto — detect from source audio</option>
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
                   </select>
                 </div>
-
-                <div class="form-group">
-                  <label for="gender-select">Speaker Gender</label>
-                  <select id="gender-select" name="gender">
-                    <option value="auto" selected>Auto (Detect from audio)</option>
-                    <option value="male">Force Male</option>
-                    <option value="female">Force Female</option>
-                  </select>
-                </div>
-
-                <div class="form-group">
-                  <label for="context-select">Content Context</label>
-                  <select id="context-select" name="context">
-                    <option value="auto" selected>Auto (Detect from transcript)</option>
-                    <option value="tech">Tech / Review</option>
+                <div class="field">
+                  <label class="label" for="cfg-context">Default Content Context</label>
+                  <select class="select" id="cfg-context" data-field="context">
+                    <option value="auto">Auto — detect from transcript</option>
                     <option value="course">Course / Educational</option>
                     <option value="comedy">Comedy</option>
+                    <option value="tech">Tech / Review</option>
                     <option value="documentary">Documentary</option>
                     <option value="story">Story</option>
                     <option value="vlog">Vlog</option>
                   </select>
                 </div>
-
-                <div class="form-group">
-                  <label for="vocal-removal-select">Vocal Separation</label>
-                  <select id="vocal-removal-select" name="vocal_removal">
-                    <option value="auto" selected>Auto (Demucs if available)</option>
-                    <option value="demucs">Demucs (Preserve BGM)</option>
-                    <option value="none">None (Ducking only)</option>
-                  </select>
-                </div>
-
-                <div class="form-group">
-                  <label for="bed-db">Background Bed (dB)</label>
-                  <input type="number" id="bed-db" name="bed_db" value="-28.0" step="0.5">
-                </div>
-
-                <div class="form-group">
-                  <label for="dialogue-db">Dialogue Boost (dB)</label>
-                  <input type="number" id="dialogue-db" name="dialogue_db" value="4.0" step="0.5">
-                </div>
               </div>
-
-              <div class="form-group-checkbox">
-                <label>
-                  <input type="checkbox" id="mute-speech" name="mute_speech">
-                  Mute original audio under speech windows instead of ducking
-                </label>
+              <div class="field">
+                <span class="label">Default Voice Profile</span>
+                <div class="pill-group" id="cfg-voice-pills" role="group" aria-label="Default voice profile"></div>
+                <span class="field-hint">Pre-selected TTS voice for new jobs · <code>DUB_VOICE</code></span>
               </div>
+            </div>
+          </section>
 
-              <div class="form-group-checkbox">
-                <label>
-                  <input type="checkbox" id="resume-job-check" name="resume">
-                  Resume existing job if it already exists
-                </label>
+          <!-- System -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="6" rx="2"></rect><rect x="2" y="14" width="20" height="6" rx="2"></rect><path d="M6 7h.01M6 17h.01"></path></svg>
               </div>
-            </details>
+              <div>
+                <div class="settings-card-title">System</div>
+                <div class="settings-card-sub">Logging and operational settings</div>
+              </div>
+            </div>
+            <div class="settings-fields">
+              <div class="field">
+                <label class="label" for="cfg-log-level">Log Level</label>
+                <select class="select" id="cfg-log-level" data-field="log_level">
+                  <option value="DEBUG">Debug</option>
+                  <option value="INFO">Info</option>
+                  <option value="WARNING">Warning</option>
+                  <option value="ERROR">Error</option>
+                  <option value="CRITICAL">Critical</option>
+                </select>
+                <span class="field-hint">Minimum severity for structured logs · applies to new processes</span>
+              </div>
+            </div>
+          </section>
 
-            <!-- Submit Button -->
-            <button type="submit" id="btn-start-job" class="btn btn-primary btn-block btn-lg">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polygon points="5 3 19 12 5 21 5 3"/>
-              </svg>
-              Start Dubbing
+          <!-- Guardrails -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Architecture Guardrails</div>
+                <div class="settings-card-sub">Enforced by <code>tests/unit/test_architecture_boundaries.py</code></div>
+              </div>
+            </div>
+            <ul class="guardrails">
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>CLI and HTTP layers reach orchestration only through <code>StudioApplication</code></li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg><code>app/studio/server.py</code> never imports <code>orchestration.runner</code> directly</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>No retired v1 pipeline modules are imported anywhere in <code>app/</code></li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>Segment timing is decided per segment, never as a global stretch</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>Stage completion is re-verified against on-disk artifacts before it is reported</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>Media artifacts are resolved strictly inside the job directory</li>
+            </ul>
+            <p class="settings-note">This card is read-only by design — it reports constraints the test suite enforces, not user preferences.</p>
+          </section>
+
+          <div class="settings-actions">
+            <button type="button" class="btn btn-primary" id="btn-save-settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><path d="M17 21v-8H7v8M7 3v5h8"></path></svg>
+              Save Configuration
             </button>
-          </form>
-        </div>
-
-        <!-- Job History Card -->
-        <div class="card glass-card">
-          <div class="card-header">
-            <h3>Job History</h3>
-            <span id="jobs-count" class="badge">0</span>
-          </div>
-          <div id="job-history-list" class="job-list">
-            <div class="empty-state">No jobs found</div>
+            <button type="button" class="btn" id="btn-reset-settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+              Reset to Defaults
+            </button>
+            <span id="settings-status" class="save-toast" hidden></span>
           </div>
         </div>
       </section>
 
-      <!-- Right Column: Active Job Monitor & Stepper -->
-      <section class="right-pane">
-        <div class="card glass-card job-monitor">
-          <div class="monitor-header">
-            <div>
-              <div class="flex-align-gap">
-                <h2 id="active-job-title">No Active Job</h2>
-                <span id="active-job-badge" class="status-pill status-idle">Idle</span>
-              </div>
-              <p id="active-job-sub" class="dim">Select a job from history or start a new dubbing job</p>
-              <div id="active-job-caption" class="active-job-caption" style="display:none;"></div>
-            </div>
-            <div id="monitor-controls" class="monitor-controls" style="display:none;">
-              <span id="stream-indicator" class="stream-indicator">
-                <span class="dot-blink"></span> Live SSE
-              </span>
-              <button id="btn-pause-job" class="btn btn-warning btn-sm" style="display:none;" title="Pause current job">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect x="6" y="4" width="4" height="16"></rect>
-                  <rect x="14" y="4" width="4" height="16"></rect>
-                </svg>
-                Pause
-              </button>
-              <button id="btn-resume-job" class="btn btn-success btn-sm" style="display:none;" title="Resume job">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                </svg>
-                Resume
-              </button>
-              <button id="btn-cancel-job" class="btn btn-danger btn-sm" title="Cancel job">Cancel</button>
-              <button id="btn-delete-job" class="btn btn-danger btn-sm btn-delete-job" style="display:none;" title="Delete job and all files (source, output, cache)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-                Delete
-              </button>
-            </div>
-          </div>
-
-          <!-- Error Alert Banner -->
-          <div id="job-error-banner" class="alert-banner alert-error" style="display:none;">
-            <div class="error-banner-header">
-              <span class="error-badge-icon">⚠️</span>
-              <strong>Pipeline Execution Failed</strong>
-            </div>
-            <p id="job-error-text"></p>
-            <div id="job-error-jump-targets" class="error-jump-targets" style="display:none;">
-              <span class="jump-targets-label">Jump to failing segment:</span>
-              <div id="job-error-jump-buttons" class="jump-buttons-list"></div>
-            </div>
-          </div>
-
-          <!-- Stage Machine Stepper (10 Stages) -->
-          <div class="stage-stepper-container">
-            <div class="stepper-header-row">
-              <h3 class="section-title">V2 Pipeline Stages</h3>
-              <button type="button" id="btn-toggle-completed-stages" class="btn btn-ghost btn-xs" style="display:none;">
-                Show Details
-              </button>
-            </div>
-            <div id="stage-stepper" class="stage-stepper">
-              <!-- Rendered via JS -->
-            </div>
-          </div>
-
-          <!-- Media Player Section (Phase 2) -->
-          <div id="media-player-section" class="media-player-section" style="display:none;">
-            <div class="player-header">
-              <h3 class="section-title">Media Preview &amp; Scrubbing</h3>
-              <div class="media-track-tabs">
-                <button type="button" class="tab-btn active" data-track="final" id="tab-dubbed">Dubbed Video</button>
-                <button type="button" class="tab-btn" data-track="mixed" id="tab-mixed">Mixed Audio</button>
-                <button type="button" class="tab-btn" data-track="source" id="tab-source">Source Audio</button>
-              </div>
-            </div>
-            <div class="video-wrapper">
-              <video id="studio-video" controls preload="metadata" playsinline>
-                Your browser does not support HTML5 video.
-              </video>
-            </div>
-            <div class="player-meta">
-              <span id="player-track-name" class="badge">output/final.mp4</span>
-              <span id="player-scrub-info" class="dim">HTTP 206 Range-Request Scrubbing Enabled</span>
-            </div>
-          </div>
-
-          <!-- Interactive Timeline & Waveform Section (Phase 4a) -->
-          <div id="timeline-waveform-section" class="card glass-card timeline-waveform-card" style="display:none;">
-            <div class="card-header">
-              <div class="flex-align-gap">
-                <h3 class="section-title">Timeline &amp; Waveform</h3>
-                <span id="timeline-status-badge" class="badge">0 Segments</span>
-              </div>
-              <div class="timeline-legend">
-                <span class="legend-item"><span class="legend-color legend-fit"></span> Fit</span>
-                <span class="legend-item"><span class="legend-color legend-atempo"></span> Atempo</span>
-                <span class="legend-item"><span class="legend-color legend-repair"></span> Repair</span>
-                <span class="legend-item"><span class="legend-color legend-warning"></span> Low Conf (&lt;0.50)</span>
-                <span class="legend-item"><span class="legend-color legend-approved"></span> Approved</span>
-              </div>
-            </div>
-            <!-- Waveform Canvas -->
-            <div class="waveform-container" id="waveform-container" title="Click anywhere to seek video">
-              <canvas id="waveform-canvas" height="74"></canvas>
-              <div id="waveform-playhead" class="playhead"></div>
-            </div>
-            <!-- Timeline Segment Track -->
-            <div class="timeline-container" id="timeline-container">
-              <div id="timeline-track" class="timeline-track">
-                <!-- Proportional segment blocks rendered via timeline.js -->
-              </div>
-              <div id="timeline-playhead" class="playhead"></div>
-            </div>
-          </div>
-
-          <!-- Transcript & Alignment Inspector (Phase 4b) -->
-          <div id="transcript-inspector-section" class="card glass-card transcript-inspector-card" style="display:none;">
-            <div class="card-header">
-              <div class="flex-align-gap">
-                <h3 class="section-title">Transcript &amp; Alignment Inspector</h3>
-                <span id="inspector-count-badge" class="badge">0 Segments</span>
-              </div>
-              <div class="inspector-actions">
-                <span id="low-conf-badge" class="badge badge-warning" style="display:none;">0 Low Conf</span>
-                <button type="button" id="btn-toggle-expand-all" class="btn btn-ghost btn-sm" style="display:none;">
-                  Expand All
-                </button>
-                <button type="button" id="btn-filter-flagged" class="btn btn-ghost btn-sm" style="display:none;">
-                  Show Flagged Only
-                </button>
-              </div>
-            </div>
-            <div id="inspector-quota-banner" class="quota-impact-banner" style="display:none;">
-              <span class="quota-icon">⚡</span>
-              <span id="inspector-quota-text"></span>
-            </div>
-            <div id="transcript-segments-list" class="transcript-segments-list">
-              <!-- Rendered per-segment cards via studio.js -->
-            </div>
-          </div>
-
-          <!-- Active Artifacts (Disclosure Section) -->
-          <details class="artifacts-disclosure" id="artifacts-disclosure">
-            <summary class="artifacts-summary">
-              <div class="flex-align-gap">
-                <span class="summary-arrow">▶</span>
-                <span class="section-title" style="margin-bottom:0;">Verified Artifacts &amp; File Paths</span>
-              </div>
-              <span id="artifacts-count" class="badge">0</span>
-            </summary>
-            <div id="artifacts-list" class="artifacts-grid">
-              <span class="dim">No artifacts verified yet</span>
-            </div>
-          </details>
-        </div>
-      </section>
-    </main>
+    </div>
   </div>
+</div>
 
-  <script src="/static/waveform.js"></script>
-  <script src="/static/timeline.js"></script>
-  <script src="/static/studio.js"></script>
+<!-- ============ New Dubbing Job modal ============ -->
+<div class="modal-backdrop" id="new-job-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-job-title">
+    <div class="modal-head">
+      <h2 id="new-job-title">New Dubbing Job</h2>
+      <button type="button" class="icon-btn" id="btn-close-modal" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </button>
+    </div>
+
+    <form class="modal-body" id="new-job-form">
+      <div class="field">
+        <label class="label" for="job-title-input">Job Title</label>
+        <input class="input" type="text" id="job-title-input" placeholder="e.g. Google Flow Tips &amp; Tricks" autocomplete="off">
+        <span class="field-hint">Optional — defaults to the source file name.</span>
+      </div>
+
+      <div class="field">
+        <label class="label" for="input-path">Source Video Path</label>
+        <div class="input-with-action">
+          <input class="input" type="text" id="input-path" name="input_path" placeholder="videos/youtube_short_1.mp4" required autocomplete="off">
+          <button type="button" class="btn" id="btn-pick-file">Browse…</button>
+        </div>
+        <input type="file" id="file-upload-input" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v" hidden>
+        <span class="field-hint" id="upload-status">Local file on the machine running this server, or upload a copy.</span>
+      </div>
+
+      <div class="field" id="inspect-slot" hidden>
+        <div class="inspect-card">
+          <div class="label">Media Info</div>
+          <div class="inspect-grid">
+            <div><span class="label">Duration</span><div class="v" id="inspect-duration">—</div></div>
+            <div><span class="label">Video</span><div class="v" id="inspect-video-codec">—</div></div>
+            <div><span class="label">Est. Calls</span><div class="v" id="inspect-calls">—</div></div>
+          </div>
+          <div class="inspect-warn" id="quota-warning" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+            <span id="quota-warning-text"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="label" for="output-path">Output Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
+        <input class="input" type="text" id="output-path" placeholder="Defaults to &lt;input&gt;_dubbed.mp4" autocomplete="off">
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label class="label" for="source-lang-select">Source Language</label>
+          <select class="select" id="source-lang-select" name="source_language"></select>
+        </div>
+        <div class="field">
+          <label class="label" for="target-lang-select">Target Language</label>
+          <select class="select" id="target-lang-select" name="target_language"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="label">Voice Profile</span>
+        <div class="pill-group" id="voice-pills" role="group" aria-label="Voice profile"></div>
+        <span class="field-hint" id="voice-hint">Loading the configured default voice…</span>
+      </div>
+
+      <details id="advanced-details">
+        <summary class="field-hint" style="cursor:pointer;list-style:none;">
+          Voice &amp; pipeline options — gender, context, TTS strategy, mixing
+        </summary>
+        <div class="settings-fields" style="margin-top:16px;">
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="gender-select">Speaker Gender</label>
+              <select class="select" id="gender-select" name="gender">
+                <option value="auto">Auto — detect from source audio</option>
+                <option value="male">Force Male</option>
+                <option value="female">Force Female</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="context-select">Content Context</label>
+              <select class="select" id="context-select" name="context">
+                <option value="auto">Auto — detect from transcript</option>
+                <option value="tech">Tech / Review</option>
+                <option value="course">Course / Educational</option>
+                <option value="comedy">Comedy</option>
+                <option value="documentary">Documentary</option>
+                <option value="story">Story</option>
+                <option value="vlog">Vlog</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="tts-strategy-select">TTS Strategy</label>
+              <select class="select" id="tts-strategy-select" name="tts_strategy">
+                <option value="balanced">Balanced — default routing</option>
+                <option value="quality">Quality — best available model</option>
+                <option value="throughput">Throughput — minimise calls</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="vocal-removal-select">Vocal Removal</label>
+              <select class="select" id="vocal-removal-select" name="vocal_removal">
+                <option value="auto">Auto — Demucs if installed</option>
+                <option value="demucs">Demucs — preserve BGM</option>
+                <option value="none">None — ducking only</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="bed-db">Background Bed (dB)</label>
+              <input class="input" type="number" id="bed-db" name="bed_db" step="0.5">
+            </div>
+            <div class="field">
+              <label class="label" for="dialogue-db">Dialogue Boost (dB)</label>
+              <input class="input" type="number" id="dialogue-db" name="dialogue_db" step="0.5">
+            </div>
+          </div>
+          <label class="checkbox">
+            <input type="checkbox" id="mute-speech" name="mute_speech">
+            <span>Mute original audio under speech windows instead of ducking</span>
+          </label>
+          <label class="checkbox">
+            <input type="checkbox" id="resume-job-check" name="resume">
+            <span>Resume the existing job if this file was dubbed before</span>
+          </label>
+        </div>
+      </details>
+
+      <p class="field-error" id="new-job-error" hidden></p>
+    </form>
+
+    <div class="modal-foot">
+      <button type="button" class="btn" id="btn-cancel-modal">Cancel</button>
+      <button type="submit" form="new-job-form" class="btn btn-primary" id="btn-start-job">Create Job</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/waveform.js"></script>
+<script src="/static/timeline.js"></script>
+<script src="/static/studio.js"></script>
 </body>
 </html>

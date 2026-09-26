@@ -17,9 +17,9 @@ import stat
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
-from app.config import load_config
+from app.config import load_config, SETTABLE_FIELDS
 from app.domain.enums import PipelineState, STAGE_ORDER
 from app.errors import ConfigurationError
 from app.ffmpeg import find_ffmpeg, probe_media
@@ -74,6 +74,24 @@ class StudioJobRequest:
         d["output_path"] = str(self.output_path) if self.output_path else None
         d["job_dir"] = str(self.job_dir) if self.job_dir else None
         return d
+
+
+def sanitize_job_id(raw: str | None) -> str:
+    """Turn a user-supplied job title into a safe directory name.
+
+    The Studio lets people name a job, and the name becomes a directory under
+    ``<base>/jobs``. Never trust it: strip path separators and traversal, drop
+    characters the filesystem rejects, and bound the length.
+    """
+    name = Path(str(raw or "")).name.strip()
+    # Belt-and-braces: a name that still contains separators or traversal.
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    name = re.sub(r"\s+", "_", name)
+    if not name or set(name) <= {".", "_"}:
+        raise ConfigurationError(f"Invalid job name: {raw!r}")
+    if len(name) > 96:
+        name = name[:96].rstrip(" ._")
+    return name
 
 
 class StudioApplication:
@@ -707,6 +725,87 @@ class StudioApplication:
             "stage_reset_to": "TTS_PARTIAL",
         }
 
+    def get_settings(self) -> dict[str, Any]:
+        """Return the non-secret, user-editable slice of the active configuration.
+
+        Secrets (Google API keys) and the legacy live-session knobs are
+        deliberately excluded so the Settings screen can never display or
+        overwrite them.
+        """
+        cfg = self.config
+        return {
+            "models": {
+                "transcribe": cfg.transcribe_model,
+                "transcribe_fallbacks": list(cfg.transcribe_fallbacks),
+                "translation": cfg.translation_model,
+                "translation_fallbacks": list(cfg.translation_fallbacks),
+                "tts": cfg.tts_model,
+                "tts_fallbacks": list(cfg.tts_fallbacks),
+                "repair": cfg.repair_model,
+                "repair_fallbacks": list(cfg.repair_fallbacks),
+            },
+            "media": {
+                "max_duration_seconds": cfg.max_duration_seconds,
+                "chunk_ms": cfg.chunk_ms,
+                "output_audio_bitrate": cfg.output_audio_bitrate,
+                "subprocess_timeout": cfg.subprocess_timeout,
+                "bed_db": cfg.bed_db,
+                "dialogue_db": cfg.dialogue_db,
+                "vocal_removal": cfg.vocal_removal,
+                "mute_speech": cfg.mute_speech,
+            },
+            "defaults": {
+                "source_language": cfg.source_language,
+                "target_language": cfg.target_language,
+                "default_voice": cfg.default_voice,
+                "gender": cfg.gender,
+                "context": cfg.context,
+            },
+            "system": {"log_level": cfg.log_level},
+            "editable_fields": sorted(SETTABLE_FIELDS.keys()),
+        }
+
+    def update_settings(self, updates: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate, persist to .env, and apply a partial configuration update.
+
+        Unknown keys are rejected so a malformed request cannot smuggle
+        secrets into the file. Validation reuses :func:`load_config`, so the
+        same rules that guard the CLI also guard the Settings screen.
+        """
+        from app.config import (
+            load_config,
+            serialize_env_value,
+            SETTABLE_FIELDS,
+            update_env_file,
+        )
+
+        unknown = sorted(set(updates) - set(SETTABLE_FIELDS))
+        if unknown:
+            raise ConfigurationError(f"Unknown or non-editable setting(s): {', '.join(unknown)}")
+        if not updates:
+            raise ConfigurationError("No settings supplied")
+
+        # Project the proposed values over the live environment and re-validate
+        # through the canonical loader before touching disk.
+        overlay: dict[str, str] = {}
+        for field, value in updates.items():
+            overlay[SETTABLE_FIELDS[field]] = serialize_env_value(field, value)
+
+        candidate = load_config({**os.environ, **overlay})
+        env_path = update_env_file(overlay)
+
+        # Apply immediately so jobs started in this session pick up the change.
+        self.config = candidate
+        for key, value in overlay.items():
+            os.environ[key] = value
+
+        logger.info("Settings updated and persisted to %s: %s", env_path, sorted(overlay))
+        return {
+            "settings": self.get_settings(),
+            "env_path": str(env_path),
+            "changed": sorted(overlay),
+        }
+
     def inspect_media(self, input_path: Path | str) -> dict[str, Any]:
         """Inspect media file and evaluate quota requirements + warnings before starting."""
         p = Path(input_path).resolve()
@@ -751,7 +850,7 @@ class StudioApplication:
             raise FileNotFoundError(f"Input file not found: {input_path}")
 
         clean_stem = re.sub(r'[<>:"/\\|?*]', "_", input_path.stem).strip() or "job"
-        job_id = req.job_id or clean_stem
+        job_id = sanitize_job_id(req.job_id) if req.job_id else clean_stem
         base_dir = Path(req.job_dir).resolve() if req.job_dir else self.base_dir.resolve()
         output_path = Path(req.output_path).resolve() if req.output_path else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
 

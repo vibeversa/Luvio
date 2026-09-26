@@ -21,6 +21,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from app.errors import ConfigurationError
 from app.studio.application import StudioApplication, StudioJobRequest
 
 logger = logging.getLogger("app.studio.server")
@@ -282,6 +283,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 self._serve_media(job_id, artifact_key)
                 return
 
+        if path == "/api/config":
+            try:
+                self._send_json({"settings": self.studio_app.get_settings()})
+            except Exception as exc:
+                logger.exception("Error reading settings: %s", exc)
+                self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if path == "/api/inspect":
             target_path = query.get("path", [""])[0]
             if not target_path:
@@ -467,6 +476,22 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
+
+        if path == "/api/config":
+            try:
+                body = self._read_json_body()
+                updates = body.get("settings")
+                if not isinstance(updates, dict) or not updates:
+                    self._send_error_json("Missing 'settings' object in request body")
+                    return
+                result = self.studio_app.update_settings(updates)
+                self._send_json({"status": "saved", **result})
+            except ConfigurationError as exc:
+                self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                logger.exception("Failed to save settings: %s", exc)
+                self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
 
         if path == "/api/shutdown":
             # Security: enforce localhost only
