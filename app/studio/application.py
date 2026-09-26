@@ -30,6 +30,15 @@ from app.orchestration.quota import (
     FALLBACK_TTS_MODEL,
     QuotaPlanner,
 )
+from app.orchestration.rerun import (
+    RERUNNABLE_PARAMS,
+    RerunPlan,
+    invalidate_stage_artifacts,
+    manifest_params,
+    plan_rerun,
+    reset_project_derived,
+    stage_artifact_paths,
+)
 from app.orchestration.runner import (
     default_studio_context,
     load_project,
@@ -348,6 +357,7 @@ class StudioApplication:
             "target_language": manifest.target_language,
             "source_duration_ms": manifest.source_duration_ms,
             "models": manifest.models,
+            "params": manifest_params(manifest),
             "artifacts": verified_artifacts,
             "segment_count": segment_count,
             "created_at": manifest.created_at,
@@ -990,16 +1000,237 @@ class StudioApplication:
             manifest.failed_stage = None
             v2manifest.save_manifest(job_dir, manifest)
 
-        req = StudioJobRequest(
-            input_path=manifest.input_path,
+        req = self._request_from_manifest(
+            manifest,
             job_id=job_id,
-            job_dir=job_dir.parent.parent,
-            source_language=manifest.source_language,
-            target_language=manifest.target_language,
-            resume=True,
+            job_dir=job_dir,
+            overrides={},
             force_stage=force_stage,
         )
         return self.start_job(req)
+
+    def _request_from_manifest(
+        self,
+        manifest: Any,
+        *,
+        job_id: str,
+        job_dir: Path,
+        overrides: Mapping[str, Any],
+        force_stage: str | None,
+    ) -> StudioJobRequest:
+        """Rebuild a full run request from what the job recorded, plus overrides.
+
+        `resume_job` used to rebuild the request from just the input path and
+        the two languages, which silently reset the voice, gender, context and
+        mixing knobs to their dataclass defaults — a resume of a `--voice puck`
+        job came back as `fa-narrator-01` and re-synthesised everything in the
+        wrong voice. Read the recorded parameter snapshot instead, so anything
+        not explicitly overridden keeps the value the job already ran with.
+        """
+        recorded = manifest_params(manifest)
+        params = {**recorded, **{k: v for k, v in overrides.items() if v is not None}}
+
+        def _str(key: str, fallback: str) -> str:
+            value = params.get(key)
+            return str(value) if value not in (None, "") else fallback
+
+        def _float(key: str, fallback: float) -> float:
+            try:
+                return float(params[key])  # type: ignore[arg-type]
+            except (KeyError, TypeError, ValueError):
+                return fallback
+
+        source_lang = _str("source_language", manifest.source_language or "auto")
+        target_lang = _str("target_language", manifest.target_language or "fa")
+        # resolve_voice() rejects an empty name, so an unrecorded voice has to
+        # fall back to the documented default rather than to nothing.
+        voice = _str("voice", "fa-narrator-01")
+
+        return StudioJobRequest(
+            input_path=manifest.input_path,
+            output_path=_str("output_path", manifest.output_path) or None,
+            job_id=job_id,
+            job_dir=job_dir.parent.parent,
+            source_language=source_lang,
+            target_language=target_lang,
+            voice=voice,
+            gender=_str("gender", "auto"),
+            context=_str("context", "auto"),
+            vocal_removal=_str("vocal_removal", "auto"),
+            mute_speech=bool(params.get("mute_speech", False)),
+            tts_strategy=_str("tts_strategy", "balanced"),
+            bed_db=_float("bed_db", -28.0),
+            dialogue_db=_float("dialogue_db", 4.0),
+            resume=True,
+            force_stage=force_stage,
+            translation_model=params.get("translation_model") or None,
+            transcribe_model=params.get("transcribe_model") or None,
+            tts_model=params.get("tts_model") or None,
+            repair_model=params.get("repair_model") or None,
+            api_keys=self.config.google_api_keys,
+        )
+
+    def preview_rerun(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        base_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """What a re-run *would* do. Read-only — deletes nothing, starts nothing.
+
+        The CLI prints this before committing, because a re-run spends API
+        money and overwrites the rendered output; the user should see which
+        stages survive and which are thrown away before that happens.
+        """
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} manifest not found")
+        manifest = v2manifest.load_manifest(job_dir)
+        if not manifest.input_path:
+            raise ConfigurationError(
+                f"Job {job_id} has no recorded input path; re-run needs the original source video"
+            )
+        plan = plan_rerun(manifest_params(manifest), dict(overrides), from_stage=from_stage)
+        plan.invalidated_artifacts = [
+            p.relative_to(job_dir).as_posix()
+            for p in stage_artifact_paths(job_dir, plan.stage)
+            if p.exists()
+        ]
+        self._log_rerun(job_id, plan, verb="Would re-run")
+        return self._rerun_report(job_id, plan)
+
+    def rerun_job(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        base_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Re-run an existing job with new parameters, reusing the earlier stages.
+
+        Starts the run in the background and returns the resulting plan plus
+        the job snapshot. See :meth:`rerun_job_sync` for the blocking form.
+        """
+        plan, req = self._prepare_rerun(job_id, overrides, from_stage=from_stage, base_dir=base_dir)
+        status = self.start_job(req)
+        self._log_rerun(job_id, plan, verb="Re-running")
+        self._emit_rerun_event(job_id, plan)
+        return {**self._rerun_report(job_id, plan), "job": status}
+
+    def rerun_job_sync(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        base_dir: Path | None = None,
+    ) -> Path:
+        """Re-run a job synchronously to completion (for CLI use)."""
+        plan, req = self._prepare_rerun(job_id, overrides, from_stage=from_stage, base_dir=base_dir)
+        self._log_rerun(job_id, plan, verb="Re-running")
+        self._emit_rerun_event(job_id, plan)
+        base_dir_resolved, resolved_id, ctx = self._build_context(req)
+        return asyncio.run(
+            self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True)
+        )
+
+    def _prepare_rerun(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None,
+        base_dir: Path | None,
+    ) -> tuple[RerunPlan, StudioJobRequest]:
+        """Plan a re-run, invalidate what it will recompute, and build its request.
+
+        Order matters: drop the derived files and reset the project *before*
+        pruning the manifest, so an interruption part-way through leaves the
+        manifest describing exactly the stages that are still valid on disk.
+        """
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} manifest not found")
+
+        manifest = v2manifest.load_manifest(job_dir)
+        if not manifest.input_path:
+            raise ConfigurationError(
+                f"Job {job_id} has no recorded input path; re-run needs the original source video"
+            )
+        running = self._active_tasks.get(job_id)
+        if running and not running.done():
+            raise ConfigurationError(f"Job {job_id} is already currently running")
+
+        recorded = manifest_params(manifest)
+        plan = plan_rerun(recorded, dict(overrides), from_stage=from_stage)
+
+        plan.invalidated_artifacts = invalidate_stage_artifacts(job_dir, plan.stage)
+
+        project = load_project(job_dir)
+        if project is not None:
+            target_lang = plan.merged.get("target_language") or manifest.target_language
+            reset_project_derived(project, plan.stage, target_language=target_lang)
+            save_project(job_dir, project)
+
+        manifest.params = plan.merged
+        if plan.merged.get("source_language"):
+            manifest.source_language = str(plan.merged["source_language"])
+        if plan.merged.get("target_language"):
+            manifest.target_language = str(plan.merged["target_language"])
+        if plan.merged.get("output_path"):
+            manifest.output_path = str(plan.merged["output_path"])
+        prune_stages(manifest, plan.stage)
+        v2manifest.save_manifest(job_dir, manifest)
+
+        req = self._request_from_manifest(
+            manifest,
+            job_id=job_id,
+            job_dir=job_dir,
+            overrides=plan.merged,
+            force_stage=plan.stage,
+        )
+        return plan, req
+
+    @staticmethod
+    def _rerun_report(job_id: str, plan: RerunPlan) -> dict[str, Any]:
+        """Format a plan for the API response, the SSE event and the CLI.
+
+        Deliberately side-effect free: `preview_rerun` and the real re-run both
+        call it, and a preview re-runs nothing, so it must not log as if it did.
+        """
+        return {
+            "status": "rerunning",
+            "job_id": job_id,
+            "from_stage": plan.stage,
+            "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
+            "reused_stages": list(plan.reused_stages),
+            "invalidated_artifacts": list(plan.invalidated_artifacts),
+            "ignored_from_stage": plan.ignored_from_stage,
+            "params": plan.merged,
+        }
+
+    @staticmethod
+    def _log_rerun(job_id: str, plan: RerunPlan, *, verb: str) -> None:
+        logger.info(
+            "%s job %s from %s (changed: %s; reused: %s)",
+            verb, job_id, plan.stage,
+            ", ".join(sorted(plan.changed)) or "-",
+            ", ".join(plan.reused_stages) or "-",
+        )
+
+    def _emit_rerun_event(self, job_id: str, plan: RerunPlan) -> None:
+        self.emit_event(job_id, {
+            "type": "job_rerun",
+            "job_id": job_id,
+            "from_stage": plan.stage,
+            "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
+            "reused_stages": list(plan.reused_stages),
+            "invalidated_artifacts": list(plan.invalidated_artifacts),
+            "ignored_from_stage": plan.ignored_from_stage,
+        })
 
     def pause_job(self, job_id: str) -> bool:
         """Pause a running job cooperatively, terminating active child processes and preserving state."""

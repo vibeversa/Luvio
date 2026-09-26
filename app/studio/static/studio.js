@@ -106,6 +106,10 @@ let serverReachable = true;
 let liveMode = "idle"; // idle | sse | polling | offline
 let settingsCache = null;
 let selectedVoice = "fa-narrator-01";
+let rerunJob = null;
+let rerunVoice = "fa-narrator-01";
+let rerunBaseline = null;
+let rerunPreviewTimer = null;
 let thumbObserver = null;
 
 /* --------------------------------------------------------------- helpers -- */
@@ -343,10 +347,23 @@ function buildLanguageSelects() {
   const opts = LANGUAGE_OPTIONS.map(
     (l) => `<option value="${l.id}">${escapeHtml(l.label)}${l.id !== "auto" ? ` (${l.id})` : ""}</option>`
   ).join("");
-  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select"].forEach((id) => {
-    const el = $(id);
-    if (el) el.innerHTML = opts;
-  });
+  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select", "rerun-target-lang"]
+    .forEach((id) => {
+      const el = $(id);
+      if (el) el.innerHTML = opts;
+    });
+
+  // Only the stages a re-run can legitimately start from; COMPLETED and FAILED
+  // are rejected server-side, and SOURCE_READY is included so a caller can ask
+  // for a full rebuild even when nothing about the parameters changed.
+  const fromStage = $("rerun-from-stage");
+  if (fromStage) {
+    fromStage.innerHTML =
+      `<option value="">Auto — from the earliest changed parameter</option>` +
+      PIPELINE_STAGES.filter((s) => s.id !== "COMPLETED")
+        .map((s) => `<option value="${s.id}">${escapeHtml(s.short)} — ${escapeHtml(s.name)}</option>`)
+        .join("");
+  }
 }
 
 function buildVoicePills() {
@@ -356,6 +373,12 @@ function buildVoicePills() {
   $("cfg-voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
     `<button type="button" class="pill" data-voice="${v.id}">${escapeHtml(v.label)}</button>`
   ).join("");
+  $("rerun-voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
+    `<button type="button" class="pill" data-voice="${v.id}">${escapeHtml(v.label)}</button>`
+  ).join("");
+  document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
+    p.addEventListener("click", () => selectRerunVoice(p.dataset.voice));
+  });
 }
 
 function selectVoice(voiceId) {
@@ -429,6 +452,7 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("new-job-modal").hidden) closeModal();
+    if (e.key === "Escape" && !$("rerun-modal").hidden) closeRerunModal();
     if (e.key === "Escape") disarmConfirm();
   });
   // A click anywhere outside the armed pair disarms it, so the confirmation
@@ -437,6 +461,21 @@ function bindEvents() {
     if (!e.target.closest(".is-confirming, .confirm-keep")) disarmConfirm();
   });
   $("new-job-form").addEventListener("submit", submitNewJob);
+
+  // --- re-run modal
+  $("btn-close-rerun").addEventListener("click", closeRerunModal);
+  $("btn-cancel-rerun").addEventListener("click", closeRerunModal);
+  $("rerun-modal").addEventListener("mousedown", (e) => {
+    if (e.target === $("rerun-modal")) closeRerunModal();
+  });
+  $("rerun-form").addEventListener("submit", submitRerun);
+  // The preview is what tells the user what a change costs, so refresh it on
+  // every field change rather than only on submit.
+  ["rerun-target-lang", "rerun-gender", "rerun-context", "rerun-from-stage", "rerun-output-path"]
+    .forEach((id) => $(id).addEventListener("change", refreshRerunPreview));
+  $("rerun-voice-pills").addEventListener("click", (e) => {
+    if (e.target.closest(".pill")) refreshRerunPreview();
+  });
 
   $("voice-pills").addEventListener("click", (e) => {
     const pill = e.target.closest(".pill");
@@ -744,6 +783,168 @@ async function submitNewJob(e) {
   }
 }
 
+/* ------------------------------------------------------------- re-run job --- */
+/**
+ * Re-run an existing job with new parameters.
+ *
+ * The form is prefilled from the job's recorded parameters, so the common case
+ * is "change one thing and press Re-run": anything left untouched is sent back
+ * unchanged, and the server treats an unchanged value as a no-op rather than a
+ * reason to redo the stage it feeds.
+ */
+function selectRerunVoice(voiceId) {
+  rerunVoice = voiceId;
+  document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
+    p.classList.toggle("is-selected", p.dataset.voice === voiceId);
+  });
+  $("rerun-voice-hint").textContent = voiceCaption(voiceId);
+}
+
+function openRerunModal(job) {
+  rerunJob = job;
+  const params = job.params || {};
+  $("rerun-error").hidden = true;
+  $("rerun-preview").hidden = true;
+  $("rerun-summary").textContent =
+    `Re-run "${job.job_id}" with new settings. Stages the new settings do not affect are reused from cache.`;
+
+  $("rerun-target-lang").value = params.target_language || job.target_language || "fa";
+  $("rerun-gender").value = params.gender || "auto";
+  $("rerun-context").value = params.context || "auto";
+  $("rerun-output-path").value = params.output_path || job.output_path || "";
+  $("rerun-from-stage").value = "";
+  selectRerunVoice(params.voice || "fa-narrator-01");
+
+  // The baseline is what the form was *prefilled* with, i.e. what the job
+  // already ran with. Only a departure from it is an override — this is the
+  // same rule the CLI applies, where an unsupplied flag means "no opinion".
+  // Without it every field would be sent, and on a job whose parameters were
+  // never recorded the unchanged voice would look like a change and drag the
+  // re-run all the way back to Segment.
+  rerunBaseline = {
+    target_language: $("rerun-target-lang").value,
+    voice: rerunVoice,
+    gender: $("rerun-gender").value,
+    context: $("rerun-context").value,
+    output_path: $("rerun-output-path").value.trim(),
+  };
+
+  $("rerun-modal").hidden = false;
+  refreshRerunPreview();
+  setTimeout(() => $("rerun-target-lang").focus(), 30);
+}
+
+function closeRerunModal() {
+  $("rerun-modal").hidden = true;
+  rerunJob = null;
+  rerunBaseline = null;
+  if (rerunPreviewTimer) clearTimeout(rerunPreviewTimer);
+}
+
+/** Only the fields the user actually moved away from the prefilled values. */
+function rerunOverrides() {
+  if (!rerunBaseline) return {};
+  const out = {};
+  const current = {
+    target_language: $("rerun-target-lang").value,
+    voice: rerunVoice,
+    gender: $("rerun-gender").value,
+    context: $("rerun-context").value,
+    output_path: $("rerun-output-path").value.trim(),
+  };
+  for (const [key, value] of Object.entries(current)) {
+    if (value !== rerunBaseline[key]) out[key] = value;
+  }
+  return out;
+}
+
+/** Ask the server which stages survive. The policy lives server-side only. */
+async function refreshRerunPreview() {
+  if (!rerunJob) return;
+  const jid = encodeURIComponent(rerunJob.job_id);
+  const body = { ...rerunOverrides(), from_stage: $("rerun-from-stage").value || null };
+  if (rerunPreviewTimer) clearTimeout(rerunPreviewTimer);
+  rerunPreviewTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(`/api/jobs/${jid}/rerun-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        // "Nothing to re-run" is the expected state right after opening the
+        // form, not a failure — say so instead of showing a red error.
+        const idle = /nothing to re-run|at least one changed parameter/.test(data.error || "");
+        $("btn-start-rerun").disabled = idle;
+        $("rerun-error").textContent = idle
+          ? "Change a setting, or pick a start stage, to re-run this job."
+          : data.error || `HTTP ${res.status}`;
+        $("rerun-error").hidden = idle;
+        $("rerun-preview").hidden = idle;
+        return;
+      }
+      $("rerun-error").hidden = true;
+      $("btn-start-rerun").disabled = false;
+      $("rerun-reuses").textContent = (data.reused_stages || []).map(shortStageName).join(" → ") || "nothing";
+      $("rerun-stage").textContent = shortStageName(data.from_stage);
+      const lines = Object.entries(data.changed || {}).map(
+        ([k, v]) => `${k}: ${v.from ?? "(unset)"} → ${v.to ?? "(unset)"}`
+      );
+      if (data.ignored_from_stage) {
+        lines.push("The chosen start stage was later than a change requires, so the earlier stage was used.");
+      }
+      if (!lines.length) lines.push("No parameter changed — this re-runs the chosen stage as requested.");
+      $("rerun-changes-text").textContent = lines.join(" · ");
+      $("rerun-preview").hidden = false;
+    } catch (err) {
+      $("rerun-error").textContent = `Could not preview re-run: ${err.message}`;
+      $("rerun-error").hidden = false;
+    }
+  }, 250);
+}
+
+async function submitRerun(e) {
+  e.preventDefault();
+  if (!rerunJob) return;
+  const errEl = $("rerun-error");
+  errEl.hidden = true;
+
+  const jobId = rerunJob.job_id;
+  const jid = encodeURIComponent(jobId);
+  const body = { ...rerunOverrides(), from_stage: $("rerun-from-stage").value || null };
+
+  const btn = $("btn-start-rerun");
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = "Re-running…";
+
+  try {
+    const res = await fetch(`/api/jobs/${jid}/rerun`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    closeRerunModal();
+    const reused = (data.reused_stages || []).map(shortStageName).join(", ");
+    toast(
+      `Re-running ${jobId} from ${shortStageName(data.from_stage)}` +
+        (reused ? ` — reused: ${reused}` : "")
+    );
+    pollJobStatus(jobId);
+    loadJobList();
+  } catch (err) {
+    errEl.textContent = `Could not re-run job: ${err.message}`;
+    errEl.hidden = false;
+  } finally {
+    btn.textContent = label;
+    // Re-enabled by the next preview; a failed re-run must stay retryable.
+    if (errEl.hidden) btn.disabled = false;
+  }
+}
+
 async function inspectMedia(filePath) {
   const slot = $("inspect-slot");
   try {
@@ -979,9 +1180,13 @@ function connectSSE(jobId) {
         if (payload.data) updateJobView(payload.data);
       } catch (err) { console.error("snapshot parse failed:", err); }
     });
-    ["stage_completed", "stage_paused", "job_paused", "stage_failed", "stages_invalidated"].forEach((evt) => {
-      activeEventSource.addEventListener(evt, onChange);
-    });
+    ["stage_completed", "stage_paused", "job_paused", "stage_failed", "stages_invalidated", "job_rerun"]
+      .forEach((evt) => {
+        activeEventSource.addEventListener(evt, onChange);
+      });
+    // A re-run also rewrites project.json (target language, cleared target
+    // text), so the segment list has to be re-read, not just the header.
+    activeEventSource.addEventListener("job_rerun", () => loadJobSegments(jobId));
     ["segment_updated", "manual_override_added"].forEach((evt) => {
       activeEventSource.addEventListener(evt, () => loadJobSegments(jobId));
     });
@@ -1282,6 +1487,13 @@ function onJobActionClick(btn, job) {
       `Cancels \"${job.job_id}\". Completed stages stay cached on disk. Click again to confirm, or press Escape.`);
     return;
   }
+  if (action === "rerun") {
+    // A re-run throws away every stage the new settings invalidate and spends
+    // quota rebuilding them, and it overwrites the rendered output. Two clicks.
+    armConfirm(btn, "Re-run this job?",
+      `Opens the re-run form for \"${job.job_id}\". The stages your new settings invalidate will be discarded and redone.`);
+    return;
+  }
   handleJobAction(action, job);
 }
 
@@ -1303,6 +1515,13 @@ function renderActions(job, state) {
   } else if (state === "completed") {
     const outName = basename(job.output_path) || `${job.job_id}_dubbed.mp4`;
     btns.push(`<a class="btn btn-success" data-action="download" href="/media/${jid}/final" download="${escapeHtml(outName)}">${icon(ICONS.download)}Download</a>`);
+  }
+
+  // Offered for every settled state, including completed — re-dubbing a finished
+  // job into another language or voice is the main use for this. Never while the
+  // job is already running: a re-run rewrites the manifest the run is reading.
+  if (state !== "running") {
+    btns.push(`<button type="button" class="btn" data-action="rerun" title="Re-run with a different target language, voice, or other settings — reusing the stages those settings do not affect">${icon(ICONS.rotate)}Re-run&hellip;</button>`);
   }
 
   btns.push(`<button type="button" class="btn btn-danger btn-icon" data-action="delete" aria-label="Delete job" title="Delete this job and all its files">${icon(ICONS.trash)}</button>`);
@@ -1348,6 +1567,12 @@ async function handleJobAction(action, job, confirmation) {
       // Reached only after the inline confirmation has been armed and clicked.
       await fetch(`/api/jobs/${jid}/cancel`, { method: "POST" });
       toast("Job cancelled");
+    } else if (action === "rerun") {
+      // Reached only after the inline confirmation has been armed and clicked.
+      // The form is prefilled from the job's recorded parameters; nothing is
+      // sent to the server until it is submitted.
+      openRerunModal(job);
+      return;
     } else if (action === "delete") {
       // `confirmation` is the exact string typed in the panel, forwarded so
       // deleteJob() can re-verify it independently of the button's state.

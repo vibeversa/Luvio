@@ -25,6 +25,7 @@ from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegm
 from app.errors import ConfigurationError
 from app.keys import ApiKeyPool
 from app.orchestration import manifest as v2manifest
+from app.orchestration.rerun import context_params
 from app.util.process_manager import (
     JobCancelledError,
     JobPausedError,
@@ -186,6 +187,11 @@ class StudioContext:
     source_language: str = "en"
     target_language: str = "fa"
     voice: VoiceProfile = field(default_factory=lambda: DEFAULT_VOICE_PROFILE)
+    #: The voice the caller *asked* for, kept alongside the resolved profile.
+    #: The pipeline replaces `voice` during the run (speaker detection in
+    #: h_source_ready, content matching in h_segmented), so this is the only
+    #: stable value to record in the manifest for a later re-run to compare.
+    voice_request: str = ""
     gender: str = "auto"
     tts_strategy: str = "balanced"
     live_benchmark_passed: bool = False
@@ -201,6 +207,12 @@ class StudioContext:
     final_destination: Path | None = None
     force_stage: str | None = None
     voice_pinned: bool = False
+    #: Requested model overrides, recorded verbatim so a re-run can tell
+    #: "same models" from "swapped the TTS model".
+    translation_model: str | None = None
+    transcribe_model: str | None = None
+    tts_model: str | None = None
+    repair_model: str | None = None
     source_transcriber: Any = None
     translator: Any = None
     repair_translator: Any = None
@@ -300,6 +312,10 @@ def default_studio_context(
         input_path=input_path,
         final_destination=final_destination,
         force_stage=force_stage,
+        translation_model=translation_model,
+        transcribe_model=transcribe_model,
+        tts_model=tts_model,
+        repair_model=repair_model,
         source_transcriber=stt,
         translator=TranslationService(flash_tr, flash_rep),
         repair_translator=flash_rep,
@@ -403,7 +419,12 @@ async def run_studio_job(
     job_dir = v2manifest.job_dir_for(Path(base_dir), job_id)
     if ctx.final_destination and not getattr(manifest, "output_path", None):
         manifest.output_path = str(ctx.final_destination)
-        v2manifest.save_manifest(job_dir, manifest)
+    # Record what this run was asked for, so a later re-run can tell "resume as
+    # before" from "re-run with new params" — see app/orchestration/rerun.py.
+    manifest.source_language = ctx.source_language
+    manifest.target_language = ctx.target_language
+    manifest.params = {**getattr(manifest, "params", {}), **context_params(ctx)}
+    v2manifest.save_manifest(job_dir, manifest)
     if ctx.force_stage:
         prune_stages(manifest, ctx.force_stage)
         v2manifest.save_manifest(job_dir, manifest)

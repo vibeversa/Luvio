@@ -22,7 +22,11 @@ from pathlib import Path
 from typing import Any
 
 from app.errors import ConfigurationError
-from app.studio.application import StudioApplication, StudioJobRequest
+from app.studio.application import RERUNNABLE_PARAMS, StudioApplication, StudioJobRequest
+
+#: Body keys `POST /api/jobs/<id>/rerun` accepts as parameter overrides. Anything
+#: else in the body is ignored, and `plan_rerun` rejects the unknown rest.
+RERUN_PARAM_KEYS = frozenset(RERUNNABLE_PARAMS)
 
 logger = logging.getLogger("app.studio.server")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -535,6 +539,47 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     )
                     self._send_json({"status": "resumed", "job": status}, status=HTTPStatus.ACCEPTED)
                 except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if len(parts) == 4 and parts[3] == "rerun-preview":
+                # Read-only. The UI shows "these stages are reused, these are
+                # redone" before the user commits, so the param -> stage policy
+                # stays in one place instead of being mirrored in JavaScript.
+                job_id = parts[2]
+                body = self._read_json_body()
+                overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
+                try:
+                    self._send_json(
+                        self.studio_app.preview_rerun(
+                            job_id, overrides, from_stage=body.get("from_stage")
+                        )
+                    )
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if len(parts) == 4 and parts[3] == "rerun":
+                # Re-run with new parameters. Unlike delete this is recoverable —
+                # the stages it invalidates are rebuilt from the cached Source /
+                # Transcribe / Segment artifacts — so it carries no `confirm`
+                # gate, but it does overwrite the rendered output and spend API
+                # quota, which is why the response reports exactly what it
+                # invalidated and what it reused.
+                job_id = parts[2]
+                body = self._read_json_body()
+                overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
+                try:
+                    result = self.studio_app.rerun_job(
+                        job_id, overrides, from_stage=body.get("from_stage")
+                    )
+                    self._send_json(result, status=HTTPStatus.ACCEPTED)
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    logger.exception("Failed to re-run job %s: %s", job_id, exc)
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 

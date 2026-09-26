@@ -29,10 +29,64 @@ needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="ffmpeg not installed")
 
 def test_parser_defaults():
     args = build_parser().parse_args(["--input", "a.mp4", "--output", "b.mp4"])
-    assert args.tts_strategy == "balanced"
-    assert args.voice == "fa-narrator-01"
     assert args.resume is False
     assert args.force_stage is None
+    assert args.rerun is None
+    assert args.from_stage is None
+    # The re-runnable flags default to None rather than to their documented
+    # values so that `--rerun` can tell "not supplied" from "supplied the same
+    # value again" — passing an unchanged value through must be a no-op, not a
+    # reason to re-translate. The effective defaults are applied downstream, in
+    # _run_studio_mode, and are covered by test_rerun_cli.py.
+    for flag in ("tts_strategy", "voice", "gender", "context", "bed_db", "dialogue_db"):
+        assert getattr(args, flag) is None, flag
+    assert args.mute_speech is None
+
+
+def test_parser_resolves_documented_defaults_for_a_new_job():
+    """A brand new job still gets fa-narrator-01 / balanced / -28.0 / 4.0."""
+    from app.cli import _run_studio_mode, build_parser
+    from app.config import load_config
+    from app.studio.application import StudioJobRequest
+
+    args = build_parser().parse_args(["--input", "a.mp4", "--output", "b.mp4"])
+    config = load_config()
+
+    captured: dict = {}
+
+    class _App:
+        def __enter__(self_inner):
+            return self_inner
+
+        def __exit__(self_inner, *exc):
+            return False
+
+        def run_job_sync(self_inner, req):
+            captured["req"] = req
+            return "final.mp4"
+
+    import app.cli as cli
+
+    original = cli.StudioApplication if hasattr(cli, "StudioApplication") else None
+    # _run_studio_mode imports StudioApplication locally, so patch the module it
+    # comes from rather than the cli namespace.
+    import app.studio.application as application
+
+    real_app = application.StudioApplication
+    application.StudioApplication = lambda **kwargs: _App()
+    try:
+        _run_studio_mode(args, config, None, None)
+    finally:
+        application.StudioApplication = real_app
+    if original is not None:  # pragma: no cover - cli never binds it at module level
+        cli.StudioApplication = original
+
+    req: StudioJobRequest = captured["req"]
+    assert req.voice == "fa-narrator-01"
+    assert req.tts_strategy == "balanced"
+    assert req.bed_db == pytest.approx(-28.0)
+    assert req.dialogue_db == pytest.approx(4.0)
+    assert req.gender == "auto"
 
 
 def test_parser_aliases():

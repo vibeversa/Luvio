@@ -46,6 +46,10 @@ class JobManifest:
     completed_stages: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
     stage_artifacts: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Snapshot of the parameters a run was *requested* with (not the models it
+    # happened to use). Without it there is no way to tell a re-run with new
+    # params from a plain resume — see app/orchestration/rerun.py.
+    params: dict[str, Any] = field(default_factory=dict)
     manual_overrides: list[dict[str, Any]] = field(default_factory=list)
     failed_stage: str | None = None
     error: str | None = None
@@ -71,6 +75,7 @@ class JobManifest:
             completed_stages=list(data.get("completed_stages", [])),
             artifacts=dict(data.get("artifacts", {})),
             stage_artifacts=dict(data.get("stage_artifacts", {})),
+            params=dict(data.get("params", {})),
             manual_overrides=list(data.get("manual_overrides", [])),
             failed_stage=data.get("failed_stage"),
             error=data.get("error"),

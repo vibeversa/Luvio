@@ -26,6 +26,12 @@ Examples:
 
   Re-running starting from translation stage (discarding TTS, mix, render):
     python -m app.cli --input video.mp4 --output dubbed.mp4 --resume --force-stage TRANSLATED
+
+  Re-running an existing job into another language, reusing Source/Transcribe/Segment:
+    python -m app.cli --rerun my-video --target-lang es
+
+  Re-running an existing job with a different voice, keeping the translation:
+    python -m app.cli --rerun my-video --voice kore
 """
 
     parser = argparse.ArgumentParser(
@@ -61,8 +67,22 @@ Examples:
 
     job_group = parser.add_argument_group("Job Management & Execution Options")
     job_group.add_argument(
+        "--rerun", metavar="JOB_ID", default=None,
+        help="Re-run an existing job with new parameters, reusing the stages the new\n"
+             "parameters do not affect (e.g. --rerun my-video --target-lang es re-translates\n"
+             "onward but keeps Source/Transcribe/Segment). Implies --resume; --input/-i and\n"
+             "--output/-o are not needed. The stage to re-run from is derived from which\n"
+             "parameters changed, and can be pulled earlier with --from-stage."
+    )
+    job_group.add_argument(
+        "--from-stage", default=None,
+        help="With --rerun, re-run from at least this stage (e.g. TRANSLATED). Never honoured\n"
+             "if it is later than the stage the changed parameters already require."
+    )
+    job_group.add_argument(
         "--job-dir", type=Path, default=None,
-        help="Durable job directory for manifest and cached stage artifacts (default: <output>.job)"
+        help="Durable job directory for manifest and cached stage artifacts (default: <output>.job,\n"
+             "or .dub with --rerun)"
     )
     job_group.add_argument(
         "--resume", action="store_true",
@@ -85,14 +105,14 @@ Examples:
     )
     lang_group.add_argument(
         "--context", choices=("auto", "course", "comedy", "tech", "documentary", "story", "vlog"),
-        default="auto",
+        default=None,
         help="Video content context genre (default: auto):\n"
              "  auto (detect from transcript), course, comedy, tech, documentary, story, vlog"
     )
 
     voice_group = parser.add_argument_group("Voice & TTS Options")
     voice_group.add_argument(
-        "--voice", default="fa-narrator-01",
+        "--voice", default=None,
         help="TTS voice profile ID, alias, or Gemini voice name (default: fa-narrator-01).\n"
              "Options: fa-narrator-01, narrator, fa-male-01, fa-female-01, male, female,\n"
              "puck, charon, fenrir, kore, aoede\n"
@@ -100,7 +120,7 @@ Examples:
              "(fa-narrator-01 / narrator / male / female) is resolved from --gender."
     )
     voice_group.add_argument(
-        "--gender", choices=("auto", "male", "female"), default="auto",
+        "--gender", choices=("auto", "male", "female"), default=None,
         help="Speaker gender for dubbing voice (default: auto):\n"
              "  auto:   detect from source audio (Gemini / pitch F0 analysis)\n"
              "  male:   force male voice profile (e.g. Charon / Puck / Fenrir)\n"
@@ -110,28 +130,28 @@ Examples:
     )
     voice_group.add_argument(
         "--tts-strategy", choices=("quality", "balanced", "throughput"),
-        default="balanced",
+        default=None,
         help="TTS quota routing and generation strategy (studio mode, default: balanced)"
     )
 
     audio_group = parser.add_argument_group("Audio Processing & Mixing")
     audio_group.add_argument(
-        "--bed-db", type=float, default=-28.0,
+        "--bed-db", type=float, default=None,
         help="Background bed attenuation in dB under dubbed speech (studio mode, default: -28.0)"
     )
     audio_group.add_argument(
-        "--dialogue-db", type=float, default=4.0,
+        "--dialogue-db", type=float, default=None,
         help="Dubbed dialogue volume boost in dB (studio mode, default: 4.0)"
     )
     audio_group.add_argument(
-        "--vocal-removal", choices=("auto", "demucs", "none"), default="auto",
+        "--vocal-removal", choices=("auto", "demucs", "none"), default=None,
         help="Vocal isolation strategy for background music retention (default: auto):\n"
              "  auto:   use Demucs if installed, otherwise skip vocal separation\n"
              "  demucs: isolate vocals using Demucs (preserves background music and SFX)\n"
              "  none:   keep original audio mixed with ducking"
     )
     audio_group.add_argument(
-        "--mute-speech", action="store_true",
+        "--mute-speech", action="store_true", default=None,
         help="Mute original audio under speech windows completely instead of ducking"
     )
 
@@ -160,6 +180,60 @@ Examples:
     )
 
     return parser
+
+
+# CLI dest -> re-runnable parameter name (app/orchestration/rerun.py).
+#
+# Every one of these flags defaults to None so that "not supplied" stays
+# distinguishable from "supplied the same value as last time". A re-run has to
+# tell those apart: passing the recorded value through unchanged must be a
+# no-op, not a reason to re-translate the whole script.
+RERUN_ARG_DEST: dict[str, str] = {
+    "source_lang": "source_language",
+    "target_lang": "target_language",
+    "context": "context",
+    "voice": "voice",
+    "gender": "gender",
+    "tts_strategy": "tts_strategy",
+    "bed_db": "bed_db",
+    "dialogue_db": "dialogue_db",
+    "vocal_removal": "vocal_removal",
+    "mute_speech": "mute_speech",
+    "translation_model": "translation_model",
+    "transcribe_model": "transcribe_model",
+    "tts_model": "tts_model",
+    "repair_model": "repair_model",
+}
+
+
+def _rerun_overrides(args) -> dict:
+    """The parameters the user actually typed on this invocation."""
+    return {
+        param: getattr(args, dest)
+        for dest, param in RERUN_ARG_DEST.items()
+        if getattr(args, dest, None) is not None
+    }
+
+
+# Stage id -> the name used in the --rerun report. `SOURCE_READY` is what the
+# manifest stores and what --force-stage takes, but "Source" is what the person
+# reading the terminal is actually looking for.
+SHORT_STAGE_NAMES = {
+    "SOURCE_READY": "Source",
+    "TRANSCRIBED": "Transcribe",
+    "SEGMENTED": "Segment",
+    "TRANSLATED": "Translate",
+    "TTS_PARTIAL": "TTS",
+    "ALIGNED": "Align",
+    "TIMED": "Time",
+    "MIXED": "Mix",
+    "RENDERED": "Render",
+    "COMPLETED": "Done",
+}
+
+
+def _short_stage(stage: str) -> str:
+    return SHORT_STAGE_NAMES.get(str(stage).upper(), str(stage))
 
 
 def _exit_for_error(e: Exception) -> NoReturn:
@@ -204,8 +278,25 @@ def main():
         run_studio_server(port=args.port, base_dir=args.job_dir, open_browser=not getattr(args, "no_browser", False))
         return
 
+    if getattr(args, "rerun", None):
+        # Re-running an existing job needs no --input/--output: the job
+        # directory already records both, and re-using them is the point.
+        try:
+            config = load_config()
+            setup_logging(config.log_level)
+            _run_rerun_mode(args, config)
+            print("Done.")
+            sys.exit(ExitCode.SUCCESS)
+        except SystemExit:
+            raise
+        except Exception as e:
+            _exit_for_error(e)
+
     if not args.input or not args.output:
-        parser.error("the following arguments are required: --input/-i, --output/-o")
+        parser.error(
+            "the following arguments are required: --input/-i, --output/-o "
+            "(or use --rerun <job-id> to re-run an existing job)"
+        )
 
     try:
         # Validate input file existence BEFORE loading config
@@ -244,6 +335,51 @@ def main():
         sys.exit(ExitCode.INTERNAL_ERROR)
 
 
+def _run_rerun_mode(args, config) -> None:
+    """Re-run an existing job with new parameters, reusing unaffected stages."""
+    from app.studio.application import StudioApplication
+
+    overrides = _rerun_overrides(args)
+    from_stage = args.from_stage.upper() if args.from_stage else None
+
+    # No --job-dir means the Studio default, which is also where
+    # get_job_dir() looks for `<name>.job` and `videos/<name>.job` jobs.
+    base_dir = args.job_dir
+
+    with StudioApplication(base_dir=base_dir, config=config) as app:
+        # Read-only preview first: a re-run spends API money and overwrites the
+        # rendered output, so the user sees what survives before it happens.
+        try:
+            report = app.preview_rerun(args.rerun, overrides, from_stage=from_stage, base_dir=base_dir)
+        except Exception as e:
+            _exit_for_error(e)
+            return  # unreachable; _exit_for_error always exits
+
+        reused = [_short_stage(s) for s in report["reused_stages"]] or ["(nothing)"]
+        print(f"Re-running job {report['job_id']} from stage {_short_stage(report['from_stage'])} ({report['from_stage']})")
+        print(f"  Reusing cached stages : {', '.join(reused)}")
+        if report["invalidated_artifacts"]:
+            print(f"  Discarding {len(report['invalidated_artifacts'])} derived artifact(s):")
+            for rel in report["invalidated_artifacts"]:
+                print(f"    - {rel}")
+        for name, delta in report["changed"].items():
+            print(f"  {name}: {delta['from']!r} -> {delta['to']!r}")
+        if report["ignored_from_stage"]:
+            print(
+                f"  note: --from-stage was later than the changed parameters require; "
+                f"re-running from {_short_stage(report['from_stage'])} instead"
+            )
+        if not report["changed"]:
+            print("  (no parameter changed; re-running the requested stage as asked)")
+
+        try:
+            final = app.rerun_job_sync(args.rerun, overrides, from_stage=from_stage, base_dir=base_dir)
+        except Exception as e:
+            _exit_for_error(e)
+            return
+    print(f"Studio re-run complete: {final}")
+
+
 def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     """Studio pipeline: STT -> segments -> translation -> TTS -> align -> mix -> mux."""
     from app.studio.application import StudioApplication, StudioJobRequest
@@ -254,14 +390,17 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         job_dir=args.job_dir or args.output.with_suffix(".job"),
         source_language=args.source_lang or getattr(config, "source_language", "auto"),
         target_language=args.target_lang or getattr(config, "target_language", "fa"),
-        voice=args.voice,
-        gender=args.gender,
+        # These flags default to None so a re-run can tell "not supplied" from
+        # "supplied the same value again" (see _rerun_overrides). A new job has
+        # nothing to compare against, so the documented defaults apply here.
+        voice=args.voice or "fa-narrator-01",
+        gender=args.gender or "auto",
         context=args.context or config.context,
         vocal_removal=args.vocal_removal or config.vocal_removal,
         mute_speech=args.mute_speech or config.mute_speech,
-        tts_strategy=args.tts_strategy,
+        tts_strategy=args.tts_strategy or "balanced",
         bed_db=args.bed_db if args.bed_db is not None else getattr(config, "bed_db", -28.0),
-        dialogue_db=args.dialogue_db if getattr(args, "dialogue_db", None) is not None else getattr(config, "dialogue_db", 4.0),
+        dialogue_db=args.dialogue_db if args.dialogue_db is not None else getattr(config, "dialogue_db", 4.0),
         resume=args.resume,
         force_stage=args.force_stage.upper() if args.force_stage else None,
         translation_model=args.translation_model or config.translation_model,

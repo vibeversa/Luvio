@@ -28,14 +28,16 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 
 #### Required arguments
 
-- **`--input` / `-i`** – Path to the input MP4 video file (required).
-- **`--output` / `-o`** – Path to the output dubbed MP4 file (required).
+- **`--input` / `-i`** – Path to the input MP4 video file (required, unless `--rerun` is used).
+- **`--output` / `-o`** – Path to the output dubbed MP4 file (required, unless `--rerun` is used).
 
 #### Job management
 
 - **`--job-dir`** – Durable job directory for manifest and cached artifacts (default: `<output>.job`).
 - **`--resume`** – Resume an existing job from its last completed stage, reusing cached artifacts.
 - **`--force-stage`** – Re-run from a specific stage (e.g., `TRANSLATED`, `TTS_PARTIAL`, `MIXED`); drops earlier stages from the cache.
+- **`--rerun <job-id>`** – Re-run an **existing** job with new parameters, reusing the stages those parameters do not affect. See [Re-running a job with new parameters](#re-running-a-job-with-new-parameters).
+- **`--from-stage`** – With `--rerun`, re-run from at least this stage. Never honoured if it is later than the stage the changed parameters already require.
 
 #### Language & content context
 
@@ -81,7 +83,96 @@ python -m app.cli --input video.mp4 --output dubbed.mp4 --vocal-removal demucs -
 
 # Resuming an interrupted studio job
 python -m app.cli --input video.mp4 --output dubbed.mp4 --resume
+
+# Re-running a finished job into another language, reusing Source/Transcribe/Segment
+python -m app.cli --rerun my-video --target-lang es
+
+# Re-running with a different voice, keeping the translation too
+python -m app.cli --rerun my-video --voice kore
 ```
+
+## Re-running a job with new parameters
+
+`--resume` is blind to parameters: the cache is keyed on stage completion alone,
+so `--resume --target-lang es` on a finished Persian job hands back the Persian
+translation. Re-running exists to fix that, and it works in three steps.
+
+**1. The job records what it was asked for.** `JobManifest.params` is a snapshot
+of the re-runnable parameters, written by `run_studio_job()` at the start of
+every run (new, resumed or re-run). Manifests written before this field existed
+fall back to the languages and output path they do carry, via
+`manifest_params()`; everything else counts as genuinely unknown.
+
+**2. Each parameter maps to the earliest stage it can influence.**
+`RERUN_PARAM_STAGE` in `app/orchestration/rerun.py` is the whole policy:
+
+| Change | Re-runs from | Keeps |
+|---|---|---|
+| `--source-lang`, `--transcribe-model` | `TRANSCRIBED` | Source |
+| `--context` | `SEGMENTED` | Source, Transcribe |
+| `--target-lang`, `--translation-model`, `--repair-model` | `TRANSLATED` | Source, Transcribe, Segment |
+| `--voice`, `--gender`, `--tts-strategy`, `--tts-model` | `TTS_PARTIAL` | …and Translate |
+| `--bed-db`, `--dialogue-db`, `--vocal-removal`, `--mute-speech` | `MIXED` | …and TTS/Align/Time |
+| `--output` | `RENDERED` | everything but the mux |
+
+`plan_rerun()` takes the **earliest** stage across all changed parameters.
+Because the map is monotonic in `STAGE_ORDER`, one rule composes correctly: a
+`--context` change also lands on TTS, because `SEGMENTED` is upstream of it and
+`h_segmented` is what swaps in the context-matched voice.
+
+**3. The derived files are deleted, not just un-marked.** This is the part that
+is easy to get wrong. `prune_stages()` only rewrites `completed_stages`, but
+`h_aligned` reloads `alignment/target-transcript.json` when it exists and
+`h_timed` reuses `mix/segment-timing.json`. Re-running into a new language with
+only the manifest pruned aligns the new audio against the previous language's
+words and produces a confidently wrong result. `invalidate_stage_artifacts()`
+deletes each pruned stage's outputs, and `reset_project_derived()` clears
+`target_text` / audio / alignment fields in `project.json` and restamps
+`project.target_language` — otherwise `is_stage_complete("TRANSLATED")` passes on
+stale text and the translator is never asked again.
+
+`project.json`, `transcript/words.json` and `source/audio.wav` are never
+touched: the segmentation and the source timeline survive every re-run.
+
+### Rules callers must respect
+
+- **"Not supplied" must stay distinguishable from "supplied the same value".**
+  Every re-runnable CLI flag therefore defaults to `None`, not to its documented
+  value, and `_run_studio_mode` applies the real default for a brand new job.
+  Without this, passing the recorded value through unchanged would look like a
+  change and re-translate the whole script. The Studio's re-run form does the
+  same thing by diffing against the values the form was prefilled with.
+- **A re-run with nothing changed is refused**, not silently paid for. It has to
+  be asked for explicitly with `--from-stage`.
+- **`--from-stage` fails closed.** A requested stage *later* than a change
+  requires is ignored in favour of the earlier one, and the response says so
+  (`ignored_from_stage`). Honouring it would keep the old translation and re-mix
+  it — a Persian video the user believes is Spanish.
+- **`resume_job()` reads the recorded params too.** It used to rebuild the
+  request from just the input path and two languages, which silently reset voice,
+  gender, context and mixing knobs to their dataclass defaults — a resume of a
+  `--voice puck` job came back as `fa-narrator-01`. Both paths now go through
+  `_request_from_manifest()`.
+- **A re-run is not gated by `confirm`.** It is recoverable: the stages it
+  invalidates are rebuilt from the cached Source/Transcribe/Segment artifacts.
+  Only delete is irreversible, so only delete takes the type-to-confirm gate.
+  It does overwrite the rendered output and spend quota, so the Studio's Re-run
+  button uses the ordinary two-click `armConfirm` pattern.
+- **`preview_rerun()` must stay side-effect free.** The Studio form calls it on
+  every field change, so it deletes nothing, starts nothing, and does not log as
+  if it re-ran. `preview_rerun` and `rerun_job` must return the same plan;
+  `test_preview_reports_the_same_plan_as_the_real_rerun` pins that.
+
+### Where the logic lives
+
+| File | Role |
+|---|---|
+| `app/orchestration/rerun.py` | `RERUN_PARAM_STAGE`, `plan_rerun()`, `invalidate_stage_artifacts()`, `reset_project_derived()` — pure policy, no HTTP |
+| `app/studio/application.py` | `preview_rerun()`, `rerun_job()`, `rerun_job_sync()`, `_request_from_manifest()` |
+| `app/orchestration/manifest.py` | the `params` field, written by `run_studio_job()` |
+
+`app/cli.py` and `app/studio/server.py` reach all of it through
+`StudioApplication`, per the architecture boundary test.
 
 ## Web Studio
 
@@ -104,6 +195,8 @@ The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no 
 | `GET /api/jobs/<id>/events` | SSE stage stream (snapshot first, then live events) |
 | `GET /media/<id>/<artifact>` | Artifact streaming with HTTP Range support |
 | `POST /api/jobs` | Start a job |
+| `POST /api/jobs/<id>/rerun` | Re-run with new parameters; the body is the override set (see above). Recoverable, so no `confirm` |
+| `POST /api/jobs/<id>/rerun-preview` | Same body, but read-only: reports the plan without deleting or starting anything |
 | `POST /api/jobs/<id>/{pause,resume,cancel}` | Job lifecycle |
 | `POST /api/jobs/<id>/delete?confirm=<id>` | Irreversible — requires confirmation (below) |
 | `DELETE /api/jobs/<id>?confirm=<id>` | Irreversible — requires confirmation (below) |
@@ -132,9 +225,9 @@ The UI derives a good/tight/overflow badge from the pipeline's own timing decisi
 ### HARD RULE: never verify destructive actions against real job data
 
 Any manual or scripted verification of a destructive Studio action — **cancel,
-delete, segment regenerate, alignment override** — **must** run against a job
-created in a temporary, throwaway `--job-dir`. It is not acceptable to point one
-at a real job on disk, no matter how the check is framed (screenshot, smoke
+delete, segment regenerate, alignment override, re-run** — **must** run against a
+job created in a temporary, throwaway `--job-dir`. It is not acceptable to point
+one at a real job on disk, no matter how the check is framed (screenshot, smoke
 test, click-through, "just confirming the button works").
 
 This is a hard rule, not a guideline. `StudioApplication.delete_job()` hard-
@@ -150,6 +243,14 @@ Required practice:
   `scripts/build_studio_fixture.py <temp-dir>`, which writes through the app's
   own `save_manifest()` / `save_project()` writers. Delete the scratch
   directory when finished.
+- **A throwaway job dir does not mean a throwaway API bill.** The Studio server
+  loads the real `GOOGLE_API_KEY` from `.env` regardless of `--job-dir`, so a
+  *submitted* re-run against a fixture spends real quota. A scratch directory
+  protects the job data, not the account. To exercise the re-run wiring without
+  paying, use the read-only `POST /api/jobs/<id>/rerun-preview`, or drive
+  `rerun_job` from a test with fake providers
+  (`tests/unit/test_rerun_pipeline.py` does this through the real runner). Never
+  assume "it's only a fixture" before pressing the button.
 - **Fail closed, not open.** If a verification needs to intercept destructive
   requests, use `scripts/studio_destructive_guard.js` — never a hand-rolled
   `fetch` stub that falls through to the real network on a pattern miss. That
@@ -239,6 +340,8 @@ its wiring).
 | `app/config.py` | Environment variable loading |
 | `app/studio/application.py` | Studio application facade |
 | `app/orchestration/runner.py` | Orchestration runner |
+| `app/orchestration/manifest.py` | Job manifest: stage cache, artifacts, recorded params |
+| `app/orchestration/rerun.py` | Which stages a parameter change invalidates, and what to delete |
 | `app/media/mixing.py` | Audio mixing and ducking engine |
 | `app/tts/service.py` | TTS service abstraction |
 | `app/translation/service.py` | Translation service |
