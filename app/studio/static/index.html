@@ -623,6 +623,21 @@
     <form class="modal-body" id="rerun-form">
       <p class="field-hint" id="rerun-summary" style="margin:0 0 4px;"></p>
 
+      <div class="field">
+        <label class="label" for="rerun-mode">What To Do</label>
+        <select class="select" id="rerun-mode" name="mode">
+          <option value="rerun">Re-run this job — replaces its results in place</option>
+          <option value="duplicate">Duplicate into a new job — this one is left untouched</option>
+        </select>
+        <span class="field-hint" id="rerun-mode-hint">Re-running overwrites this job's rendered output and discards the stages your new settings invalidate.</span>
+      </div>
+
+      <div class="field" id="rerun-name-field" hidden>
+        <label class="label" for="rerun-new-name">New Job Title</label>
+        <input class="input" type="text" id="rerun-new-name" placeholder="Defaults to &lt;this job&gt;-copy" autocomplete="off">
+        <span class="field-hint">Only used in duplicate mode. The copy gets its own source video and output file, so deleting it never touches this job.</span>
+      </div>
+
       <div class="field-row">
         <div class="field">
           <label class="label" for="rerun-target-lang">Target Language</label>
@@ -677,6 +692,10 @@
         <div class="inspect-grid">
           <div><span class="label">Reuses</span><div class="v" id="rerun-reuses">—</div></div>
           <div><span class="label">Re-runs from</span><div class="v" id="rerun-stage">—</div></div>
+        </div>
+        <div id="rerun-copy-slot" hidden>
+          <div class="label" style="margin-top:10px;">New Job</div>
+          <div class="v" id="rerun-copy-name">—</div>
         </div>
         <div class="inspect-warn" id="rerun-changes" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>

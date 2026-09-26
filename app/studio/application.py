@@ -34,6 +34,7 @@ from app.orchestration.rerun import (
     RERUNNABLE_PARAMS,
     RerunPlan,
     invalidate_stage_artifacts,
+    kept_artifact_paths,
     manifest_params,
     plan_rerun,
     reset_project_derived,
@@ -910,6 +911,11 @@ class StudioApplication:
 
     def start_job(self, req: StudioJobRequest) -> dict[str, Any]:
         """Start a job asynchronously in the background. Returns current status."""
+        # Checked before the coroutine exists, so an unset loop does not leak an
+        # un-awaited coroutine (and the warning that comes with it).
+        if self.loop is None:
+            raise RuntimeError("Event loop not set on StudioApplication. Call set_loop() first.")
+
         base_dir, job_id, ctx = self._build_context(req)
 
         # Check if already running
@@ -918,9 +924,6 @@ class StudioApplication:
             raise ConfigurationError(f"Job {job_id} is already currently running")
 
         coro = self._run_job_wrapper(base_dir, job_id, ctx, resume=req.resume)
-
-        if self.loop is None:
-            raise RuntimeError("Event loop not set on StudioApplication. Call set_loop() first.")
 
         try:
             current_loop = asyncio.get_running_loop()
@@ -1231,6 +1234,298 @@ class StudioApplication:
             "invalidated_artifacts": list(plan.invalidated_artifacts),
             "ignored_from_stage": plan.ignored_from_stage,
         })
+
+    # ------------------------------------------------------------------
+    # Duplicate (fork into a new job, leaving the original untouched)
+    # ------------------------------------------------------------------
+    def preview_duplicate(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        new_job_id: str | None = None,
+        base_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """What duplicating a job *would* do. Read-only, like `preview_rerun`."""
+        job_dir, manifest, plan, copy_id = self._plan_duplicate(
+            job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
+        )
+        report = self._rerun_report(job_id, plan)
+        report.update({
+            "status": "would_duplicate",
+            "new_job_id": copy_id,
+            "new_job_dir": str(v2manifest.job_dir_for(job_dir.parent.parent, copy_id)),
+            "copied_artifacts": [
+                p.relative_to(job_dir).as_posix()
+                for p in kept_artifact_paths(job_dir, plan.stage)
+                if p.exists()
+            ],
+        })
+        self._log_rerun(job_id, plan, verb="Would duplicate")
+        return report
+    def duplicate_job(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        new_job_id: str | None = None,
+        base_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Copy an existing job into a new one, then re-run the copy.
+
+        The original is never read for anything but its recorded parameters and
+        its reusable artifacts, and never written. Only the artifacts the
+        re-run would have invalidated are left behind — `kept_artifact_paths`
+        copies the upstream half and skips the rest, rather than copying
+        everything and deleting half of it again.
+        """
+        plan, req, copy_id, copied = self._prepare_duplicate(
+            job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
+        )
+        status = self.start_job(req)
+        self._log_rerun(copy_id, plan, verb="Re-running duplicate")
+        self.emit_event(job_id, {
+            "type": "job_duplicated",
+            "job_id": job_id,
+            "new_job_id": copy_id,
+            "from_stage": plan.stage,
+            "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
+            "reused_stages": list(plan.reused_stages),
+            "copied_artifacts": copied,
+        })
+        report = self._rerun_report(copy_id, plan)
+        report.update({
+            "status": "duplicating",
+            "source_job_id": job_id,
+            "new_job_id": copy_id,
+            "copied_artifacts": copied,
+            "job": status,
+        })
+        return report
+
+    def duplicate_job_sync(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        new_job_id: str | None = None,
+        base_dir: Path | None = None,
+    ) -> Path:
+        """Duplicate a job and run the copy synchronously to completion (CLI)."""
+        plan, req, copy_id, copied = self._prepare_duplicate(
+            job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
+        )
+        self._log_rerun(copy_id, plan, verb="Re-running duplicate")
+        self.emit_event(job_id, {
+            "type": "job_duplicated",
+            "job_id": job_id,
+            "new_job_id": copy_id,
+            "from_stage": plan.stage,
+            "reused_stages": list(plan.reused_stages),
+            "copied_artifacts": copied,
+        })
+        base_dir_resolved, resolved_id, ctx = self._build_context(req)
+        return asyncio.run(
+            self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True)
+        )
+
+    def _plan_duplicate(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        new_job_id: str | None = None,
+        base_dir: Path | None = None,
+    ) -> tuple[Path, Any, RerunPlan, str]:
+        """Resolve the original, the plan and the new job's id. Touches nothing."""
+        job_dir = self.get_job_dir(job_id, base_dir)
+        if not (job_dir / "manifest.json").exists():
+            raise FileNotFoundError(f"Job {job_id} manifest not found")
+        manifest = v2manifest.load_manifest(job_dir)
+        if not manifest.input_path:
+            raise ConfigurationError(
+                f"Job {job_id} has no recorded input path; duplicating needs the original source video"
+            )
+        running = self._active_tasks.get(job_id)
+        if running and not running.done():
+            raise ConfigurationError(f"Job {job_id} is already currently running")
+
+        plan = plan_rerun(manifest_params(manifest), dict(overrides), from_stage=from_stage)
+        copy_id = self._unique_job_id(
+            job_dir.parent.parent, new_job_id or f"{job_id}-copy", source_id=job_id
+        )
+        return job_dir, manifest, plan, copy_id
+
+    def _prepare_duplicate(
+        self,
+        job_id: str,
+        overrides: Mapping[str, Any],
+        *,
+        from_stage: str | None = None,
+        new_job_id: str | None = None,
+        base_dir: Path | None = None,
+    ) -> tuple[RerunPlan, StudioJobRequest, str, list[str]]:
+        job_dir, manifest, plan, copy_id = self._plan_duplicate(
+            job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
+        )
+        base = job_dir.parent.parent
+        copy_dir = v2manifest.job_dir_for(base, copy_id)
+        if copy_dir.exists():
+            raise ConfigurationError(f"Duplicate target already exists: {copy_dir}")
+        # Same layout a normal job gets from create_job(), so every downstream
+        # consumer (is_stage_complete, the media routes, the timeline) sees the
+        # directory shape it expects.
+        for sub in v2manifest.JOB_SUBDIRS:
+            (copy_dir / sub).mkdir(parents=True, exist_ok=True)
+
+        # 1. The copy gets its own source video, output path and job directory.
+        #    Sharing the original's would mean deleting the copy deletes the
+        #    original: `delete_job()` unlinks manifest.input_path, any upload
+        #    with a matching name, and <input_stem>_dubbed.* next to the source.
+        copy_input, copy_output = self._fork_media_paths(manifest, copy_id)
+        # The merged params still carry the *original's* recorded output path,
+        # and they are what the copy's request is built from. It has to be
+        # replaced, or run_studio_job copies the copy's render over the
+        # original's finished video.
+        plan.merged["output_path"] = str(copy_output)
+
+        # 2. Copy only what survives the re-run, then prune the copy's manifest.
+        copied: list[str] = []
+        for src in kept_artifact_paths(job_dir, plan.stage):
+            if not src.exists():
+                logger.info("Duplicate %s: %s is absent, the copy will rebuild it", copy_id, src.name)
+                continue
+            dst = copy_dir / src.relative_to(job_dir)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                # tts/, alignment/ and mix/ are recorded as whole directories,
+                # so a copy that keeps them has to copy the tree, not the entry.
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+            copied.append(src.relative_to(job_dir).as_posix())
+
+        kept = set(STAGE_ORDER[: [s.value for s in STAGE_ORDER].index(plan.stage)])
+        copy_manifest = v2manifest.JobManifest(
+            job_id=copy_id,
+            input_path=str(copy_input),
+            # Same bytes as the original's input, so the runner's hash check
+            # recognises the copy as belonging to the same source video.
+            input_sha256=manifest.input_sha256 or v2manifest.sha256_file(copy_input),
+            output_path=str(copy_output),
+            source_language=str(plan.merged.get("source_language") or manifest.source_language),
+            target_language=str(plan.merged.get("target_language") or manifest.target_language),
+            source_duration_ms=manifest.source_duration_ms,
+            models=dict(manifest.models),
+            completed_stages=[s for s in manifest.completed_stages if s in kept],
+            artifacts={k: v for k, v in manifest.artifacts.items()},
+            stage_artifacts={
+                k: v for k, v in manifest.stage_artifacts.items() if k in kept
+            },
+            params=dict(plan.merged),
+            # QA decisions are the point of a fork; carry them over.
+            manual_overrides=list(manifest.manual_overrides),
+        )
+        prune_stages(copy_manifest, plan.stage)
+        copy_manifest.status = (
+            copy_manifest.completed_stages[-1]
+            if copy_manifest.completed_stages
+            else PipelineState.SOURCE_READY.value
+        )
+        v2manifest.save_manifest(copy_dir, copy_manifest)
+
+        # 3. The copied project.json still carries the original's translation,
+        #    audio paths and language. Only the copy may be rewritten.
+        project = load_project(copy_dir)
+        if project is not None:
+            project.project_id = copy_id
+            project.source_media = str(copy_input)
+            reset_project_derived(
+                project, plan.stage,
+                target_language=copy_manifest.target_language,
+            )
+            save_project(copy_dir, project)
+
+        logger.info(
+            "Duplicated job %s -> %s (copied %d artifact(s) from %s)",
+            job_id, copy_id, len(copied), plan.stage,
+        )
+        req = self._request_from_manifest(
+            copy_manifest, job_id=copy_id, job_dir=copy_dir,
+            overrides=plan.merged, force_stage=plan.stage,
+        )
+        return plan, req, copy_id, copied
+
+    def _fork_media_paths(self, manifest: Any, copy_id: str) -> tuple[Path, Path]:
+        """Give the copy its own source video and its own output file.
+
+        The source is hard-linked rather than copied where the filesystem allows
+        it: a link is free, and unlinking one name leaves the other's bytes
+        intact, which is exactly the property `delete_job` needs. The output
+        path is always distinct, because `run_studio_job` copies the rendered
+        result to it and would otherwise overwrite the original's video.
+        """
+        base = Path(self.base_dir).resolve()
+        original_input = Path(manifest.input_path).expanduser()
+        if not original_input.is_absolute():
+            original_input = (Path.cwd() / original_input).resolve()
+
+        copy_input = base / "uploads" / f"{copy_id}{original_input.suffix or '.mp4'}"
+        copy_input.parent.mkdir(parents=True, exist_ok=True)
+        if not copy_input.exists():
+            try:
+                os.link(original_input, copy_input)
+            except OSError:
+                # Different volume, or a filesystem without hard links. A real
+                # copy is the safe fallback; the cost is disk, not correctness.
+                shutil.copy2(original_input, copy_input)
+
+        original_output = str(manifest.output_path or "").strip()
+        if original_output:
+            out = Path(original_output).expanduser()
+            if not out.is_absolute():
+                out = (Path.cwd() / out).resolve()
+        else:
+            out = original_input.parent / f"{original_input.stem}_dubbed.mp4"
+        copy_output = self._unique_sibling(out, copy_id)
+        return copy_input, copy_output
+
+    @staticmethod
+    def _unique_sibling(path: Path, copy_id: str) -> Path:
+        """A path next to `path` that does not exist yet, keyed on `copy_id`."""
+        candidate = path.with_name(f"{path.stem}_{copy_id}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        n = 2
+        while (sibling := path.with_name(f"{path.stem}_{copy_id}-{n}{path.suffix}")).exists():
+            n += 1
+        return sibling
+
+    @staticmethod
+    def _unique_job_id(base_dir: Path, desired: str, *, source_id: str | None = None) -> str:
+        """A free job directory name for a copy of `source_id`.
+
+        Sanitised like a Studio job title, because `--as`/the UI's name field is
+        user input that becomes a directory. `job_dir_for` still rejects path
+        separators as a backstop.
+        """
+        try:
+            stem = sanitize_job_id(desired)
+        except ConfigurationError as exc:
+            raise ConfigurationError(f"Invalid name for the duplicate: {exc}") from exc
+        if stem == source_id:
+            # A copy that reuses the original's directory name would overwrite it.
+            stem = f"{stem}-copy"
+        if not v2manifest.job_dir_for(base_dir, stem).exists():
+            return stem
+        n = 2
+        while v2manifest.job_dir_for(base_dir, f"{stem}-{n}").exists():
+            n += 1
+        return f"{stem}-{n}"
 
     def pause_job(self, job_id: str) -> bool:
         """Pause a running job cooperatively, terminating active child processes and preserving state."""

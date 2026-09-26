@@ -32,6 +32,12 @@ Examples:
 
   Re-running an existing job with a different voice, keeping the translation:
     python -m app.cli --rerun my-video --voice kore
+
+  Duplicating a job into a new one and re-running the copy, original untouched:
+    python -m app.cli --duplicate my-video --target-lang es
+
+  Same, naming the copy:
+    python -m app.cli --duplicate my-video --as my-video-spanish --voice kore
 """
 
     parser = argparse.ArgumentParser(
@@ -76,8 +82,20 @@ Examples:
     )
     job_group.add_argument(
         "--from-stage", default=None,
-        help="With --rerun, re-run from at least this stage (e.g. TRANSLATED). Never honoured\n"
+        help="With --rerun/--duplicate, re-run from at least this stage. Never honoured\n"
              "if it is later than the stage the changed parameters already require."
+    )
+    job_group.add_argument(
+        "--duplicate", metavar="JOB_ID", default=None,
+        help="Copy an existing job into a new one and re-run the copy with new parameters.\n"
+             "The original job is left completely untouched — its manifest, artifacts,\n"
+             "source video and output file are all preserved. Like --rerun, the stage to\n"
+             "re-run from is derived from which parameters changed."
+    )
+    job_group.add_argument(
+        "--as", dest="new_name", metavar="NAME", default=None,
+        help="With --duplicate, name the new job (default: <job-id>-copy, -copy-2, …).\n"
+             "Becomes a directory name, so it goes through the same sanitisation as a job title."
     )
     job_group.add_argument(
         "--job-dir", type=Path, default=None,
@@ -278,13 +296,16 @@ def main():
         run_studio_server(port=args.port, base_dir=args.job_dir, open_browser=not getattr(args, "no_browser", False))
         return
 
-    if getattr(args, "rerun", None):
-        # Re-running an existing job needs no --input/--output: the job
-        # directory already records both, and re-using them is the point.
+    if getattr(args, "rerun", None) or getattr(args, "duplicate", None):
+        # Both re-run an existing job, so neither needs --input/--output: the job
+        # directory already records them, and re-using them is the point.
         try:
             config = load_config()
             setup_logging(config.log_level)
-            _run_rerun_mode(args, config)
+            if getattr(args, "duplicate", None):
+                _run_duplicate_mode(args, config)
+            else:
+                _run_rerun_mode(args, config)
             print("Done.")
             sys.exit(ExitCode.SUCCESS)
         except SystemExit:
@@ -295,7 +316,7 @@ def main():
     if not args.input or not args.output:
         parser.error(
             "the following arguments are required: --input/-i, --output/-o "
-            "(or use --rerun <job-id> to re-run an existing job)"
+            "(or use --rerun/--duplicate <job-id> to re-run an existing job)"
         )
 
     try:
@@ -335,6 +356,32 @@ def main():
         sys.exit(ExitCode.INTERNAL_ERROR)
 
 
+def _print_rerun_report(report: dict, *, verb: str) -> None:
+    """Print the plan a re-run or a duplicate will follow, before it happens."""
+    reused = [_short_stage(s) for s in report["reused_stages"]] or ["(nothing)"]
+    print(f"{verb} job {report['job_id']} from stage {_short_stage(report['from_stage'])} ({report['from_stage']})")
+    print(f"  Reusing cached stages : {', '.join(reused)}")
+    if report.get("new_job_id"):
+        print(f"  New job                : {report['new_job_id']}")
+    if report.get("copied_artifacts"):
+        print(f"  Copying {len(report['copied_artifacts'])} artifact(s):")
+        for rel in report["copied_artifacts"]:
+            print(f"    + {rel}")
+    if report.get("invalidated_artifacts"):
+        print(f"  Discarding {len(report['invalidated_artifacts'])} derived artifact(s):")
+        for rel in report["invalidated_artifacts"]:
+            print(f"    - {rel}")
+    for name, delta in report["changed"].items():
+        print(f"  {name}: {delta['from']!r} -> {delta['to']!r}")
+    if report["ignored_from_stage"]:
+        print(
+            f"  note: --from-stage was later than the changed parameters require; "
+            f"re-running from {_short_stage(report['from_stage'])} instead"
+        )
+    if not report["changed"]:
+        print("  (no parameter changed; re-running the requested stage as asked)")
+
+
 def _run_rerun_mode(args, config) -> None:
     """Re-run an existing job with new parameters, reusing unaffected stages."""
     from app.studio.application import StudioApplication
@@ -355,22 +402,7 @@ def _run_rerun_mode(args, config) -> None:
             _exit_for_error(e)
             return  # unreachable; _exit_for_error always exits
 
-        reused = [_short_stage(s) for s in report["reused_stages"]] or ["(nothing)"]
-        print(f"Re-running job {report['job_id']} from stage {_short_stage(report['from_stage'])} ({report['from_stage']})")
-        print(f"  Reusing cached stages : {', '.join(reused)}")
-        if report["invalidated_artifacts"]:
-            print(f"  Discarding {len(report['invalidated_artifacts'])} derived artifact(s):")
-            for rel in report["invalidated_artifacts"]:
-                print(f"    - {rel}")
-        for name, delta in report["changed"].items():
-            print(f"  {name}: {delta['from']!r} -> {delta['to']!r}")
-        if report["ignored_from_stage"]:
-            print(
-                f"  note: --from-stage was later than the changed parameters require; "
-                f"re-running from {_short_stage(report['from_stage'])} instead"
-            )
-        if not report["changed"]:
-            print("  (no parameter changed; re-running the requested stage as asked)")
+        _print_rerun_report(report, verb="Re-running")
 
         try:
             final = app.rerun_job_sync(args.rerun, overrides, from_stage=from_stage, base_dir=base_dir)
@@ -378,6 +410,39 @@ def _run_rerun_mode(args, config) -> None:
             _exit_for_error(e)
             return
     print(f"Studio re-run complete: {final}")
+
+
+def _run_duplicate_mode(args, config) -> None:
+    """Fork an existing job into a new one and re-run the copy."""
+    from app.studio.application import StudioApplication
+
+    overrides = _rerun_overrides(args)
+    from_stage = args.from_stage.upper() if args.from_stage else None
+    new_name = args.new_name or None
+    base_dir = args.job_dir
+
+    with StudioApplication(base_dir=base_dir, config=config) as app:
+        try:
+            report = app.preview_duplicate(
+                args.duplicate, overrides,
+                from_stage=from_stage, new_job_id=new_name, base_dir=base_dir,
+            )
+        except Exception as e:
+            _exit_for_error(e)
+            return
+
+        _print_rerun_report(report, verb="Duplicating")
+        print(f"  Original job left untouched: {args.duplicate}")
+
+        try:
+            final = app.duplicate_job_sync(
+                args.duplicate, overrides,
+                from_stage=from_stage, new_job_id=new_name, base_dir=base_dir,
+            )
+        except Exception as e:
+            _exit_for_error(e)
+            return
+    print(f"Duplicate job complete: {report['new_job_id']} -> {final}")
 
 
 def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:

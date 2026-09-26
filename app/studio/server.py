@@ -542,6 +542,48 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 
+            if len(parts) == 4 and parts[3] == "duplicate-preview":
+                # Read-only. Mirrors rerun-preview: the UI shows which stages
+                # survive and what the new job will be called before anything
+                # is copied, because a duplicate also forks the media paths.
+                job_id = parts[2]
+                body = self._read_json_body()
+                overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
+                try:
+                    self._send_json(
+                        self.studio_app.preview_duplicate(
+                            job_id, overrides,
+                            from_stage=body.get("from_stage"),
+                            new_job_id=body.get("new_job_id"),
+                        )
+                    )
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if len(parts) == 4 and parts[3] == "duplicate":
+                # Forks into a new job; the original is never written to. Like
+                # re-run this is recoverable — the copy's stages are rebuilt
+                # from the cached artifacts it inherited — so no `confirm` gate.
+                job_id = parts[2]
+                body = self._read_json_body()
+                overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
+                try:
+                    result = self.studio_app.duplicate_job(
+                        job_id, overrides,
+                        from_stage=body.get("from_stage"),
+                        new_job_id=body.get("new_job_id"),
+                    )
+                    self._send_json(result, status=HTTPStatus.ACCEPTED)
+                except FileNotFoundError:
+                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    logger.exception("Failed to duplicate job %s: %s", job_id, exc)
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
             if len(parts) == 4 and parts[3] == "rerun-preview":
                 # Read-only. The UI shows "these stages are reused, these are
                 # redone" before the user commits, so the param -> stage policy

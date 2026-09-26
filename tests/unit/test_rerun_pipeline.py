@@ -335,3 +335,76 @@ class TestRerunThroughTheRealPipeline:
         assert fakes["translator"].calls == 1
         assert fakes["tts"].calls == 1
         assert (tmp_path / "spanish.mp4").is_file()
+
+
+@needs_ffmpeg
+class TestDuplicateThroughTheRealPipeline:
+    def test_a_duplicate_reuses_the_source_side_of_the_original(self, tmp_path: Path):
+        _make_source(tmp_path / "source.mp4")
+        fakes = _fakes()
+        with PipelineApp(base_dir=tmp_path / "studio", fakes=fakes) as app:
+            _first_run(tmp_path, app)
+            assert fakes["stt"].calls == 1
+
+            app.duplicate_job_sync("rr", {"target_language": "es"})
+
+        # The copy inherited the transcript, so nothing language-independent repeated.
+        assert fakes["stt"].calls == 1, "the duplicate re-transcribed the source audio"
+        assert fakes["translator"].calls == 2
+        assert fakes["translator"].languages == ["fa", "es"]
+        assert fakes["tts"].calls == 2
+
+    def test_the_original_keeps_its_own_language_after_a_duplicate(self, tmp_path: Path):
+        from app.orchestration.runner import load_project
+
+        _make_source(tmp_path / "source.mp4")
+        fakes = _fakes()
+        with PipelineApp(base_dir=tmp_path / "studio", fakes=fakes) as app:
+            _first_run(tmp_path, app)
+            app.duplicate_job_sync("rr", {"target_language": "es"})
+
+        original = tmp_path / "studio" / "jobs" / "rr"
+        copy_dir = tmp_path / "studio" / "jobs" / "rr-copy"
+        assert v2manifest.load_manifest(original).target_language == "fa"
+        assert v2manifest.load_manifest(copy_dir).target_language == "es"
+        assert "COMPLETED" in v2manifest.load_manifest(original).completed_stages
+        assert "COMPLETED" in v2manifest.load_manifest(copy_dir).completed_stages
+
+        original_project = load_project(original)
+        copy_project = load_project(copy_dir)
+        assert original_project is not None and copy_project is not None
+        assert original_project.target_language == "fa"
+        assert copy_project.target_language == "es"
+        # The original's own render is still on disk and still its own.
+        assert (original / "output" / "final.mp4").is_file()
+        assert (copy_dir / "output" / "final.mp4").is_file()
+
+    def test_a_duplicate_does_not_overwrite_the_originals_output(self, tmp_path: Path):
+        _make_source(tmp_path / "source.mp4")
+        fakes = _fakes()
+        with PipelineApp(base_dir=tmp_path / "studio", fakes=fakes) as app:
+            _first_run(tmp_path, app)
+            original_output = tmp_path / "dubbed.mp4"
+            assert original_output.is_file()
+            original_bytes = original_output.read_bytes()
+
+            app.duplicate_job_sync("rr", {"target_language": "es"})
+
+        # run_studio_job copies the render to ctx.final_destination, so a shared
+        # output path would have replaced the original's video.
+        assert original_output.read_bytes() == original_bytes
+
+    def test_a_voice_only_duplicate_does_not_retranslate(self, tmp_path: Path):
+        _make_source(tmp_path / "source.mp4")
+        fakes = _fakes()
+        with PipelineApp(base_dir=tmp_path / "studio", fakes=fakes) as app:
+            _first_run(tmp_path, app)
+            app.duplicate_job_sync("rr", {"voice": "charon"})
+
+        assert fakes["translator"].calls == 1, "the copy re-translated for a voice change"
+        assert fakes["stt"].calls == 1
+        assert fakes["tts"].calls == 2
+        copy_manifest = v2manifest.load_manifest(tmp_path / "studio" / "jobs" / "rr-copy")
+        assert copy_manifest.params["voice"] == "charon"
+        assert copy_manifest.params["target_language"] == "fa"
+        assert "COMPLETED" in copy_manifest.completed_stages

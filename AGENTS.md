@@ -37,7 +37,9 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 - **`--resume`** – Resume an existing job from its last completed stage, reusing cached artifacts.
 - **`--force-stage`** – Re-run from a specific stage (e.g., `TRANSLATED`, `TTS_PARTIAL`, `MIXED`); drops earlier stages from the cache.
 - **`--rerun <job-id>`** – Re-run an **existing** job with new parameters, reusing the stages those parameters do not affect. See [Re-running a job with new parameters](#re-running-a-job-with-new-parameters).
-- **`--from-stage`** – With `--rerun`, re-run from at least this stage. Never honoured if it is later than the stage the changed parameters already require.
+- **`--duplicate <job-id>`** – Copy an **existing** job into a new one and re-run the copy, leaving the original completely untouched. See [Duplicating a job](#duplicating-a-job).
+- **`--from-stage`** – With `--rerun`/`--duplicate`, re-run from at least this stage. Never honoured if it is later than the stage the changed parameters already require.
+- **`--as <name>`** – With `--duplicate`, name the new job (default: `<job-id>-copy`, then `-copy-2`, …). Sanitised like a Studio job title.
 
 #### Language & content context
 
@@ -174,6 +176,83 @@ touched: the segmentation and the source timeline survive every re-run.
 `app/cli.py` and `app/studio/server.py` reach all of it through
 `StudioApplication`, per the architecture boundary test.
 
+## Duplicating a job
+
+`--duplicate <job-id>` is a fork: it copies a job into a **new** job and runs the
+re-run there. The original is never written to — not its manifest, not its
+artifacts, not its source video, not its rendered output. Every parameter, stage
+and guard from [Re-running a job](#re-running-a-job-with-new-parameters) applies
+unchanged, because a duplicate *is* a re-run; the only difference is which
+directory it happens in.
+
+```bash
+python -m app.cli --duplicate my-video --target-lang es              # -> my-video-copy
+python -m app.cli --duplicate my-video --as my-video-spanish --voice kore
+```
+
+### Only the reusable half is copied
+
+`kept_artifact_paths()` is the mirror image of the invalidation list: it copies
+the artifacts of the stages *before* the re-run point and skips the rest. Copying
+`tts/`, `alignment/`, `mix/` and `output/` only to have them pruned again would
+waste both the copy and the disk. `project.json` is always copied — it carries the
+segment list and the immutable source timeline. A copy re-running from
+`TRANSLATED` therefore inherits exactly `source/audio.wav`,
+`transcript/words.json`, `transcript/segments.json` and `project.json`.
+
+Note that `_STAGE_ARTIFACTS` records `tts`, `alignment` and `mix` as whole
+directories, so the copy loop must use `shutil.copytree` for those, not
+`copy2`.
+
+### HARD RULE: a duplicate must be self-contained in its media paths
+
+This is the one part of duplication that is genuinely subtle, and it is a
+correctness rule, not a style preference.
+
+`delete_job()` deletes, unconditionally:
+
+- `manifest.input_path` — the source video (`app/studio/application.py`)
+- any file in `<base>/uploads` whose stem is the job id **or whose name matches
+  `manifest.input_path`**
+- `manifest.output_path`
+- every `<input_stem>_dubbed.{mp4,mkv,webm,mov,avi}` next to the source
+
+So a copy that simply pointed at the original's media would turn *"delete my
+experiment"* into *"delete the original's source video and output"*. Deleting the
+copy must cost the original nothing — that is the entire point of a fork.
+
+`_fork_media_paths()` therefore gives every copy:
+
+- **its own source video** at `<base>/uploads/<copy-id><ext>`, created with
+  `os.link()` where the filesystem allows it and `shutil.copy2()` otherwise. A
+  hard link is free and unlink-safe: removing one name leaves the other's bytes
+  intact. The fallback is a real copy, so correctness never depends on the
+  filesystem.
+- **its own output path**, always distinct, because `run_studio_job` copies the
+  rendered result to it and would otherwise overwrite the original's video.
+
+There is a second, quieter trap here. A copy's request is built from the
+*original's* merged parameters, which still record the original's
+`output_path`; unless that is replaced, the copy's request wins and the render
+lands on the original's file. `plan.merged["output_path"]` is overwritten with
+the forked path in `_prepare_duplicate()`. Two tests pin this:
+`test_the_copys_request_never_carries_the_originals_output_path`, and
+`test_a_duplicate_does_not_overwrite_the_originals_output` in
+`tests/unit/test_rerun_pipeline.py`, which compares the original's output bytes
+before and after a real run.
+
+### What else the copy inherits
+
+- `manual_overrides` — the approved-alignment decisions. They are QA effort, and
+  a fork exists to try something new while keeping that judgement.
+- `completed_stages` / `stage_artifacts`, **filtered** to the kept stages, so the
+  copy only claims stages it actually has files for. A copy of a job that failed
+  at `ALIGNED` is not marked failed: `status` reflects the last kept stage and
+  `failed_stage`/`error` are cleared, while the original keeps its failure.
+- `input_sha256` — same bytes, so the runner's input-hash check accepts the copy.
+- The original's *requested* parameters, so a voice-only duplicate keeps the
+  voice rather than resetting to a default.
+
 ## Web Studio
 
 A local web UI is served alongside the CLI:
@@ -197,6 +276,8 @@ The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no 
 | `POST /api/jobs` | Start a job |
 | `POST /api/jobs/<id>/rerun` | Re-run with new parameters; the body is the override set (see above). Recoverable, so no `confirm` |
 | `POST /api/jobs/<id>/rerun-preview` | Same body, but read-only: reports the plan without deleting or starting anything |
+| `POST /api/jobs/<id>/duplicate` | Fork into a new job and re-run the copy. Body is the override set plus optional `new_job_id` |
+| `POST /api/jobs/<id>/duplicate-preview` | Same body, read-only: also reports the new job's id and what would be copied |
 | `POST /api/jobs/<id>/{pause,resume,cancel}` | Job lifecycle |
 | `POST /api/jobs/<id>/delete?confirm=<id>` | Irreversible — requires confirmation (below) |
 | `DELETE /api/jobs/<id>?confirm=<id>` | Irreversible — requires confirmation (below) |
@@ -225,10 +306,10 @@ The UI derives a good/tight/overflow badge from the pipeline's own timing decisi
 ### HARD RULE: never verify destructive actions against real job data
 
 Any manual or scripted verification of a destructive Studio action — **cancel,
-delete, segment regenerate, alignment override, re-run** — **must** run against a
-job created in a temporary, throwaway `--job-dir`. It is not acceptable to point
-one at a real job on disk, no matter how the check is framed (screenshot, smoke
-test, click-through, "just confirming the button works").
+delete, segment regenerate, alignment override, re-run, duplicate** — **must** run
+against a job created in a temporary, throwaway `--job-dir`. It is not acceptable
+to point one at a real job on disk, no matter how the check is framed
+(screenshot, smoke test, click-through, "just confirming the button works").
 
 This is a hard rule, not a guideline. `StudioApplication.delete_job()` hard-
 unlinks the job directory, the source video, and the rendered output via
@@ -341,7 +422,7 @@ its wiring).
 | `app/studio/application.py` | Studio application facade |
 | `app/orchestration/runner.py` | Orchestration runner |
 | `app/orchestration/manifest.py` | Job manifest: stage cache, artifacts, recorded params |
-| `app/orchestration/rerun.py` | Which stages a parameter change invalidates, and what to delete |
+| `app/orchestration/rerun.py` | Which stages a parameter change invalidates, and what to delete or keep |
 | `app/media/mixing.py` | Audio mixing and ducking engine |
 | `app/tts/service.py` | TTS service abstraction |
 | `app/translation/service.py` | Translation service |

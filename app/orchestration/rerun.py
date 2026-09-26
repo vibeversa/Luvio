@@ -312,6 +312,10 @@ def plan_rerun(
 # --------------------------------------------------------------------------
 # Artifact invalidation
 # --------------------------------------------------------------------------
+#: The segment list and the immutable source timeline. Never a stage artifact
+#: (several stages rewrite it) but always required, so it is named separately.
+PROJECT_ARTIFACT = "project.json"
+
 # Everything each stage derives, relative to the job dir. `project.json` is
 # absent on purpose: it carries the segment list and the immutable source
 # timeline, and every re-run needs it. `source/` and `transcript/words.json`
@@ -337,12 +341,34 @@ def stage_artifact_paths(job_dir: Path, stage: str | PipelineState) -> list[Path
     to delete them (:func:`invalidate_stage_artifacts`) or just report them
     (:func:`StudioApplication.preview_rerun`).
     """
-    start = _stage_index(stage.value if isinstance(stage, PipelineState) else stage)
+    return _paths_for(job_dir, range(_stage_index(_name(stage)), len(STAGE_ORDER)))
+
+
+def kept_artifact_paths(job_dir: Path, stage: str | PipelineState) -> list[Path]:
+    """Every path the stages *before* ``stage`` derive — the reusable half.
+
+    The mirror image of :func:`stage_artifact_paths`, and what a duplicate needs:
+    copying the downstream artifacts only to delete them again would waste the
+    copy and the disk. `project.json` is always included — it carries the
+    segment list and the immutable source timeline, so every job needs it.
+    """
+    paths = _paths_for(job_dir, range(0, _stage_index(_name(stage))))
+    seen = {p.relative_to(Path(job_dir)).as_posix() for p in paths}
+    if PROJECT_ARTIFACT not in seen:
+        paths.append(Path(job_dir) / PROJECT_ARTIFACT)
+    return paths
+
+
+def _name(stage: str | PipelineState) -> str:
+    return stage.value if isinstance(stage, PipelineState) else str(stage).upper()
+
+
+def _paths_for(job_dir: Path, indexes: range) -> list[Path]:
     job_dir = Path(job_dir)
     seen: set[str] = set()
     paths: list[Path] = []
-    for state in STAGE_ORDER[start:]:
-        for rel in _STAGE_ARTIFACTS.get(state.value, ()):
+    for i in indexes:
+        for rel in _STAGE_ARTIFACTS.get(STAGE_ORDER[i].value, ()):
             if rel not in seen:
                 seen.add(rel)
                 paths.append(job_dir / rel)

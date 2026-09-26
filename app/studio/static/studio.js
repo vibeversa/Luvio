@@ -142,6 +142,7 @@ const ICONS = {
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>',
   mic: '<rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"></path>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>',
   trash: '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>',
   play: '<polygon points="6 4 20 12 6 20 6 4"></polygon>',
   chevron: '<path d="M9 18l6-6-6-6"></path>',
@@ -469,10 +470,12 @@ function bindEvents() {
     if (e.target === $("rerun-modal")) closeRerunModal();
   });
   $("rerun-form").addEventListener("submit", submitRerun);
+  $("rerun-mode").addEventListener("change", applyRerunMode);
   // The preview is what tells the user what a change costs, so refresh it on
   // every field change rather than only on submit.
   ["rerun-target-lang", "rerun-gender", "rerun-context", "rerun-from-stage", "rerun-output-path"]
     .forEach((id) => $(id).addEventListener("change", refreshRerunPreview));
+  $("rerun-new-name").addEventListener("input", refreshRerunPreview);
   $("rerun-voice-pills").addEventListener("click", (e) => {
     if (e.target.closest(".pill")) refreshRerunPreview();
   });
@@ -800,19 +803,44 @@ function selectRerunVoice(voiceId) {
   $("rerun-voice-hint").textContent = voiceCaption(voiceId);
 }
 
-function openRerunModal(job) {
+const MODE_HINTS = {
+  rerun: "Re-running overwrites this job's rendered output and discards the stages your new settings invalidate.",
+  duplicate: "A copy is made first and the re-run happens there. This job keeps its manifest, artifacts, source video and output file.",
+};
+const MODE_VERBS = { rerun: "Re-running", duplicate: "Duplicating" };
+const MODE_BUTTONS = { rerun: "Re-run Job", duplicate: "Duplicate & Re-run" };
+
+function rerunMode() {
+  return $("rerun-mode").value === "duplicate" ? "duplicate" : "rerun";
+}
+
+function applyRerunMode() {
+  const mode = rerunMode();
+  $("rerun-mode-hint").textContent = MODE_HINTS[mode];
+  $("rerun-name-field").hidden = mode !== "duplicate";
+  $("btn-start-rerun").textContent = MODE_BUTTONS[mode];
+  $("rerun-copy-slot").hidden = mode !== "duplicate";
+  $("rerun-title").textContent = mode === "duplicate" ? "Duplicate Job" : "Re-run Job";
+  refreshRerunPreview();
+}
+
+function openRerunModal(job, mode = "rerun") {
   rerunJob = job;
   const params = job.params || {};
   $("rerun-error").hidden = true;
   $("rerun-preview").hidden = true;
   $("rerun-summary").textContent =
-    `Re-run "${job.job_id}" with new settings. Stages the new settings do not affect are reused from cache.`;
+    `Change the settings for "${job.job_id}". Stages the new settings do not affect are reused from cache.`;
 
   $("rerun-target-lang").value = params.target_language || job.target_language || "fa";
   $("rerun-gender").value = params.gender || "auto";
   $("rerun-context").value = params.context || "auto";
   $("rerun-output-path").value = params.output_path || job.output_path || "";
   $("rerun-from-stage").value = "";
+  $("rerun-new-name").value = "";
+  // Set from the button that opened the form, not hard-coded: resetting it here
+  // would silently turn a Duplicate click back into a Re-run.
+  $("rerun-mode").value = mode === "duplicate" ? "duplicate" : "rerun";
   selectRerunVoice(params.voice || "fa-narrator-01");
 
   // The baseline is what the form was *prefilled* with, i.e. what the job
@@ -830,7 +858,7 @@ function openRerunModal(job) {
   };
 
   $("rerun-modal").hidden = false;
-  refreshRerunPreview();
+  applyRerunMode();
   setTimeout(() => $("rerun-target-lang").focus(), 30);
 }
 
@@ -858,15 +886,25 @@ function rerunOverrides() {
   return out;
 }
 
+function rerunRequestBody() {
+  const mode = rerunMode();
+  return {
+    ...rerunOverrides(),
+    from_stage: $("rerun-from-stage").value || null,
+    ...(mode === "duplicate" ? { new_job_id: $("rerun-new-name").value.trim() || null } : {}),
+  };
+}
+
 /** Ask the server which stages survive. The policy lives server-side only. */
 async function refreshRerunPreview() {
   if (!rerunJob) return;
+  const mode = rerunMode();
   const jid = encodeURIComponent(rerunJob.job_id);
-  const body = { ...rerunOverrides(), from_stage: $("rerun-from-stage").value || null };
+  const body = rerunRequestBody();
   if (rerunPreviewTimer) clearTimeout(rerunPreviewTimer);
   rerunPreviewTimer = setTimeout(async () => {
     try {
-      const res = await fetch(`/api/jobs/${jid}/rerun-preview`, {
+      const res = await fetch(`/api/jobs/${jid}/${mode}-preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -888,6 +926,9 @@ async function refreshRerunPreview() {
       $("btn-start-rerun").disabled = false;
       $("rerun-reuses").textContent = (data.reused_stages || []).map(shortStageName).join(" → ") || "nothing";
       $("rerun-stage").textContent = shortStageName(data.from_stage);
+      if (mode === "duplicate") {
+        $("rerun-copy-name").textContent = data.new_job_id || "—";
+      }
       const lines = Object.entries(data.changed || {}).map(
         ([k, v]) => `${k}: ${v.from ?? "(unset)"} → ${v.to ?? "(unset)"}`
       );
@@ -898,7 +939,7 @@ async function refreshRerunPreview() {
       $("rerun-changes-text").textContent = lines.join(" · ");
       $("rerun-preview").hidden = false;
     } catch (err) {
-      $("rerun-error").textContent = `Could not preview re-run: ${err.message}`;
+      $("rerun-error").textContent = `Could not preview: ${err.message}`;
       $("rerun-error").hidden = false;
     }
   }, 250);
@@ -910,17 +951,18 @@ async function submitRerun(e) {
   const errEl = $("rerun-error");
   errEl.hidden = true;
 
-  const jobId = rerunJob.job_id;
-  const jid = encodeURIComponent(jobId);
-  const body = { ...rerunOverrides(), from_stage: $("rerun-from-stage").value || null };
+  const mode = rerunMode();
+  const sourceId = rerunJob.job_id;
+  const jid = encodeURIComponent(sourceId);
+  const body = rerunRequestBody();
 
   const btn = $("btn-start-rerun");
   btn.disabled = true;
   const label = btn.textContent;
-  btn.textContent = "Re-running…";
+  btn.textContent = mode === "duplicate" ? "Duplicating…" : "Re-running…";
 
   try {
-    const res = await fetch(`/api/jobs/${jid}/rerun`, {
+    const res = await fetch(`/api/jobs/${jid}/${mode}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -929,18 +971,26 @@ async function submitRerun(e) {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     closeRerunModal();
     const reused = (data.reused_stages || []).map(shortStageName).join(", ");
-    toast(
-      `Re-running ${jobId} from ${shortStageName(data.from_stage)}` +
-        (reused ? ` — reused: ${reused}` : "")
-    );
-    pollJobStatus(jobId);
+    if (mode === "duplicate") {
+      toast(
+        `Duplicated ${sourceId} as ${data.new_job_id}, re-running from ` +
+          `${shortStageName(data.from_stage)}` + (reused ? ` — reused: ${reused}` : "")
+      );
+      selectJob(data.new_job_id);
+    } else {
+      toast(
+        `Re-running ${sourceId} from ${shortStageName(data.from_stage)}` +
+          (reused ? ` — reused: ${reused}` : "")
+      );
+      pollJobStatus(sourceId);
+    }
     loadJobList();
   } catch (err) {
-    errEl.textContent = `Could not re-run job: ${err.message}`;
+    errEl.textContent = `Could not ${mode === "duplicate" ? "duplicate" : "re-run"} job: ${err.message}`;
     errEl.hidden = false;
   } finally {
     btn.textContent = label;
-    // Re-enabled by the next preview; a failed re-run must stay retryable.
+    // Re-enabled by the next preview; a failed request must stay retryable.
     if (errEl.hidden) btn.disabled = false;
   }
 }
@@ -1187,6 +1237,16 @@ function connectSSE(jobId) {
     // A re-run also rewrites project.json (target language, cleared target
     // text), so the segment list has to be re-read, not just the header.
     activeEventSource.addEventListener("job_rerun", () => loadJobSegments(jobId));
+    // A duplicate is a new job, so the header/segment views must follow it.
+    activeEventSource.addEventListener("job_duplicated", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.job_id === activeJobId) {
+          loadJobList();
+          selectJob(payload.new_job_id);
+        }
+      } catch (err) { console.error("job_duplicated parse failed:", err); }
+    });
     ["segment_updated", "manual_override_added"].forEach((evt) => {
       activeEventSource.addEventListener(evt, () => loadJobSegments(jobId));
     });
@@ -1487,11 +1547,17 @@ function onJobActionClick(btn, job) {
       `Cancels \"${job.job_id}\". Completed stages stay cached on disk. Click again to confirm, or press Escape.`);
     return;
   }
-  if (action === "rerun") {
-    // A re-run throws away every stage the new settings invalidate and spends
-    // quota rebuilding them, and it overwrites the rendered output. Two clicks.
-    armConfirm(btn, "Re-run this job?",
-      `Opens the re-run form for \"${job.job_id}\". The stages your new settings invalidate will be discarded and redone.`);
+  if (action === "rerun" || action === "duplicate") {
+    // Both discard stages and spend quota. A duplicate additionally forks the
+    // job's media paths, so both take the two-click gate.
+    const duplicating = action === "duplicate";
+    armConfirm(
+      btn,
+      duplicating ? "Duplicate this job?" : "Re-run this job?",
+      duplicating
+        ? `Opens the duplicate form for \"${job.job_id}\". A new job is created and re-run; this one is left untouched.`
+        : `Opens the re-run form for \"${job.job_id}\". The stages your new settings invalidate will be discarded and redone.`
+    );
     return;
   }
   handleJobAction(action, job);
@@ -1521,6 +1587,7 @@ function renderActions(job, state) {
   // job into another language or voice is the main use for this. Never while the
   // job is already running: a re-run rewrites the manifest the run is reading.
   if (state !== "running") {
+    btns.push(`<button type="button" class="btn" data-action="duplicate" title="Fork this job into a new one and re-run the copy. This job is left exactly as it is.">${icon(ICONS.copy)}Duplicate&hellip;</button>`);
     btns.push(`<button type="button" class="btn" data-action="rerun" title="Re-run with a different target language, voice, or other settings — reusing the stages those settings do not affect">${icon(ICONS.rotate)}Re-run&hellip;</button>`);
   }
 
@@ -1567,11 +1634,11 @@ async function handleJobAction(action, job, confirmation) {
       // Reached only after the inline confirmation has been armed and clicked.
       await fetch(`/api/jobs/${jid}/cancel`, { method: "POST" });
       toast("Job cancelled");
-    } else if (action === "rerun") {
+    } else if (action === "rerun" || action === "duplicate") {
       // Reached only after the inline confirmation has been armed and clicked.
       // The form is prefilled from the job's recorded parameters; nothing is
       // sent to the server until it is submitted.
-      openRerunModal(job);
+      openRerunModal(job, action);
       return;
     } else if (action === "delete") {
       // `confirmation` is the exact string typed in the panel, forwarded so
