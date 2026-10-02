@@ -1388,8 +1388,11 @@ code { font-family: var(--mono); }
 .segment-row.is-open .chevron { transform: rotate(90deg); }
 
 .segment-detail { padding: 4px 13px 14px; border-top: 1px solid var(--border); }
+/* The header preview already shows the source text, so the open detail keeps
+   only the translation editor full-width instead of repeating the source. */
 .segment-text-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 13px; }
 .segment-text-box { min-width: 0; }
+.segment-translation-box { margin-top: 13px; }
 .segment-text-box h4 { font-size: 10.5px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
 .segment-text-body {
   font-size: 13px;
@@ -1403,6 +1406,30 @@ code { font-family: var(--mono); }
 }
 .segment-text-body[dir="ltr"] { text-align: left; }
 .segment-text-body[dir="rtl"] { text-align: right; }
+
+/* When the row is open the header preview is the source line: let it wrap so
+   the full source stays readable without a second copy in the detail. */
+.segment-row.is-open .segment-preview {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* Headroom diff: negative (dub overruns) reads red, positive headroom green,
+   a clean fit neutral. Scoped to segments so job-level badges keep their own
+   palette. */
+.seg-diff {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.seg-diff.diff-neg { color: #f87171; }
+.seg-diff.diff-pos { color: #4ade80; }
+.seg-diff.diff-zero { color: var(--text-muted); }
+.seg-diff.diff-none { color: var(--text-faint); }
+.seg-diff-row b.seg-diff { font-weight: 700; }
 
 .segment-meta-row {
   display: flex;
@@ -1448,6 +1475,15 @@ code { font-family: var(--mono); }
 .segment-approval b { color: #c4b5fd; }
 
 .segment-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 13px; }
+
+/* One-line plain-language summary of what the visible buttons do, so no
+   action is a bare verb. */
+.segment-actions-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
 
 .quota-callout {
   display: flex;

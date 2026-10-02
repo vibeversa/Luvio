@@ -2150,9 +2150,14 @@ function renderSegmentRow(seg) {
   const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
   const open = expandedSegmentIds.has(seg.id) || expandAllState;
   const conf = confidenceDisplay(seg, fit);
-  const dur = seg.end_ms - seg.start_ms;
   const failing = fit.key === "failed";
   const action = describeTimingAction(seg.timing_outcome || seg.timing);
+  const timing = window.segmentTimingMs ? window.segmentTimingMs(seg) : { srcMs: seg.end_ms - seg.start_ms, tgtMs: null, diffMs: null, hasDub: false };
+  const tone = window.diffTone ? window.diffTone(timing.diffMs) : "none";
+  const diffLabel = window.formatDiffMs ? window.formatDiffMs(timing.diffMs) : "—";
+  const diffTitle = !timing.hasDub
+    ? "No dubbed audio yet — dub duration unknown"
+    : `Source ${window.formatSecMs ? window.formatSecMs(timing.srcMs) : ""} − dub ${window.formatSecMs ? window.formatSecMs(timing.tgtMs) : ""} = ${diffLabel} headroom`;
 
   const preview = seg.source_text || "(no source text)";
 
@@ -2165,21 +2170,35 @@ function renderSegmentRow(seg) {
         <span class="segment-time">${escapeHtml(formatClockMs(seg.start_ms))}<span class="arrow">›</span>${escapeHtml(formatClockMs(seg.end_ms))}</span>
         <span class="segment-preview" data-full-text="${escapeHtml(preview)}">${escapeHtml(preview)}</span>
         <span class="segment-tail">
+          ${timing.hasDub ? `<span class="seg-diff diff-${tone}" title="${escapeHtml(diffTitle)}">${escapeHtml(diffLabel)}</span>` : ""}
           <span class="segment-conf${conf.muted ? " is-muted" : ""}" title="${escapeHtml(conf.title)}">${conf.muted ? escapeHtml(conf.text) : `${icon(ICONS.checkCircle)}${escapeHtml(conf.text)}`}</span>
           ${confidenceGauge(seg, fit, conf)}
           <span class="badge badge-${fit.key === "failed" ? "failed" : fit.key}">${escapeHtml(fit.label)}</span>
           <span class="chevron">${icon(ICONS.chevron)}</span>
         </span>
       </button>
-      ${open ? renderSegmentDetail(seg, fit, action, dur) : ""}
+      ${open ? renderSegmentDetail(seg, fit, action, timing) : ""}
     </article>`;
 }
 
-function renderSegmentDetail(seg, fit, action, dur) {
+function renderSegmentDetail(seg, fit, action, timing) {
   const conf = confidenceDisplay(seg, fit);
   const failing = fit.key === "failed";
   const isApproved = fit.key === "approved";
   const originalText = seg.target_text || "";
+  // `timing` is the {srcMs,tgtMs,diffMs,hasDub} object from the row; accept a
+  // legacy plain-ms number so older callers keep working.
+  const tm = timing && typeof timing === "object" && "srcMs" in timing
+    ? timing
+    : { srcMs: Number(timing), tgtMs: null, diffMs: null, hasDub: false };
+  const fmtSec = window.formatSecMs || ((ms) => (ms == null ? "—" : `${(ms / 1000).toFixed(1)}s`));
+  const fmtDiff = window.formatDiffMs || (() => "—");
+  const toneOf = window.diffTone || (() => "none");
+  const tone = toneOf(tm.diffMs);
+  const diffLabel = fmtDiff(tm.diffMs);
+  const diffTitle = !tm.hasDub
+    ? "No dubbed audio yet — the dub duration is unknown"
+    : `Headroom = source − dub. Negative (red) means the dub overruns the window; positive (green) means it fits with room to spare.`;
 
   const metaItem = (ic, label, value) =>
     `<span class="sm">${icon(ic)}${escapeHtml(label)}: <b>${escapeHtml(value)}</b></span>`;
@@ -2190,20 +2209,15 @@ function renderSegmentDetail(seg, fit, action, dur) {
 
   return `
     <div class="segment-detail">
-      <div class="segment-text-grid">
-        <div class="segment-text-box">
-          <h4>Source Text · ${escapeHtml(languageName(currentJob && currentJob.source_language))}</h4>
-          <div class="segment-text-body" dir="ltr">${escapeHtml(seg.source_text || "—")}</div>
-        </div>
-        <div class="segment-text-box">
-          <h4>Translated Text · ${escapeHtml(languageName(currentJob && currentJob.target_language))}</h4>
-          <textarea class="textarea target-text-editor" dir="rtl" rows="3"
-                    data-seg="${escapeHtml(seg.id)}"
-                    data-original="${escapeHtml(originalText)}">${escapeHtml(originalText)}</textarea>
-          <div class="quota-callout" id="quota-${escapeHtml(seg.id)}" hidden>
-            ${icon(ICONS.alert)}
-            <span>Editing invalidates ${chunkNote} and will consume 1 TTS quota call on resume.</span>
-          </div>
+      <div class="segment-text-box segment-translation-box">
+        <h4>Translated Text · ${escapeHtml(languageName(currentJob && currentJob.target_language))}</h4>
+        <textarea class="textarea target-text-editor" dir="rtl" rows="3"
+                  data-seg="${escapeHtml(seg.id)}"
+                  data-original="${escapeHtml(originalText)}"
+                  aria-label="Translated text for segment ${escapeHtml(seg.id)}">${escapeHtml(originalText)}</textarea>
+        <div class="quota-callout" id="quota-${escapeHtml(seg.id)}" hidden>
+          ${icon(ICONS.alert)}
+          <span>Editing invalidates ${chunkNote} and will consume 1 TTS quota call on resume.</span>
         </div>
       </div>
 
@@ -2213,7 +2227,9 @@ function renderSegmentDetail(seg, fit, action, dur) {
         ${isApproved
           ? `<span class="sm" title="No fit score applies — the alignment gate was bypassed">${icon(ICONS.checkCircle)}Fit: <b>not scored</b></span>`
           : metaItem(ICONS.checkCircle, "Fit", fit.label)}
-        ${metaItem(ICONS.clock, "Duration", humanDuration(dur))}
+        <span class="sm" title="Source window length (end − start)">${icon(ICONS.clock)}Source: <b>${escapeHtml(fmtSec(tm.srcMs))}</b></span>
+        <span class="sm" title="${tm.hasDub ? "Measured dubbed-audio length" : "No dubbed audio yet"}">${icon(ICONS.mic)}Dub: <b>${escapeHtml(tm.hasDub ? fmtSec(tm.tgtMs) : "—")}</b></span>
+        <span class="sm seg-diff-row" title="${escapeHtml(diffTitle)}">Diff: <b class="seg-diff diff-${tone}">${escapeHtml(diffLabel)}</b></span>
       </div>
 
       ${isApproved ? `
@@ -2230,13 +2246,36 @@ function renderSegmentDetail(seg, fit, action, dur) {
           <div><b>Segment Error</b><br>${escapeHtml(segmentErrorReason(seg, fit))}</div>
         </div>` : ""}
 
-      <div class="segment-actions">
-        ${failing ? `<button type="button" class="btn btn-success btn-sm" data-seg-action="approve" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.checkCircle)}Accept Alignment</button>` : ""}
-        ${fit.key === "overflow" || failing ? `<button type="button" class="btn btn-warning btn-sm" data-seg-action="regenerate" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.rotate)}Regenerate</button>` : ""}
-        <button type="button" class="btn btn-primary btn-sm" data-seg-action="save" data-seg="${escapeHtml(seg.id)}" disabled>${icon(ICONS.checkCircle)}Save Translation</button>
-        <button type="button" class="btn btn-sm" data-seg-action="play" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.play)}Play Segment</button>
+      <div class="segment-actions" role="group" aria-label="Segment recovery actions for ${escapeHtml(seg.id)}">
+        ${failing ? `<button type="button" class="btn btn-success btn-sm" data-seg-action="approve" data-seg="${escapeHtml(seg.id)}"
+            title="Accept the current alignment and continue past the confidence gate. Records a manual override — no re-synthesis, no quota cost.">${icon(ICONS.checkCircle)}Accept Alignment</button>` : ""}
+        ${fit.key === "overflow" || failing ? `<button type="button" class="btn btn-warning btn-sm" data-seg-action="regenerate" data-seg="${escapeHtml(seg.id)}"
+            title="Discard this segment's TTS audio so it is re-synthesised on resume. Costs 1 TTS quota call.">${icon(ICONS.rotate)}Regenerate</button>` : ""}
+        <button type="button" class="btn btn-primary btn-sm" data-seg-action="save" data-seg="${escapeHtml(seg.id)}" disabled
+            title="Save the edited translation above. Invalidates this segment's TTS chunk — it is re-synthesised on resume (1 TTS call).">${icon(ICONS.checkCircle)}Save Translation</button>
+        <button type="button" class="btn btn-sm" data-seg-action="play" data-seg="${escapeHtml(seg.id)}"
+            title="Play this segment's window (${escapeHtml(formatClockMs(seg.start_ms))} → ${escapeHtml(formatClockMs(seg.end_ms))}) in the preview player. Plays the dubbed video when available, else the source track; stops at the segment end.">${icon(ICONS.play)}Play Segment</button>
       </div>
+      <p class="segment-actions-hint">${escapeHtml(segmentActionsHint(seg, fit))}</p>
     </div>`;
+}
+
+/**
+ * One-line explanation of what the visible buttons actually do, so the row
+ * never shows a bare verb. Mirrors the title attributes above.
+ */
+function segmentActionsHint(seg, fit) {
+  const failing = fit.key === "failed";
+  if (failing) {
+    return "Accept keeps the current audio and unblocks the pipeline · Regenerate discards the audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first · Play previews this window.";
+  }
+  if (fit.key === "overflow") {
+    return "Regenerate discards the overlong audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first (also invalidates the chunk) · Play previews this window.";
+  }
+  if (fit.key === "approved") {
+    return "Approved — the gate was bypassed. Save stores further translation edits (invalidates the chunk) · Play previews this window.";
+  }
+  return "Save stores an edited translation (invalidates the TTS chunk, 1 call on resume) · Play previews this window in the player above.";
 }
 
 function segmentErrorReason(seg, fit) {
@@ -2351,14 +2390,102 @@ async function approveAlignment(segId) {
   }
 }
 
+/* The stop-at-end listener for the last Play Segment, so pressing play on
+   another row never leaves two listeners fighting over the pause point. */
+let segmentPlayStopHandler = null;
+
+function availableMediaTrack() {
+  const artifacts = (currentJob && currentJob.artifacts) || {};
+  if (artifacts.final) return ["final", "output/final.mp4"];
+  if (artifacts.mixed) return ["mixed", "mix/mixed.wav"];
+  if (artifacts.source_audio) return ["source", "source/audio.wav"];
+  if (artifacts.audio) return ["source", "source/audio.wav"];
+  return [null, null];
+}
+
+/** Isolated dub audio for one segment (fitted mix, else aligned TTS chunk). */
+function playIsolatedSegmentAudio(seg) {
+  if (!activeJobId) return;
+  // Keep the colon literal: the server matches `startswith("segment:")` on the
+  // raw path, so encoding it to %3A would 404.
+  const url = `/media/${encodeURIComponent(activeJobId)}/segment:${encodeURIComponent(seg.id)}`;
+  try {
+    const audio = new Audio(url);
+    audio.play()
+      .then(() => toast(`Playing ${seg.id} dub audio`))
+      .catch(() => toast(`No playable audio for ${seg.id} yet — run TTS first`, "error"));
+  } catch (err) {
+    toast(`No playable audio for ${seg.id} yet — run TTS first`, "error");
+  }
+}
+
 function seekToSegment(segId) {
   const seg = currentSegments.find((s) => s.id === segId);
   const video = $("studio-video");
   if (!seg || !video) return;
-  $("panel-player").hidden = false;
-  if (!video.getAttribute("src")) loadMediaTrack("final", "output/final.mp4");
-  video.currentTime = seg.start_ms / 1000;
-  video.play().catch(() => {});
+  const panel = $("panel-player");
+  if (panel) panel.hidden = false;
+
+  const startS = (Number(seg.start_ms) || 0) / 1000;
+  const stopS = (Number(seg.end_ms) || 0) / 1000;
+
+  if (segmentPlayStopHandler) {
+    video.removeEventListener("timeupdate", segmentPlayStopHandler);
+    segmentPlayStopHandler = null;
+  }
+
+  const playWindow = () => {
+    const begin = () => {
+      try {
+        video.currentTime = startS;
+      } catch (err) {
+        toast(`Could not seek to ${seg.id}`, "error");
+        return;
+      }
+      const stopAtEnd = () => {
+        if (video.currentTime >= stopS - 0.05) {
+          video.pause();
+          video.removeEventListener("timeupdate", stopAtEnd);
+          if (segmentPlayStopHandler === stopAtEnd) segmentPlayStopHandler = null;
+        }
+      };
+      segmentPlayStopHandler = stopAtEnd;
+      video.addEventListener("timeupdate", stopAtEnd);
+      video.play()
+        .then(() => {
+          if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        })
+        .catch(() => toast(`Could not play ${seg.id} — the preview media is not ready`, "error"));
+    };
+
+    // Metadata may not be there yet (src was just set): seeking before it
+    // loads is silently ignored, which is why play appeared to do nothing.
+    if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) {
+      begin();
+    } else {
+      const onMeta = () => {
+        video.removeEventListener("loadedmetadata", onMeta);
+        begin();
+      };
+      video.addEventListener("loadedmetadata", onMeta);
+      const onErr = () => {
+        video.removeEventListener("loadedmetadata", onMeta);
+        playIsolatedSegmentAudio(seg);
+      };
+      video.addEventListener("error", onErr, { once: true });
+    }
+  };
+
+  const hasSrc = Boolean(video.getAttribute("src") || video.currentSrc);
+  if (!hasSrc) {
+    const [trackKey, displayName] = availableMediaTrack();
+    if (!trackKey) {
+      playIsolatedSegmentAudio(seg);
+      return;
+    }
+    loadMediaTrack(trackKey, displayName);
+  }
+  playWindow();
 }
 
 function resetJobView() {

@@ -128,6 +128,60 @@ function formatClockMs(ms) {
   return `${m}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
 }
 
+/**
+ * Source vs dubbed durations for one segment.
+ *
+ * srcMs is always known (the source window). tgtMs prefers the measured
+ * alignment audio duration and falls back to the timing decision's target_ms,
+ * so a dub duration shows as soon as TTS has produced audio.
+ * diffMs = srcMs - tgtMs: negative means the dub overruns the window,
+ * positive means headroom remains.
+ */
+function segmentTimingMs(seg) {
+  if (!seg) return { srcMs: null, tgtMs: null, diffMs: null, hasDub: false };
+  const srcMs =
+    seg.source_duration_ms != null
+      ? Number(seg.source_duration_ms)
+      : (Number(seg.end_ms) || 0) - (Number(seg.start_ms) || 0);
+  let tgtMs = null;
+  if (seg.target_audio_duration_ms != null) {
+    tgtMs = Number(seg.target_audio_duration_ms);
+  } else if (seg.timing_outcome && seg.timing_outcome.target_ms != null) {
+    tgtMs = Number(seg.timing_outcome.target_ms);
+  } else if (seg.timing && seg.timing.target_ms != null) {
+    tgtMs = Number(seg.timing.target_ms);
+  }
+  if (tgtMs != null && !isFinite(tgtMs)) tgtMs = null;
+  const diffMs = tgtMs == null || !isFinite(srcMs) ? null : srcMs - tgtMs;
+  return { srcMs, tgtMs, diffMs, hasDub: tgtMs != null };
+}
+
+/** "1.5s" or "—" when unknown. */
+function formatSecMs(ms) {
+  if (ms == null || !isFinite(Number(ms))) return "—";
+  return `${(Number(ms) / 1000).toFixed(1)}s`;
+}
+
+/** "+0.3s" / "-0.3s" / "±0.0s" / "—". Sign follows src - dub. */
+function formatDiffMs(diffMs) {
+  if (diffMs == null || !isFinite(Number(diffMs))) return "—";
+  const s = Number(diffMs) / 1000;
+  if (Math.abs(s) < 0.05) return "±0.0s";
+  const sign = s > 0 ? "+" : "";
+  return `${sign}${s.toFixed(1)}s`;
+}
+
+/**
+ * Colour key for a diff: overrun (dub longer) is negative/red, headroom is
+ * positive/green, anything within 50ms reads as a clean fit.
+ */
+function diffTone(diffMs) {
+  if (diffMs == null || !isFinite(Number(diffMs))) return "none";
+  if (Number(diffMs) < -50) return "neg";
+  if (Number(diffMs) > 50) return "pos";
+  return "zero";
+}
+
 class StudioTimeline {
   constructor(trackId, playheadId, options = {}) {
     this.track = document.getElementById(trackId);
@@ -300,4 +354,8 @@ window.StudioTimeline = StudioTimeline;
 window.classifySegmentFit = classifySegmentFit;
 window.describeTimingAction = describeTimingAction;
 window.formatClockMs = formatClockMs;
+window.segmentTimingMs = segmentTimingMs;
+window.formatSecMs = formatSecMs;
+window.formatDiffMs = formatDiffMs;
+window.diffTone = diffTone;
 window.FIT_META = FIT_META;
