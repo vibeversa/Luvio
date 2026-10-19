@@ -37,3 +37,69 @@ markers = [
     "integration: live/external-service tests (skipped without credentials)",
     "asyncio: async tests",
 ]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+# Baseline override: app.content_classifier (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.content_classifier"
+ignore_errors = true
+
+# Baseline override: app.gemini (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.gemini"
+ignore_errors = true
+
+# Baseline override: app.orchestration.runner (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.orchestration.runner"
+ignore_errors = true
+
+# Baseline override: app.providers.retry (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.providers.retry"
+ignore_errors = true
+
+# Baseline override: app.studio.application (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.studio.application"
+ignore_errors = true
+
+# Baseline override: app.transcription.providers.gemini_transcribe (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.transcription.providers.gemini_transcribe"
+ignore_errors = true
+
+# Baseline override: app.transcription.segmentation (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.transcription.segmentation"
+ignore_errors = true
+
+# Baseline override: app.translation.service (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.translation.service"
+ignore_errors = true
+
+# Baseline override: app.tts.providers.gemini_live (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.tts.providers.gemini_live"
+ignore_errors = true
+
+# Baseline override: app.util.process_manager (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.util.process_manager"
+ignore_errors = true
+
+# Baseline override: app.voice (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.voice"
+ignore_errors = true
+
+# Baseline override: app.wav (to be removed over time)
+[[tool.mypy.overrides]]
+module = "app.wav"
+ignore_errors = true
+
