@@ -40,6 +40,19 @@ def check_no_runner_import(file_path: Path) -> None:
     )
 
 
+def check_no_forbidden_imports(file_path: Path, forbidden_prefixes: list[str]) -> None:
+    """Assert that a file does not import any module matching forbidden prefixes."""
+    assert file_path.exists(), f"Target file {file_path} does not exist"
+    imported = get_imports_from_file(file_path)
+
+    violations = [imp for imp in imported if any(imp == p or imp.startswith(f"{p}.") for p in forbidden_prefixes)]
+    assert not violations, (
+        f"{file_path} violates architectural boundary by importing: {violations}. "
+        f"Forbidden modules: {forbidden_prefixes}. "
+        f"It must only reach underlying capabilities through app.studio.application.StudioApplication."
+    )
+
+
 class TestArchitectureBoundaries:
     """Enforce architectural layers and encapsulation across CLI and Studio."""
 
@@ -49,11 +62,29 @@ class TestArchitectureBoundaries:
         cli_path = repo_root / "app" / "cli.py"
         check_no_runner_import(cli_path)
 
+    def test_cli_does_not_import_subprocess_download_or_process_manager_directly(self):
+        """app/cli.py must never import subprocess, app.media.download, or app.util.process_manager directly."""
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        cli_path = repo_root / "app" / "cli.py"
+        check_no_forbidden_imports(
+            cli_path,
+            ["subprocess", "app.media.download", "app.util.process_manager"],
+        )
+
     def test_server_does_not_import_orchestration_runner_directly(self):
         """app/studio/server.py must never import app.orchestration.runner directly."""
         repo_root = Path(__file__).resolve().parent.parent.parent
         server_path = repo_root / "app" / "studio" / "server.py"
         check_no_runner_import(server_path)
+
+    def test_server_does_not_import_subprocess_download_or_process_manager_directly(self):
+        """app/studio/server.py must never import subprocess, app.media.download, or app.util.process_manager directly."""
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        server_path = repo_root / "app" / "studio" / "server.py"
+        check_no_forbidden_imports(
+            server_path,
+            ["subprocess", "app.media.download", "app.util.process_manager"],
+        )
 
     @pytest.mark.parametrize(
         "snippet,should_fail",

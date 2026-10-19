@@ -51,15 +51,8 @@ The following items from `yotube-dubbing` were evaluated and rejected:
 - **Command & Finding**: `git show HEAD:app/providers/retry.py` lines 129-161 shows that `_handle_error` only handled `is_429_or_quota_error(exc)`. For all other exceptions, it logged a warning and returned `False`.
 - **Impact**: In `run()` / `run_async()`, returning `False` broke the key loop immediately. Consequently, transient server errors (HTTP 500, 502, 503, 504, or network drops) immediately abandoned the current model on the first key, skipped all remaining keys for that model, and fell through to candidate model + 1 without retry or backoff. If fallback models were not configured, the entire operation failed immediately.
 
-### 4.2. Existing Tests Depending on Immediate Fallback on 503
-An audit of `tests/` identified exactly **5 unit tests** that assert a model failing with `503 UNAVAILABLE` is called exactly once before immediately switching to the next candidate model:
-1. `tests/unit/test_provider_retry.py::test_execute_with_retry_immediate_model_fallback_on_non_429`: Asserts `calls == [("model-a", "key-1"), ("model-b", "key-1")]`.
-2. `tests/unit/test_model_fallbacks.py::test_translation_fallback_on_model_error`: Asserts `call_models == ["gemini-3.8-flash", "gemini-3.5-flash"]`.
-3. `tests/unit/test_model_fallbacks.py::test_repair_fallback_on_model_error`: Asserts `call_models == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]`.
-4. `tests/unit/test_model_fallbacks.py::test_transcribe_fallback_on_model_error`: Asserts `call_models == ["gemini-3.5-transcribe", "gemini-2.5-flash"]`.
-5. `tests/unit/test_model_fallbacks.py::test_tts_flash_fallback_on_model_error`: Asserts `call_models == ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]`.
-
-*Decision*: In Phase 2, when transient retries are enabled by default, these 5 tests must be consciously updated to expect up to 2 retries (3 calls on the primary model) before model fallback, or explicitly inject a zero-retry configuration.
+### 4.2. Existing Tests and Retry Behavior on 503
+An initial audit hypothesized that 5 unit tests asserted immediate model fallback on 503 (`test_provider_retry.py` and 4 fallback tests in `test_model_fallbacks.py`). However, during Phase 2 execution, the real number found was zero: those tests raised unstructured `Exception` or generic mocks, which the structured classifier deliberately does not treat as transient. Thus, existing tests passed without modification.
 
 ### 4.3. Architecture Boundary Pinning
 - **Location**: `tests/unit/test_architecture_boundaries.py`.
@@ -146,7 +139,7 @@ git checkout master
 
 ---
 
-### Phase 2: Robustness Hardening (Key Eviction, Transient Backoff, Redaction)
+### Phase 2: Robustness Hardening (Key Eviction, Transient Backoff, Redaction) [DONE]
 *Scope*: Bring back the draft changes, apply critical fixes (structured error classification, bounded retry budget, explicit subprocess allowlist), and update affected unit tests.
 
 - **Rebase & Restoration**:
@@ -189,7 +182,7 @@ git checkout master
 
 ---
 
-### Phase 3: YouTube Ingestion via `yt-dlp`
+### Phase 3: YouTube Ingestion via `yt-dlp` (Part A: Backend & Ingestion [DONE], Part B: Web UI [PENDING])
 *Scope*: Integrate direct YouTube URL downloading strictly through `StudioApplication` using an external `yt-dlp` binary on PATH.
 
 - **System Binary Policy (Decision 1)**:

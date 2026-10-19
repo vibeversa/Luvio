@@ -6,7 +6,7 @@
 
 ## Setup / dev environment
 
-- Requires Python 3.11+ and FFmpeg installed and available in PATH.
+- Requires Python 3.11+, FFmpeg, and yt-dlp installed and available in PATH (yt-dlp is required for --url and URL ingestion).
 - Install the package in editable mode: `pip install -e .`
 - Install dev dependencies: `pip install -e ".[dev]"` (this adds pytest and pytest-asyncio).
 - Copy `.env.example` to `.env` and set `GOOGLE_API_KEY`. Other env vars have defaults.
@@ -28,8 +28,12 @@ This performs a standard studio dubbing pipeline: speech-to-text → translation
 
 #### Required arguments
 
-- **`--input` / `-i`** – Path to the input MP4 video file (required, unless `--rerun` is used).
-- **`--output` / `-o`** – Path to the output dubbed MP4 file (required, unless `--rerun` is used).
+- **`--input` / `-i`** – Path to the input MP4 video file (mutually exclusive with `--url`; required unless `--rerun` or `--duplicate` is used).
+- **`--url`** – URL of source video to download via `yt-dlp` and dub (mutually exclusive with `--input`; requires `yt-dlp` on PATH; required unless `--rerun` or `--duplicate` is used).
+  - Accepted URLs: only `http` and `https` schemes with a valid host.
+  - Rejected URLs: `file:`, `ftp:`, `javascript:`, missing host, whitespace/control chars, leading dash, embedded credentials (`user:pass@`), `localhost`, and loopback/private/link-local/unspecified IP literals (`127.x`, `10.x`, `192.168.x`, `169.254.x`, `::1`, `0.0.0.0`); length capped at 2048. Fragments are stripped.
+  - Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`.
+- **`--output` / `-o`** – Path to the output dubbed MP4 file (required for both `--input` and `--url`, unless `--rerun` or `--duplicate` is used).
 
 #### Job management
 
@@ -241,6 +245,16 @@ the forked path in `_prepare_duplicate()`. Two tests pin this:
 `tests/unit/test_rerun_pipeline.py`, which compares the original's output bytes
 before and after a real run.
 
+#### Media ownership for URL jobs
+
+Jobs ingested from a source URL follow the exact same ownership model:
+- The downloaded source video is placed at `<base>/uploads/<job_id>.mp4`, ensuring this job exclusively refers to it.
+- `delete_job()` unlinks `<base>/uploads/<job_id>.mp4` alongside any matching upload stems and `<input_stem>_dubbed.*` targets.
+- Duplicating a URL job gives the copy its own media paths via `_fork_media_paths()` (hard-link or copy to `<copy_id>.mp4`). Deleting the duplicate never removes the original's source or output, and vice versa.
+- Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`:
+  - `--resume`: skips download if the input exists, passes `probe_media`, and matches the recorded URL; fails with an error if the URL differs or the file is missing (never silently downloads over existing files).
+  - `--rerun` and `--duplicate`: NEVER invoke `yt-dlp` or download. They operate strictly on the existing cached source and artifacts.
+
 ### What else the copy inherits
 
 - `manual_overrides` — the approved-alignment decisions. They are QA effort, and
@@ -273,7 +287,7 @@ The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no 
 | `GET /api/jobs/<id>/segments` | Per-segment transcript, alignment and timing data |
 | `GET /api/jobs/<id>/events` | SSE stage stream (snapshot first, then live events) |
 | `GET /media/<id>/<artifact>` | Artifact streaming with HTTP Range support |
-| `POST /api/jobs` | Start a job |
+| `POST /api/jobs` | Start a job (accepts either `input_path` or `source_url`; exactly one required) |
 | `POST /api/jobs/<id>/rerun` | Re-run with new parameters; the body is the override set (see above). Recoverable, so no `confirm` |
 | `POST /api/jobs/<id>/rerun-preview` | Same body, but read-only: reports the plan without deleting or starting anything |
 | `POST /api/jobs/<id>/duplicate` | Fork into a new job and re-run the copy. Body is the override set plus optional `new_job_id` |
@@ -292,6 +306,14 @@ The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no 
 ### Segment fit classification
 
 The UI derives a good/tight/overflow badge from the pipeline's own timing decisions in `app/media/timing.py` — `accept` (≤5%) → good, `atempo` (≤10%) → tight, `rewrite` (≤20%) and `regenerate` (>20%) → overflow, plus a manual-override state. Nothing is hard-coded.
+
+### Request-origin & Host protection on mutating routes
+
+To protect against cross-site request forgery (CSRF) and DNS rebinding attacks on mutating operations:
+- All state-changing routes (`POST` and `DELETE`, including the legacy `POST /api/jobs/<id>/delete` alias) validate `Host` and `Origin` headers before execution.
+- The `Host` header must match one of the server's own addresses: loopback names (`127.0.0.1`, `localhost`, `[::1]`) plus the actual bind address, each with the server port. Mismatched or foreign `Host` headers receive HTTP 403 (`code: "forbidden_host"`).
+- If an `Origin` header is present, it must be `http://` plus an allowed host as above; foreign origins receive HTTP 403 (`code: "forbidden_origin"`). A missing `Origin` header is allowed (for curl, scripts, tests).
+- Read-only `GET` routes, SSE live events, and media streaming are unaffected.
 
 ## Testing instructions
 
@@ -421,6 +443,11 @@ its wiring).
 - `redact_cmd(cmd)` in `app/util/process_manager.py` sanitizes command lines in both `--flag value` and `--flag=value` formats before passing them to logs, `CompletedProcess.args`, `CalledProcessError.cmd`, and `TimeoutExpired.cmd`.
 - Redaction allowlist: `--api-key`, `--token`, `--password`, `--username`, `--video-password`, `--ap-password`, `--ap-username`, `--cookies`, `--cookies-from-browser`, `--header`, `--add-header`, `--proxy`.
 - Explicit allowlist only: no substring heuristics or short flags (flags like `--keyframe-interval` and `-p 8765` are preserved intact). Returns a new list without mutating the input.
+
+### yt-dlp output and URL scrubbing
+- Subprocess execution logs, manifest status/error strings, and HTTP error responses never expose raw `yt-dlp` output or unscrubbed URLs.
+- `redact_url(url)` preserves the scheme, host, path, and YouTube `v` parameter while replacing sensitive query tokens and parameters with `***` (e.g., `token=***`).
+- `scrub_text(text)` finds any embedded URLs in process stdout/stderr and applies URL redaction to ensure no signed streaming URLs or credentials leak to logs or the UI.
 
 ## Code style
 
