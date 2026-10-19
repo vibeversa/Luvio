@@ -248,7 +248,7 @@ before and after a real run.
 #### Media ownership for URL jobs
 
 Jobs ingested from a source URL follow the exact same ownership model:
-- The downloaded source video is placed at `<base>/uploads/<job_id>.mp4`, ensuring this job exclusively refers to it.
+- The downloaded source video is placed at `<base>/uploads/<job_id>.mp4`, ensuring this job exclusively refers to it (note: the container may be WebM/MKV if yt-dlp selected those streams, but ffprobe and FFmpeg inspect headers rather than extensions).
 - `delete_job()` unlinks `<base>/uploads/<job_id>.mp4` alongside any matching upload stems and `<input_stem>_dubbed.*` targets.
 - Duplicating a URL job gives the copy its own media paths via `_fork_media_paths()` (hard-link or copy to `<copy_id>.mp4`). Deleting the duplicate never removes the original's source or output, and vice versa.
 - Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`:
