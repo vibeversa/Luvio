@@ -21,8 +21,10 @@ match may pass.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -64,10 +66,11 @@ MATCH_CASES = [
 
 
 def _write_payload(data: object) -> str:
-    """Write a JSON payload next to the harness and return its path."""
-    payload_path = REPO / "tests" / "_delete_confirm_payload.json"
-    payload_path.write_text(json.dumps(data), encoding="utf-8")
-    return str(payload_path)
+    """Write a JSON payload to a per-run temp file and return its path."""
+    fd, path = tempfile.mkstemp(prefix="_delete_confirm_payload_", suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return path
 
 
 @requires_node
@@ -108,21 +111,24 @@ def _run_node(harness: str, *args: str) -> list[dict]:
     written next to the harness and passed as a path.
     """
     assert NODE is not None
-    tmp_dir = REPO / "tests" / "_delete_confirm_tmp"
-    tmp_dir.mkdir(exist_ok=True)
-    harness_path = tmp_dir / "harness.js"
-    harness_path.write_text(harness, encoding="utf-8")
-    try:
-        proc = subprocess.run(
-            [NODE, str(harness_path), *args],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=str(REPO),
-        )
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        (REPO / "tests" / "_delete_confirm_payload.json").unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix="_delete_confirm_tmp_") as tmp_dir:
+        harness_path = Path(tmp_dir) / "harness.js"
+        harness_path.write_text(harness, encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                [NODE, str(harness_path), *args],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                cwd=str(REPO),
+            )
+        finally:
+            for arg in args:
+                if isinstance(arg, str) and arg.endswith(".json") and Path(arg).is_file():
+                    try:
+                        Path(arg).unlink(missing_ok=True)
+                    except OSError:
+                        pass
     assert proc.returncode == 0, f"node harness failed:\n{proc.stderr}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
