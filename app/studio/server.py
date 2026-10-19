@@ -142,10 +142,65 @@ def pick_file_dialog() -> str | None:
     return StudioApplication.pick_file_dialog()
 
 
+def verify_host_and_origin(
+    headers: Any,
+    server_address: tuple[str, int],
+) -> tuple[bool, str | None, str | None]:
+    """Verify Host and Origin headers for DNS-rebinding and CSRF protection.
+
+    Allowed hosts are loopback names (127.0.0.1, localhost, [::1]) plus the actual
+    bind address, each with the server port (or without port if server_port is 80).
+    Origin header, if present, must be 'http://' plus an allowed host.
+    Missing Origin is allowed (for curl, scripts, tests, same-origin requests).
+
+    Returns:
+        (allowed, error_message, error_code)
+    """
+    bind_host = str(server_address[0])
+    server_port = int(server_address[1])
+
+    allowed_hosts: set[str] = {
+        f"127.0.0.1:{server_port}",
+        f"localhost:{server_port}",
+        f"[::1]:{server_port}",
+    }
+    if bind_host and bind_host not in ("0.0.0.0", "::", ""):
+        allowed_hosts.add(f"{bind_host}:{server_port}")
+        if server_port == 80:
+            allowed_hosts.add(bind_host)
+
+    if server_port == 80:
+        allowed_hosts.update({"127.0.0.1", "localhost", "[::1]"})
+
+    # 1. Validate Host header
+    raw_host = headers.get("Host") if hasattr(headers, "get") else None
+    host_header = (raw_host or "").strip().lower()
+    if not host_header or host_header not in allowed_hosts:
+        return False, f"Forbidden: invalid Host header {raw_host!r}", "forbidden_host"
+
+    # 2. Validate Origin header if present
+    raw_origin = headers.get("Origin") if hasattr(headers, "get") else None
+    origin_header = (raw_origin or "").strip()
+    if origin_header:
+        allowed_origins = {f"http://{h}" for h in allowed_hosts}
+        if origin_header.lower() not in allowed_origins:
+            return False, f"Forbidden: invalid Origin header {raw_origin!r}", "forbidden_origin"
+
+    return True, None, None
+
+
 class StudioRequestHandler(SimpleHTTPRequestHandler):
     """HTTP handler routing API, static assets, and media streaming."""
 
     studio_app: StudioApplication
+
+    def _check_host_and_origin(self) -> bool:
+        server_addr = getattr(self.server, "server_address", ("127.0.0.1", 8765))
+        allowed, msg, code = verify_host_and_origin(self.headers, server_addr)
+        if not allowed:
+            self._send_error_json(msg or "Forbidden", status=HTTPStatus.FORBIDDEN, code=code)
+            return False
+        return True
 
     def log_message(self, format: str, *args: Any) -> None:
         logger.debug("%s - - [%s] %s", self.address_string(), self.log_date_time_string(), format % args)
@@ -356,6 +411,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
 
     def do_DELETE(self) -> None:
+        if not self._check_host_and_origin():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -380,6 +437,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        if not self._check_host_and_origin():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
