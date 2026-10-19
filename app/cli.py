@@ -49,6 +49,7 @@ Examples:
 
     req_group = parser.add_argument_group("Required Arguments (CLI Mode)")
     req_group.add_argument("--input", "-i", type=Path, default=None, help="Path to input MP4 video file")
+    req_group.add_argument("--url", default=None, help="URL of source video to download and dub (requires yt-dlp)")
     req_group.add_argument("--output", "-o", type=Path, default=None, help="Path to output dubbed MP4 video file")
 
     studio_group = parser.add_argument_group("Web Studio UI Options")
@@ -281,6 +282,7 @@ def _exit_for_error(e: Exception) -> NoReturn:
         InputMediaError,
         InvalidAudioError,
         InvalidModelError,
+        MediaDownloadError,
         MuxError,
         OutputError,
         ProbeError,
@@ -317,6 +319,9 @@ def _exit_for_error(e: Exception) -> NoReturn:
     elif isinstance(e, OutputError):
         print(f"Output error: {e}", file=sys.stderr)
         sys.exit(ExitCode.OUTPUT_ERROR)
+    elif isinstance(e, MediaDownloadError):
+        print(f"Download error: {e}", file=sys.stderr)
+        sys.exit(ExitCode.INTERNAL_ERROR)
     elif isinstance(e, TimingOverflowError):
         print(f"Timing error: {e}", file=sys.stderr)
         sys.exit(ExitCode.INTERNAL_ERROR)
@@ -336,6 +341,8 @@ def main():
         return
 
     if getattr(args, "rerun", None) or getattr(args, "duplicate", None):
+        if getattr(args, "url", None):
+            parser.error("--url cannot be used with --rerun or --duplicate")
         # Both re-run an existing job, so neither needs --input/--output: the job
         # directory already records them, and re-using them is the point.
         try:
@@ -352,13 +359,29 @@ def main():
         except Exception as e:
             _exit_for_error(e)
 
-    if not args.input or not args.output:
+    if args.input and getattr(args, "url", None):
+        parser.error("--input/-i and --url are mutually exclusive")
+
+    if not args.input and not getattr(args, "url", None):
         parser.error(
-            "the following arguments are required: --input/-i, --output/-o "
+            "the following arguments are required: --input/-i or --url, --output/-o "
             "(or use --rerun/--duplicate <job-id> to re-run an existing job)"
         )
 
+    if not args.output:
+        parser.error("the following arguments are required: --output/-o")
+
     try:
+        config = load_config()
+        setup_logging(config.log_level)
+        ffmpeg_path = find_ffmpeg()
+        find_ffprobe()
+
+        if getattr(args, "url", None):
+            _run_studio_mode(args, config, ffmpeg_path, None)
+            print("Done.")
+            sys.exit(ExitCode.SUCCESS)
+
         # Validate input file existence BEFORE loading config
         print(format_progress(1, 5, "Validating input"))
         if not args.input.exists():
@@ -368,12 +391,6 @@ def main():
         if args.input == args.output:
             print("Error: Input and output paths cannot be the same", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
-
-        # Now load configuration
-        config = load_config()
-        setup_logging(config.log_level)
-        ffmpeg_path = find_ffmpeg()
-        find_ffprobe()
 
         # Probe input
         print(format_progress(2, 5, "Probing media"))
@@ -391,8 +408,7 @@ def main():
     except SystemExit:
         raise
     except Exception as e:
-        print(f"Unexpected error: {e}", file=sys.stderr)
-        sys.exit(ExitCode.INTERNAL_ERROR)
+        _exit_for_error(e)
 
 
 def _print_rerun_report(report: dict, *, verb: str) -> None:
@@ -497,7 +513,8 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
     req = StudioJobRequest(
         input_path=args.input,
         output_path=args.output,
-        job_dir=args.job_dir or args.output.with_suffix(".job"),
+        job_dir=args.job_dir or (args.output.with_suffix(".job") if args.output else None),
+        source_url=getattr(args, "url", None),
         source_language=args.source_lang or getattr(config, "source_language", "auto"),
         target_language=args.target_lang or getattr(config, "target_language", "fa"),
         # These flags default to None so a re-run can tell "not supplied" from
