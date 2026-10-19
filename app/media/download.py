@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import urllib.parse
 import uuid
 from collections.abc import Callable
@@ -232,6 +233,14 @@ def download_media_url(
             )
         except JobCancelledError:
             raise
+        except subprocess.TimeoutExpired as exc:
+            output_text = getattr(exc, "stderr", None) or getattr(exc, "output", None) or ""
+            detail = f": {scrub_text(str(output_text))}" if output_text else ""
+            raise MediaDownloadError(f"yt-dlp download timed out after {timeout}s{detail}") from exc
+        except subprocess.CalledProcessError as exc:
+            stderr_text = getattr(exc, "stderr", None) or getattr(exc, "output", None) or f"exit code {exc.returncode}"
+            scrubbed_err = scrub_text(str(stderr_text))
+            raise MediaDownloadError(f"yt-dlp download failed with exit code {exc.returncode}: {scrubbed_err}") from exc
         except Exception as exc:
             raise MediaDownloadError(f"yt-dlp execution failed: {scrub_text(str(exc))}") from exc
 

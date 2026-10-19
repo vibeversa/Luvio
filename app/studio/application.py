@@ -24,6 +24,7 @@ from app.config import SETTABLE_FIELDS, load_config
 from app.domain.enums import STAGE_ORDER, PipelineState
 from app.errors import ConfigurationError
 from app.ffmpeg import find_ffmpeg, probe_media
+from app.media.download import DEFAULT_DOWNLOAD_TIMEOUT
 from app.orchestration import manifest as v2manifest
 from app.orchestration.ledger import QuotaLedger
 from app.orchestration.quota import (
@@ -154,11 +155,11 @@ class StudioApplication:
         *,
         job_id: str | None = None,
         cancel_token: CancellationToken | None = None,
-        timeout: float = 600.0,
+        timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
         runner: Any | None = None,
     ) -> Path:
         """Download source video from URL using app.media.download.download_media_url."""
-        from app.media.download import DEFAULT_DOWNLOAD_TIMEOUT, download_media_url
+        from app.media.download import download_media_url
 
         effective_timeout = timeout if timeout is not None else DEFAULT_DOWNLOAD_TIMEOUT
         return download_media_url(
@@ -1898,7 +1899,7 @@ class StudioApplication:
         resume: bool,
         source_url: str | None = None,
     ) -> Path:
-        from app.util.process_manager import JobPausedError
+        from app.util.process_manager import JobCancelledError, JobPausedError
 
         self.emit_event(job_id, {"type": "job_started", "job_id": job_id})
         try:
@@ -1930,6 +1931,10 @@ class StudioApplication:
             final = await run_studio_job(base_dir, job_id, ctx, resume=resume)
             self.emit_event(job_id, {"type": "job_completed", "job_id": job_id, "final": str(final)})
             return final
+        except JobCancelledError:
+            self.emit_event(job_id, {"type": "job_cancelled", "job_id": job_id})
+            logger.info("Job %s cancelled", job_id)
+            raise
         except JobPausedError:
             self.emit_event(
                 job_id,

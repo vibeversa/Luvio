@@ -19,6 +19,7 @@ from app.ffmpeg import MediaInfo
 from app.orchestration import manifest as v2manifest
 from app.orchestration.rerun import plan_rerun
 from app.studio.application import StudioApplication, StudioJobRequest
+from app.util.process_manager import JobCancelledError
 
 
 @pytest.fixture
@@ -384,6 +385,88 @@ class TestStudioUrlIngest:
             req_resume = StudioJobRequest(
                 source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 job_id="fail_job",
+                resume=True,
+                job_dir=tmp_path,
+            )
+            with pytest.raises(InputMediaError):
+                app.run_job_sync(req_resume)
+
+    def test_cancelled_download_leaves_clean_non_resumable_job(self, tmp_path: Path) -> None:
+        def cancelling_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            work_dir = Path(cmd[cmd.index("-o") + 1]).parent
+            (work_dir / "partial.part").write_bytes(b"part data")
+            raise JobCancelledError("Subprocess aborted by job cancellation")
+
+        with StudioApplication(base_dir=tmp_path, downloader_runner=cancelling_runner) as app:
+            req = StudioJobRequest(
+                source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                job_id="cancel_job",
+                job_dir=tmp_path,
+            )
+            with pytest.raises(JobCancelledError):
+                app.run_job_sync(req)
+
+            job_dir = tmp_path / "jobs" / "cancel_job"
+            manifest = v2manifest.load_manifest(job_dir)
+            assert manifest.status == "CANCELLED"
+            assert "cancelled by user" in manifest.error.lower()
+            assert manifest.completed_stages == []
+
+            # Partial file must not exist
+            target_path = tmp_path / "uploads" / "cancel_job.mp4"
+            assert not target_path.exists()
+            assert len(list((tmp_path / "uploads").glob(".tmp_dl_*"))) == 0
+
+            # Attempting to resume fails immediately because source media is missing
+            req_resume = StudioJobRequest(
+                source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                job_id="cancel_job",
+                resume=True,
+                job_dir=tmp_path,
+            )
+            with pytest.raises(InputMediaError):
+                app.run_job_sync(req_resume)
+
+    def test_timed_out_download_leaves_clean_non_resumable_job(self, tmp_path: Path) -> None:
+        def timeout_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            work_dir = Path(cmd[cmd.index("-o") + 1]).parent
+            (work_dir / "partial.part").write_bytes(b"part data")
+            raise subprocess.TimeoutExpired(
+                cmd,
+                10.0,
+                output="",
+                stderr="Downloading stream timed out after 10s: https://video.googlevideo.com/videoplayback?token=leak",
+            )
+
+        with StudioApplication(base_dir=tmp_path, downloader_runner=timeout_runner) as app:
+            req = StudioJobRequest(
+                source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                job_id="timeout_job",
+                job_dir=tmp_path,
+            )
+            with pytest.raises(MediaDownloadError) as exc_info:
+                app.run_job_sync(req)
+
+            assert "token=***" in str(exc_info.value)
+            assert "leak" not in str(exc_info.value)
+
+            job_dir = tmp_path / "jobs" / "timeout_job"
+            manifest = v2manifest.load_manifest(job_dir)
+            assert manifest.status == PipelineState.FAILED.value
+            assert manifest.failed_stage == PipelineState.SOURCE_READY.value
+            assert manifest.completed_stages == []
+            assert "token=***" in manifest.error
+            assert "leak" not in manifest.error
+
+            # Partial file must not exist
+            target_path = tmp_path / "uploads" / "timeout_job.mp4"
+            assert not target_path.exists()
+            assert len(list((tmp_path / "uploads").glob(".tmp_dl_*"))) == 0
+
+            # Attempting to resume fails immediately because source media is missing
+            req_resume = StudioJobRequest(
+                source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                job_id="timeout_job",
                 resume=True,
                 job_dir=tmp_path,
             )

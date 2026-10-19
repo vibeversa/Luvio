@@ -347,6 +347,7 @@ class TestDownloadMediaUrl:
     def test_timeout_and_job_id_passed_to_runner(self, tmp_path: Path, dummy_media_info: MediaInfo) -> None:
         target_file = tmp_path / "uploads" / "timeout_test.mp4"
         runner = MagicMock()
+        token = CancellationToken()
 
         def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
             work_dir = Path(cmd[cmd.index("-o") + 1]).parent
@@ -363,6 +364,7 @@ class TestDownloadMediaUrl:
                 "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 target_file,
                 job_id="job-42",
+                cancel_token=token,
                 timeout=123.4,
                 runner=runner,
             )
@@ -370,4 +372,58 @@ class TestDownloadMediaUrl:
         runner.assert_called_once()
         kwargs = runner.call_args[1]
         assert kwargs["job_id"] == "job-42"
+        assert kwargs["cancel_token"] == token
         assert kwargs["timeout"] == 123.4
+
+    def test_timeout_expired_cleans_up_workdir_and_raises_scrubbed_download_error(self, tmp_path: Path) -> None:
+        target_file = tmp_path / "uploads" / "timeout_fail.mp4"
+
+        def timing_out_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            work_dir = Path(cmd[cmd.index("-o") + 1]).parent
+            (work_dir / "partial.part").write_bytes(b"part data")
+            raise subprocess.TimeoutExpired(
+                cmd,
+                15.0,
+                output="",
+                stderr="Downloading https://sn-test.googlevideo.com/videoplayback?expire=123&token=secret_val timed out",
+            )
+
+        with patch("shutil.which", return_value="C:\\bin\\yt-dlp.exe"):
+            with pytest.raises(MediaDownloadError) as exc_info:
+                download_media_url(
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    target_file,
+                    timeout=15.0,
+                    runner=timing_out_runner,
+                )
+            assert "timed out after 15.0s" in str(exc_info.value)
+            assert "token=***" in str(exc_info.value)
+            assert "secret_val" not in str(exc_info.value)
+            assert not target_file.exists()
+            assert len(list(target_file.parent.glob(".tmp_dl_*"))) == 0
+
+    def test_called_process_error_cleans_up_workdir_and_raises_scrubbed_download_error(self, tmp_path: Path) -> None:
+        target_file = tmp_path / "uploads" / "cpe_fail.mp4"
+
+        def cpe_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            work_dir = Path(cmd[cmd.index("-o") + 1]).parent
+            (work_dir / "partial.part").write_bytes(b"part data")
+            raise subprocess.CalledProcessError(
+                1,
+                cmd,
+                output="",
+                stderr="ERROR: stream https://sn-test.googlevideo.com/videoplayback?token=leak456 unavailable",
+            )
+
+        with patch("shutil.which", return_value="C:\\bin\\yt-dlp.exe"):
+            with pytest.raises(MediaDownloadError) as exc_info:
+                download_media_url(
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    target_file,
+                    runner=cpe_runner,
+                )
+            assert "failed with exit code 1" in str(exc_info.value)
+            assert "token=***" in str(exc_info.value)
+            assert "leak456" not in str(exc_info.value)
+            assert not target_file.exists()
+            assert len(list(target_file.parent.glob(".tmp_dl_*"))) == 0
