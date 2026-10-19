@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.config import AppConfig, load_config
+from app.config import load_config
 from app.errors import ConfigurationError
 
 

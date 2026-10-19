@@ -32,7 +32,7 @@ from app.orchestration.quota import (
     QuotaPlanner,
 )
 from app.orchestration.rerun import (
-    RERUNNABLE_PARAMS,
+    RERUNNABLE_PARAMS,  # noqa: F401  # re-exported for app.studio.server
     RerunPlan,
     invalidate_stage_artifacts,
     kept_artifact_paths,

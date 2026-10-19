@@ -1,7 +1,5 @@
 """Unit tests for error hierarchy."""
 
-import pytest
-
 from app.errors import (
     ApplicationError,
     AudioExtractionError,

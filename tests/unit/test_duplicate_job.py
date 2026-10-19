@@ -15,7 +15,6 @@ the destructive-action rule in AGENTS.md.
 from __future__ import annotations
 
 import json
-import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -847,7 +846,6 @@ class TestCliDuplicateMode:
         calls: list[tuple[str, dict]] = []
 
         real_preview = application.StudioApplication.preview_duplicate
-        real_sync = application.StudioApplication.duplicate_job_sync
 
         def spy_preview(self, job_id, overrides, **kw):
             calls.append(("preview", dict(overrides)))

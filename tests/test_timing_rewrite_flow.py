@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 import struct
 import wave
@@ -11,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegment
-from app.media.timing import SegmentTiming, fit_segments_atempo, plan_timing
+from app.domain.models import DubbingProject, DubbingSegment
+from app.media.timing import SegmentTiming, fit_segments_atempo
 from app.translation.prompts import build_condense_payload
 
 
@@ -79,7 +78,7 @@ def test_fit_segments_enforce_fit(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_timing_rewrite_flow_execution(tmp_path: Path):
     """Verify that overlong segments trigger concise re-translation & re-dub."""
-    from app.orchestration.runner import StudioContext, run_stages
+    from app.orchestration.runner import StudioContext
 
     # Segment S0001 is 2000ms, but audio is 3500ms (75% longer!)
     s1 = DubbingSegment(
@@ -136,7 +135,7 @@ async def test_timing_rewrite_flow_execution(tmp_path: Path):
     )
 
     # Import handler from runner
-    from app.orchestration.runner import run_studio_job, save_project
+    from app.orchestration.runner import save_project
 
     save_project(job_dir, project)
 
@@ -174,7 +173,7 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
     import shutil
     import subprocess
 
-    from app.orchestration.manifest import create_job, mark_stage_complete
+    from app.orchestration.manifest import mark_stage_complete
     from app.orchestration.runner import StudioContext, run_studio_job, save_project
 
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -248,7 +247,7 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
     save_project(job_dir, project)
 
     # Initialize manifest and mark prior stages complete
-    from app.orchestration.manifest import JobManifest, load_manifest, save_manifest
+    from app.orchestration.manifest import JobManifest, save_manifest
 
     manifest = JobManifest(
         job_id="test-short",

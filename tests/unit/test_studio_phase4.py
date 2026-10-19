@@ -12,18 +12,18 @@ from __future__ import annotations
 import json
 import wave
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from app.domain.enums import PipelineState, SegmentStatus
+from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment
 from app.errors import AlignmentQualityError
 from app.media.timing import SegmentTiming
 from app.orchestration import manifest as v2manifest
 from app.orchestration.runner import run_studio_job
 from app.studio.application import StudioApplication
-from app.tts.chunking import TTSChunk, plan_chunks
+from app.tts.chunking import plan_chunks
 
 
 def _make_valid_wav(path: Path) -> Path:
@@ -383,7 +383,7 @@ class TestStudioServerPhase4:
     def test_api_segment_impact(self, studio_server):
         base_url, app, tmp_path = studio_server
         job_dir = tmp_path / "jobs" / "job_api"
-        project = _create_sample_project(job_dir, "job_api")
+        _create_sample_project(job_dir, "job_api")
 
         url = f"{base_url}/api/jobs/job_api/segments/s1/impact"
         with urllib.request.urlopen(url) as resp:

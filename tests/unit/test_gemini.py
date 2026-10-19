@@ -1,6 +1,5 @@
 import io
 from contextlib import asynccontextmanager
-from unittest.mock import patch
 
 import pytest
 

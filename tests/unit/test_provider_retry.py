@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import threading
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from app.errors import GeminiError
 from app.keys import ApiKeyPool
-from app.providers.retry import RetryLoop, execute_with_retry, execute_with_retry_async
+from app.providers.retry import execute_with_retry, execute_with_retry_async
 
 
 class DummyTarget:
@@ -73,7 +72,6 @@ def test_execute_with_retry_key_rotation_on_429():
 
 def test_execute_with_retry_model_fallback_on_all_keys_429():
     pool = ApiKeyPool(["key-1", "key-2"])
-    exhausted: set[str] = set()
     calls = []
 
     def fake_call(model: str, key: str) -> str:

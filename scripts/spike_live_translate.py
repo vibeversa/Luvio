@@ -17,7 +17,6 @@ import asyncio
 import os
 import sys
 import wave
-from pathlib import Path
 
 # Record SDK version at module level
 try:
@@ -34,7 +33,7 @@ try:
     )
 
     SDK_VERSION = genai.__version__ if hasattr(genai, "__version__") else "unknown"
-except ImportError as e:
+except ImportError:
     SDK_VERSION = "not_installed"
     genai = None
     LiveConnectConfig = None
@@ -149,8 +148,8 @@ async def run_gemini_live_translation(
         )
 
         print(f"[INFO] SDK version: {SDK_VERSION}")
-        print(f"[INFO] Model: gemini-3.5-live-translate-preview")
-        print(f"[INFO] Session opened")
+        print("[INFO] Model: gemini-3.5-live-translate-preview")
+        print("[INFO] Session opened")
 
         # Start live session with the correct model name (preview)
         async with client.aio.live.connect(model="gemini-3.5-live-translate-preview", config=config) as session:
@@ -202,7 +201,7 @@ async def run_gemini_live_translation(
                 f.write(received_pcm)
 
             print(f"[INFO] Bytes received: {bytes_received}")
-            print(f"[INFO] Session closed")
+            print("[INFO] Session closed")
 
     except Exception as e:
         error_msg = str(e)
@@ -242,7 +241,7 @@ def main():
         return 20
 
     # Run translation
-    print(f"[INFO] Starting Gemini Live Translation...")
+    print("[INFO] Starting Gemini Live Translation...")
     bytes_sent, bytes_received, error_msg = asyncio.run(
         run_gemini_live_translation(
             api_key=api_key, input_pcm=input_pcm, output_pcm_path=args.output_pcm, chunk_ms=args.chunk_ms

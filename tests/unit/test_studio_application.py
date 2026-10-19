@@ -339,7 +339,7 @@ class TestStudioApplication:
             mock_task = MagicMock()
             app._active_tasks["job_running"] = mock_task
 
-            result = app.delete_job("job_running")
+            app.delete_job("job_running")
             assert mock_task.cancel.called
             assert not job_dir.exists()
             assert "job_running" not in app._active_tasks

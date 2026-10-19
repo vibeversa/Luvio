@@ -4,7 +4,6 @@ NOTE: This is a manual test script, not intended to be run by pytest.
 Run manually with: python tests/manual/test_picker.py
 """
 
-import sys
 import threading
 import traceback
 
@@ -12,7 +11,6 @@ import traceback
 def run():
     try:
         import tkinter as tk
-        from tkinter import filedialog
 
         print("Thread ID:", threading.get_ident())
         root = tk.Tk()

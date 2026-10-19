@@ -560,7 +560,6 @@ class TestCliRerun:
         calls: list[tuple[str, dict]] = []
 
         real_preview = application.StudioApplication.preview_rerun
-        real_sync = application.StudioApplication.rerun_job_sync
 
         def spy_preview(self, job_id, overrides, **kw):
             calls.append(("preview", dict(overrides)))

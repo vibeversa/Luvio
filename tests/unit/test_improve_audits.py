@@ -11,9 +11,6 @@ from pathlib import Path
 import pytest
 
 from app.errors import (
-    AlignmentQualityError,
-    ConfigurationError,
-    TimingOverflowError,
     TranscriptionTimingError,
 )
 from app.ffmpeg import PAD_TOLERANCE_SECONDS
@@ -29,14 +26,11 @@ from app.media.segment_audio import (
     split_wav,
 )
 from app.orchestration.manifest import (
-    JobManifest,
     _validate_artifact,
     create_job,
     is_stage_complete,
     job_dir_for,
-    load_manifest,
     mark_stage_complete,
-    save_manifest,
 )
 from app.transcription.providers.gemini_transcribe import words_from_response
 

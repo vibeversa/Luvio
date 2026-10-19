@@ -23,7 +23,6 @@ import pytest
 from app.domain.enums import SegmentStatus
 from app.domain.models import WordTimestamp
 from app.orchestration import manifest as v2manifest
-from app.orchestration.runner import StudioContext, run_studio_job
 from app.studio.application import StudioApplication
 
 FFMPEG = shutil.which("ffmpeg")

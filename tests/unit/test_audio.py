@@ -66,8 +66,6 @@ class TestIterPcmChunksCleanup:
 
     @pytest.mark.asyncio
     async def test_transport_closed_when_process_already_exited(self):
-        from unittest.mock import AsyncMock
-
         from app.audio import iter_pcm_chunks
 
         transport = Mock()
@@ -90,8 +88,6 @@ class TestIterPcmChunksCleanup:
     async def test_running_process_terminated_and_transport_closed(self):
         # Early consumer exit (break / cancel): the generator is aclosed
         # while FFmpeg is still running — must terminate + close transport.
-        from unittest.mock import AsyncMock
-
         from app.audio import iter_pcm_chunks
 
         transport = Mock()

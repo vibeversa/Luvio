@@ -1,7 +1,5 @@
 import struct
 
-import pytest
-
 from app.vad import VadConfig, segment_pcm
 
 

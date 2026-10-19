@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from app.errors import InputMediaError, MuxError
-from app.ffmpeg import atomic_replace, mux_video_and_audio, verify_output_media
+from app.ffmpeg import mux_video_and_audio, verify_output_media
 from app.models import MediaInfo
 
 

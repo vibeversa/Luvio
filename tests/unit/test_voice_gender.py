@@ -12,7 +12,6 @@ import pytest
 from app.domain.models import VoiceProfile
 from app.errors import ConfigurationError
 from app.voice import (
-    VOICE_PROFILES,
     detect_speaker_voice,
     estimate_pitch_f0,
     resolve_voice,

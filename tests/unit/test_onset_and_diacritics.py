@@ -7,17 +7,13 @@ import struct
 import wave
 from pathlib import Path
 
-import pytest
-
-from app.domain.enums import SegmentStatus
-from app.domain.models import DubbingProject, DubbingSegment, VoiceProfile, WordTimestamp
+from app.domain.models import DubbingProject, DubbingSegment, WordTimestamp
 from app.media import mixing as m
 from app.media.onset import calculate_segment_placements, detect_speech_onset_ms
 from app.transcription.segmentation import build_segments
 from app.translation.diacritics import (
     DAMMA,
     FATHA,
-    KASRA,
     SHADDA,
     apply_persian_diacritics,
     strip_diacritics,

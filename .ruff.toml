@@ -4,3 +4,14 @@ target-version = "py311"
 [lint]
 select = ["E", "F", "W", "I", "UP"]
 ignore = ["E501"]
+
+[lint.per-file-ignores]
+# E402: sys.path setup must precede imports in standalone scripts
+"scripts/build_studio_fixture.py" = ["E402"]
+# E402: Type alias StageFn defined before deferred voice imports to prevent circular dependency
+"app/orchestration/runner.py" = ["E402"]
+# E402: Mid-file server fixture imports in integration tests
+"tests/unit/test_studio_phase4.py" = ["E402"]
+# UP042: Preserve (str, Enum) inheritance for backward-compatible serialization
+"app/domain/enums.py" = ["UP042"]
+"app/models.py" = ["UP042"]
