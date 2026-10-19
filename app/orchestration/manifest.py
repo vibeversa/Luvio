@@ -17,9 +17,10 @@ import os
 import time
 import uuid
 import wave
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from app.domain.enums import PipelineState
 
@@ -62,7 +63,7 @@ class JobManifest:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "JobManifest":
+    def from_dict(data: dict[str, Any]) -> JobManifest:
         return JobManifest(
             job_id=str(data["job_id"]),
             input_path=str(data.get("input_path", "")),

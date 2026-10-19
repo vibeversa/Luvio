@@ -1,9 +1,11 @@
-import pytest
+import tempfile
 import wave
 from pathlib import Path
-import tempfile
-from app.wav import WavWriter
+
+import pytest
+
 from app.errors import OutputError
+from app.wav import WavWriter
 
 
 class TestWavWriter:

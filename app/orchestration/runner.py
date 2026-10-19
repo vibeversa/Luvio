@@ -15,10 +15,10 @@ import json
 import logging
 import shutil
 import wave
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from app.domain.enums import STAGE_ORDER, PipelineState
 from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegment, VoiceProfile
@@ -39,6 +39,8 @@ StageFn = Callable[[Path], Awaitable[None]]
 
 from app.voice import (
     detect_speaker_voice,
+)
+from app.voice import (
     resolve_voice as _voice_resolve,
 )
 

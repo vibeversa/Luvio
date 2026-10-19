@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import wave
-import struct
 import math
+import struct
+import wave
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.domain.models import DubbingProject, DubbingSegment, DEFAULT_VOICE_PROFILE
+from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegment
 from app.media.timing import SegmentTiming, fit_segments_atempo, plan_timing
 from app.translation.prompts import build_condense_payload
 
@@ -173,8 +173,9 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
     """Verify that a 100ms segment (like S0006) is not blown up and does not raise TimingOverflowError."""
     import shutil
     import subprocess
-    from app.orchestration.runner import StudioContext, run_studio_job, save_project
+
     from app.orchestration.manifest import create_job, mark_stage_complete
+    from app.orchestration.runner import StudioContext, run_studio_job, save_project
 
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
@@ -247,7 +248,7 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
     save_project(job_dir, project)
 
     # Initialize manifest and mark prior stages complete
-    from app.orchestration.manifest import load_manifest, save_manifest, JobManifest
+    from app.orchestration.manifest import JobManifest, load_manifest, save_manifest
 
     manifest = JobManifest(
         job_id="test-short",
@@ -312,8 +313,9 @@ async def test_redub_rejects_longer_synthesized_audio(tmp_path: Path):
     """Verify that when re-dubbing produces longer audio, it is rejected and original audio is preserved."""
     import shutil
     import subprocess
-    from app.orchestration.runner import StudioContext, run_studio_job, save_project
+
     from app.orchestration.manifest import JobManifest, mark_stage_complete, save_manifest
+    from app.orchestration.runner import StudioContext, run_studio_job, save_project
 
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:

@@ -861,7 +861,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         # 2. Snapshot (defensively validated on-disk state)
         snapshot_payload = json.dumps({"event": "snapshot", "job_id": job_id, "data": status}, ensure_ascii=False)
         try:
-            self.wfile.write(f"event: snapshot\ndata: {snapshot_payload}\n\n".encode("utf-8"))
+            self.wfile.write(f"event: snapshot\ndata: {snapshot_payload}\n\n".encode())
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             self.studio_app.unsubscribe_events(job_id, q)
@@ -873,7 +873,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     event_data = q.get(timeout=10.0)
                     evt_type = event_data.get("event", "stage_completed")
                     payload = json.dumps(event_data, ensure_ascii=False)
-                    self.wfile.write(f"event: {evt_type}\ndata: {payload}\n\n".encode("utf-8"))
+                    self.wfile.write(f"event: {evt_type}\ndata: {payload}\n\n".encode())
                     self.wfile.flush()
                 except queue.Empty:
                     # Keep-alive comment ping

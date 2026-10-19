@@ -1,7 +1,8 @@
 """CLI entry point for video dubber."""
 
-from app.cli import main
 import sys
+
+from app.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

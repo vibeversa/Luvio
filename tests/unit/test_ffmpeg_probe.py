@@ -1,8 +1,10 @@
-import pytest
-from unittest.mock import patch, MagicMock
 from pathlib import Path
-from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio
+from unittest.mock import MagicMock, patch
+
+import pytest
+
 from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError
+from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio
 from app.models import MediaInfo
 
 

@@ -1,17 +1,19 @@
 import io
-import pytest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
-from app.gemini import GeminiTranslator, _classify_gemini_error
+
+import pytest
+
 from app.errors import (
     AuthenticationError,
-    InvalidModelError,
-    RateLimitError,
-    QuotaExceededError,
     ConnectionError,
-    InvalidAudioError,
     GeminiError,
+    InvalidAudioError,
+    InvalidModelError,
+    QuotaExceededError,
+    RateLimitError,
 )
+from app.gemini import GeminiTranslator, _classify_gemini_error
 
 
 class _FakeBlob:

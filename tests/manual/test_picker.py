@@ -4,8 +4,8 @@ NOTE: This is a manual test script, not intended to be run by pytest.
 Run manually with: python tests/manual/test_picker.py
 """
 
-import threading
 import sys
+import threading
 import traceback
 
 

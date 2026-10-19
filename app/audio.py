@@ -1,6 +1,7 @@
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import AsyncIterator
+
 from app.errors import AudioExtractionError
 
 
@@ -127,7 +128,7 @@ async def iter_pcm_chunks(ffmpeg_path: Path, input_path: Path, chunk_bytes: int)
                     pass
                 try:
                     await asyncio.wait_for(process.wait(), timeout=5.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     try:
                         process.kill()
                     except ProcessLookupError:

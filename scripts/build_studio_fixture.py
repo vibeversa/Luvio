@@ -28,10 +28,10 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 os.environ.setdefault("GOOGLE_API_KEY", "scratch-key")
 
+from app.domain.enums import STAGE_ORDER, SegmentStatus
+from app.domain.models import DubbingProject, DubbingSegment
 from app.orchestration import manifest as v2manifest
 from app.orchestration.runner import save_project
-from app.domain.models import DubbingProject, DubbingSegment
-from app.domain.enums import SegmentStatus, STAGE_ORDER
 
 BASE = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / ".studio-fixture")
 if BASE.exists():

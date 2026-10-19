@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import argparse
 import json
-import time
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 

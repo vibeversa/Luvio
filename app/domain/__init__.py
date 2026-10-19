@@ -2,8 +2,8 @@
 
 from app.domain.enums import PipelineState, SegmentStatus
 from app.domain.models import (
-    PIPELINE_VERSION,
     DEFAULT_VOICE_PROFILE,
+    PIPELINE_VERSION,
     DubbingProject,
     DubbingSegment,
     VoiceProfile,

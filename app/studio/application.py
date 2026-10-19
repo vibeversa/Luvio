@@ -15,12 +15,13 @@ import re
 import shutil
 import stat
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
-from app.config import load_config, SETTABLE_FIELDS
-from app.domain.enums import PipelineState, STAGE_ORDER
+from app.config import SETTABLE_FIELDS, load_config
+from app.domain.enums import STAGE_ORDER, PipelineState
 from app.errors import ConfigurationError
 from app.ffmpeg import find_ffmpeg, probe_media
 from app.orchestration import manifest as v2manifest
@@ -41,13 +42,13 @@ from app.orchestration.rerun import (
     stage_artifact_paths,
 )
 from app.orchestration.runner import (
+    StudioContext,
     default_studio_context,
     load_project,
     prune_stages,
     resolve_voice,
     run_studio_job,
     save_project,
-    StudioContext,
 )
 from app.util.process_manager import CancellationToken, SubprocessManager
 from app.voice import is_generic_voice_request
@@ -130,7 +131,7 @@ class StudioApplication:
         """Alias for close()."""
         self.close()
 
-    def __enter__(self) -> "StudioApplication":
+    def __enter__(self) -> StudioApplication:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -793,9 +794,9 @@ class StudioApplication:
         same rules that guard the CLI also guard the Settings screen.
         """
         from app.config import (
+            SETTABLE_FIELDS,
             load_config,
             serialize_env_value,
-            SETTABLE_FIELDS,
             update_env_file,
         )
 

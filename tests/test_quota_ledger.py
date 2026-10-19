@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from app.orchestration.ledger import QuotaLedger, DEFAULT_TTS_MODEL
+
+from app.orchestration.ledger import DEFAULT_TTS_MODEL, QuotaLedger
 
 
 def test_ledger_written_and_reserved(tmp_path: Path):

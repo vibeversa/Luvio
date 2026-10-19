@@ -1,6 +1,7 @@
 import pytest
-from app.metrics import calculate_rtf, summarize_job, AudioJobResult
-from app.models import TranslationStats, PipelineStage
+
+from app.metrics import AudioJobResult, calculate_rtf, summarize_job
+from app.models import PipelineStage, TranslationStats
 
 
 class TestMetrics:

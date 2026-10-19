@@ -3,19 +3,21 @@ import logging
 import os
 import sys
 import time
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import AsyncIterator, BinaryIO, Optional, Sequence
-from app.keys import ApiKeyPool
-from app.models import TranslationStats
+from typing import BinaryIO, Optional
+
 from app.errors import (
     AuthenticationError,
-    InvalidModelError,
-    RateLimitError,
-    QuotaExceededError,
     ConnectionError,
-    InvalidAudioError,
     GeminiError,
+    InvalidAudioError,
+    InvalidModelError,
+    QuotaExceededError,
+    RateLimitError,
 )
+from app.keys import ApiKeyPool
+from app.models import TranslationStats
 
 logger = logging.getLogger("app.gemini")
 
@@ -91,7 +93,7 @@ class GeminiTranslator:
         input_transcript_parts: list[str] = []
         output_transcript_parts: list[str] = []
 
-        send_error: Optional[BaseException] = None
+        send_error: BaseException | None = None
 
         try:
             async with client.aio.live.connect(model=self.model_name, config=config) as session:
@@ -284,7 +286,7 @@ class GeminiTranslator:
                         )
                         try:
                             await asyncio.wait_for(receiver_task, timeout=drain_timeout)
-                        except asyncio.TimeoutError:
+                        except TimeoutError:
                             _debug(
                                 f"orchestrator: receiver TIMED OUT after {drain_timeout:.1f}s (safety net "
                                 f"triggered — silence detection did not fire) and was CANCELLED — "

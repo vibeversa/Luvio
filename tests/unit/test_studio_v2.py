@@ -15,12 +15,12 @@ from app.domain.models import WordTimestamp
 from app.errors import ConfigurationError
 from app.orchestration import manifest as v2manifest
 from app.orchestration.runner import (
+    StudioContext,
     load_project,
     prune_stages,
     resolve_voice,
     run_studio_job,
     stages_from,
-    StudioContext,
 )
 
 FFMPEG = shutil.which("ffmpeg")

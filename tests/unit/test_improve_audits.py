@@ -7,6 +7,7 @@ import math
 import struct
 import wave
 from pathlib import Path
+
 import pytest
 
 from app.errors import (

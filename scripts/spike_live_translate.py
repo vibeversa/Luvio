@@ -23,14 +23,14 @@ from pathlib import Path
 try:
     from google import genai
     from google.genai.types import (
+        Blob,
+        Content,
+        LiveClientContent,
         LiveConnectConfig,
         MediaResolution,
+        Part,
         PrebuiltVoiceConfig,
         TranslationConfig,
-        LiveClientContent,
-        Content,
-        Part,
-        Blob,
     )
 
     SDK_VERSION = genai.__version__ if hasattr(genai, "__version__") else "unknown"
@@ -194,7 +194,7 @@ async def run_gemini_live_translation(
                                 if hasattr(part, "inline_data") and part.inline_data:
                                     received_pcm.extend(part.inline_data.data)
                                     bytes_received += len(part.inline_data.data)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 print("[WARN] Receive timeout")
 
             # Write received PCM to disk

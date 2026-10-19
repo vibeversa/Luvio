@@ -1,9 +1,9 @@
 """Unit tests for content classification and persona generation."""
 
 from app.content_classifier import (
+    VideoContext,
     classify_content_heuristic,
     context_from_category,
-    VideoContext,
 )
 
 

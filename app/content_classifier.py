@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, Sequence
+from typing import Any
 
 from app.domain.models import VoiceProfile
 from app.keys import ApiKeyPool
@@ -337,6 +338,7 @@ def classify_content_gemini(
     """Classify video content and generate persona via Gemini Flash."""
     from google import genai
     from google.genai import types
+
     from app.errors import is_429_or_quota_error
 
     key_pool = ApiKeyPool.ensure(api_key)

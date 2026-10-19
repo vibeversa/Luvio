@@ -1,5 +1,7 @@
 import json
+
 import pytest
+
 from app.dubbing import DubbingProject, DubbingSegment, load_segments_json
 
 

@@ -50,7 +50,7 @@ class SegmentTiming:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "SegmentTiming":
+    def from_dict(data: dict[str, Any]) -> SegmentTiming:
         return SegmentTiming(
             segment_id=str(data["segment_id"]),
             source_ms=int(data["source_ms"]),
@@ -135,9 +135,8 @@ def fit_segments_atempo(
     When enforce_fit is True, any segment whose target_ms > source_ms is
     speed-adjusted up to max_safe_speedup so it does not collide with the next segment.
     """
-    from app.ffmpeg import _build_atempo_chain
-
     from app.errors import InputMediaError, OutputError
+    from app.ffmpeg import _build_atempo_chain
 
     work_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}

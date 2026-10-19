@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from app.orchestration import manifest as v2manifest
-from app.orchestration.runner import save_project
 from app.domain.enums import STAGE_ORDER, SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment
 from app.errors import ConfigurationError
+from app.orchestration import manifest as v2manifest
+from app.orchestration.runner import save_project
 from app.studio.application import StudioApplication, StudioJobRequest
 from app.studio.server import create_server
 
@@ -552,9 +552,9 @@ class TestCliRerun:
         assert args.from_stage.upper() == "TRANSLATED"
 
     def test_rerun_mode_previews_then_runs(self, tmp_path: Path, capsys, monkeypatch):
+        import app.studio.application as application
         from app.cli import _run_rerun_mode, build_parser
         from app.config import load_config
-        import app.studio.application as application
 
         base_dir, job_dir, _ = _make_job(tmp_path, job_id="cli_rerun")
         calls: list[tuple[str, dict]] = []
@@ -593,9 +593,9 @@ class TestCliRerun:
         assert "Reusing cached stages : Source, Transcribe, Segment" in out
 
     def test_rerun_mode_reports_a_no_op_and_stops(self, tmp_path: Path, monkeypatch):
+        import app.studio.application as application
         from app.cli import _run_rerun_mode, build_parser
         from app.config import load_config
-        import app.studio.application as application
 
         base_dir, _, _ = _make_job(tmp_path, job_id="cli_noop")
         monkeypatch.setattr(

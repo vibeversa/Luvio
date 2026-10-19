@@ -1,5 +1,5 @@
 import json
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from app.domain.models import DubbingProject, DubbingSegment
 from app.orchestration import manifest as v2manifest

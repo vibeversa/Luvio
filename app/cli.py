@@ -1,11 +1,12 @@
-from pathlib import Path
-from typing import NoReturn
 import argparse
 import logging
 import sys
+from pathlib import Path
+from typing import NoReturn
+
 from app.config import load_config
-from app.logging import setup_logging
 from app.ffmpeg import find_ffmpeg, find_ffprobe, probe_media, require_audio
+from app.logging import setup_logging
 from app.progress import ExitCode, format_progress
 
 
@@ -270,23 +271,23 @@ def _short_stage(stage: str) -> str:
 
 def _exit_for_error(e: Exception) -> NoReturn:
     from app.errors import (
+        AudioExtractionError,
+        AuthenticationError,
         ConfigurationError,
-        InputMediaError,
+        ConnectionError,
         DurationExceededError,
         FFmpegError,
         FFmpegNotFoundError,
-        ProbeError,
-        AudioExtractionError,
-        MuxError,
         GeminiError,
-        AuthenticationError,
-        InvalidModelError,
-        RateLimitError,
-        QuotaExceededError,
-        SessionError,
-        ConnectionError,
+        InputMediaError,
         InvalidAudioError,
+        InvalidModelError,
+        MuxError,
         OutputError,
+        ProbeError,
+        QuotaExceededError,
+        RateLimitError,
+        SessionError,
         TimingOverflowError,
     )
 

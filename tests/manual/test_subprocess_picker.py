@@ -4,9 +4,9 @@ NOTE: This is a manual test script, not intended to be run by pytest.
 Run manually with: python tests/manual/test_subprocess_picker.py
 """
 
+import json
 import subprocess
 import sys
-import json
 
 
 def pick_file_subprocess():

@@ -10,17 +10,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import wave
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from app.domain.models import DubbingSegment, VoiceProfile
 from app.errors import GeminiError, OutputError
 from app.keys import ApiKeyPool
 from app.providers.retry import execute_with_retry
 from app.tts.prompts import build_tts_prompt
-
-import threading
 
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 

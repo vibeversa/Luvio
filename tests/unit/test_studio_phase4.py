@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -23,9 +24,6 @@ from app.orchestration import manifest as v2manifest
 from app.orchestration.runner import run_studio_job
 from app.studio.application import StudioApplication
 from app.tts.chunking import TTSChunk, plan_chunks
-
-
-import wave
 
 
 def _make_valid_wav(path: Path) -> Path:
@@ -362,6 +360,7 @@ class TestStudioPhase4:
 
 import threading
 import urllib.request
+
 from app.studio.server import create_server
 
 

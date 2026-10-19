@@ -17,7 +17,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-
 PIPELINE_VERSION = "segment-v1"
 
 VALID_STATUSES = {
@@ -62,7 +61,7 @@ class DubbingSegment:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "DubbingSegment":
+    def from_dict(data: dict[str, Any]) -> DubbingSegment:
         return DubbingSegment(
             id=str(data["id"]),
             source_start=float(data["source_start"]),
@@ -111,7 +110,7 @@ class DubbingProject:
         }
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "DubbingProject":
+    def from_dict(data: dict[str, Any]) -> DubbingProject:
         return DubbingProject(
             project_id=str(data["project_id"]),
             source_media=str(data.get("source_media", "")),

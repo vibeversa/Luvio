@@ -11,9 +11,8 @@ benchmarked against 3.1 Flash TTS first (service gates it behind
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
-
-from typing import Sequence
 
 from app.domain.models import DubbingSegment, VoiceProfile
 from app.errors import GeminiError, OutputError

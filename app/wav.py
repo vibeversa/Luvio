@@ -1,6 +1,7 @@
 import struct
 from pathlib import Path
 from typing import BinaryIO
+
 from app.errors import OutputError
 
 

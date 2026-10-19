@@ -32,7 +32,7 @@ class WordTimestamp:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "WordTimestamp":
+    def from_dict(data: dict[str, Any]) -> WordTimestamp:
         return WordTimestamp(
             word=str(data["word"]),
             start_ms=int(data["start_ms"]),
@@ -85,7 +85,7 @@ class DubbingSegment:
         return d
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "DubbingSegment":
+    def from_dict(data: dict[str, Any]) -> DubbingSegment:
         return DubbingSegment(
             id=str(data["id"]),
             start_ms=int(data["start_ms"]),
@@ -121,7 +121,7 @@ class VoiceProfile:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "VoiceProfile":
+    def from_dict(data: dict[str, Any]) -> VoiceProfile:
         return VoiceProfile(
             id=str(data["id"]),
             model=str(data.get("model", "")),
@@ -224,7 +224,7 @@ class DubbingProject:
         }
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "DubbingProject":
+    def from_dict(data: dict[str, Any]) -> DubbingProject:
         models = data.get("models_used", {}) if isinstance(data, dict) else {}
         return DubbingProject(
             project_id=str(data["project_id"]),

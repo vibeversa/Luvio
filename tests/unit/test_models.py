@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.models import MediaInfo, PipelineStage, StreamStats, TranslationStats, JobResult
+from app.models import JobResult, MediaInfo, PipelineStage, StreamStats, TranslationStats
 
 
 class TestMediaInfo:

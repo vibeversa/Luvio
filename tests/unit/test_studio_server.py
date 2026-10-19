@@ -1,10 +1,11 @@
 import json
 import threading
-import urllib.request
 import urllib.error
-import pytest
+import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from app.orchestration import manifest as v2manifest
 from app.studio.application import StudioApplication

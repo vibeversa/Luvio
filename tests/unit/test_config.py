@@ -176,6 +176,7 @@ class TestAppConfigDefaults:
         """import app.config should not write into os.environ."""
         import importlib
         import os
+
         import app.config
 
         monkeypatch.delenv("SOME_TEST_ENV_VAR", raising=False)

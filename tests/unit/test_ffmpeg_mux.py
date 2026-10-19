@@ -1,9 +1,11 @@
-import pytest
 import tempfile
-from unittest.mock import patch, Mock
 from pathlib import Path
-from app.ffmpeg import mux_video_and_audio, verify_output_media, atomic_replace
+from unittest.mock import Mock, patch
+
+import pytest
+
 from app.errors import InputMediaError, MuxError
+from app.ffmpeg import atomic_replace, mux_video_and_audio, verify_output_media
 from app.models import MediaInfo
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+
 import pytest
 
 from app.errors import AuthenticationError

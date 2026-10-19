@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 import struct
 import wave
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 from app.domain.models import (
     DEFAULT_FEMALE_VOICE_PROFILE,
@@ -292,6 +292,7 @@ def detect_speaker_voice_gemini(
     """Detect voice characteristics using Gemini multimodal audio analysis."""
     from google import genai
     from google.genai import types
+
     from app.errors import is_429_or_quota_error
 
     key_pool = ApiKeyPool.ensure(api_key)

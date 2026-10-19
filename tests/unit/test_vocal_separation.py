@@ -47,6 +47,7 @@ def test_demucs_separate_run_tracked_success(tmp_path: Path):
     import subprocess
     import sys
     from unittest.mock import patch
+
     from app.util.process_manager import SubprocessManager
 
     in_wav = tmp_path / "in.wav"
@@ -97,6 +98,7 @@ def test_demucs_separate_run_tracked_failure(tmp_path: Path):
     import inspect
     import subprocess
     from unittest.mock import patch
+
     from app.util.process_manager import SubprocessManager
 
     in_wav = tmp_path / "in.wav"

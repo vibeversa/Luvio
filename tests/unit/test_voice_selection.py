@@ -20,9 +20,9 @@ from app.domain.enums import SegmentStatus
 from app.domain.models import VoiceProfile, WordTimestamp
 from app.orchestration import manifest as v2manifest
 from app.orchestration.runner import (
+    StudioContext,
     is_voice_pinned,
     run_studio_job,
-    StudioContext,
 )
 from app.voice import is_generic_voice_request, resolve_voice
 
@@ -165,7 +165,7 @@ def _make_source(path: Path) -> Path:
 
 async def _run(
     tmp_path: Path, monkeypatch, *, voice, voice_pinned, job_id
-) -> tuple[RecordingTTS, "v2manifest.JobManifest"]:
+) -> tuple[RecordingTTS, v2manifest.JobManifest]:
     """Run the pipeline to completion with a detection that always says Charon."""
     detected = resolve_voice("fa-male-01")
     monkeypatch.setattr(

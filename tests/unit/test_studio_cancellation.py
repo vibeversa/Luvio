@@ -247,6 +247,7 @@ class TestStudioApplicationCancellation:
         """
         import threading
         from unittest.mock import patch
+
         from app.media.extract import extract_source_audio
 
         app = StudioApplication(base_dir=tmp_path)

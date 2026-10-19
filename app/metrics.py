@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Dict
-from app.models import TranslationStats, PipelineStage
+
+from app.models import PipelineStage, TranslationStats
 
 
 @dataclass
@@ -28,7 +29,7 @@ def calculate_rtf(input_duration_seconds: float, processing_seconds: float) -> f
     return processing_seconds / input_duration_seconds
 
 
-def summarize_job(result: AudioJobResult, wall_clock_seconds: float) -> Dict[str, Any]:
+def summarize_job(result: AudioJobResult, wall_clock_seconds: float) -> dict[str, Any]:
     """
     Summarize job metrics.
 
