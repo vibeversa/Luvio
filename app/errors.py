@@ -31,6 +31,32 @@ class InputMediaError(ApplicationError):
         super().__init__(message, code="INPUT_MEDIA_ERROR")
 
 
+class YtDlpNotFoundError(InputMediaError):
+    """yt-dlp executable not found in PATH."""
+
+    def __init__(
+        self,
+        message: str = "yt-dlp not found on PATH. Please install yt-dlp and ensure it is in your system PATH.",
+    ) -> None:
+        super().__init__(message)
+        self.code = "YTDLP_NOT_FOUND"
+
+
+class UrlValidationError(InputMediaError):
+    """Source URL failed validation."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.code = "INVALID_URL"
+
+
+class MediaDownloadError(ApplicationError):
+    """Failed to download source media from URL."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="DOWNLOAD_ERROR")
+
+
 class DurationExceededError(ApplicationError):
     """Media duration exceeds configured maximum."""
 
