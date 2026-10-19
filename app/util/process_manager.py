@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from typing import Any
 
 logger = logging.getLogger("app.util.process_manager")
@@ -65,9 +66,57 @@ class CancellationToken:
 
 DEFAULT_SUBPROCESS_TIMEOUT: float = 3600.0  # 1 hour default safety net
 
+SENSITIVE_CLI_FLAGS: frozenset[str] = frozenset(
+    {
+        "--api-key",
+        "--token",
+        "--password",
+        "--username",
+        "--video-password",
+        "--ap-password",
+        "--ap-username",
+        "--cookies",
+        "--cookies-from-browser",
+        "--header",
+        "--add-header",
+        "--proxy",
+    }
+)
+
+
+def redact_cmd(cmd: Sequence[str]) -> list[str]:
+    """Redact sensitive CLI flags from command arguments.
+
+    Only flags matching the explicit sensitive flags allowlist are masked,
+    in both '--flag value' and '--flag=value' forms.
+    Returns a new list without mutating the input.
+    """
+    redacted: list[str] = []
+    skip_next = False
+    for i, arg in enumerate(cmd):
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in SENSITIVE_CLI_FLAGS:
+            redacted.append(arg)
+            if i + 1 < len(cmd):
+                redacted.append("***")
+                skip_next = True
+        elif "=" in arg and arg.startswith("--"):
+            flag, _ = arg.split("=", 1)
+            if flag in SENSITIVE_CLI_FLAGS:
+                redacted.append(f"{flag}=***")
+            else:
+                redacted.append(arg)
+        else:
+            redacted.append(arg)
+    return redacted
+
 
 class SubprocessManager:
     """Thread-safe registry of running subprocess.Popen instances by job_id."""
+
+    redact_cmd = staticmethod(redact_cmd)
 
     _active_procs: dict[str, set[subprocess.Popen[Any]]] = collections.defaultdict(set)
     _lock = threading.Lock()
@@ -183,6 +232,8 @@ class SubprocessManager:
         start_time = time.monotonic()
         deadline = (start_time + effective_timeout) if effective_timeout is not None else None
 
+        redacted_cmd = redact_cmd(cmd)
+
         proc = subprocess.Popen(
             cmd,
             stdout=stdout,
@@ -221,7 +272,8 @@ class SubprocessManager:
                         out, err = proc.communicate(timeout=1.0)
                     except Exception:
                         out, err = ("", "")
-                    raise subprocess.TimeoutExpired(cmd, effective_timeout, output=out, stderr=err)
+                    timeout_val = effective_timeout if effective_timeout is not None else 0.0
+                    raise subprocess.TimeoutExpired(redacted_cmd, timeout_val, output=out, stderr=err)
 
                 if deadline is not None:
                     step_timeout = min(0.25, max(0.01, deadline - now))
@@ -238,9 +290,9 @@ class SubprocessManager:
                 raise JobCancelledError("Subprocess aborted by job cancellation")
 
             retcode = proc.returncode if proc.returncode is not None else (proc.poll() or 0)
-            res = subprocess.CompletedProcess(cmd, retcode, stdout=out, stderr=err)
+            res = subprocess.CompletedProcess(redacted_cmd, retcode, stdout=out, stderr=err)
             if check and retcode != 0:
-                raise subprocess.CalledProcessError(retcode, cmd, output=out, stderr=err)
+                raise subprocess.CalledProcessError(retcode, redacted_cmd, output=out, stderr=err)
             return res
         finally:
             if job_id:

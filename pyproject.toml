@@ -84,10 +84,6 @@ ignore_errors = true
 module = "app.tts.providers.gemini_live"
 ignore_errors = true
 
-# Baseline override: app.util.process_manager (to be removed over time)
-[[tool.mypy.overrides]]
-module = "app.util.process_manager"
-ignore_errors = true
 
 # Baseline override: app.voice (to be removed over time)
 [[tool.mypy.overrides]]
