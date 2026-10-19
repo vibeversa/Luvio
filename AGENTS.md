@@ -395,7 +395,9 @@ its wiring).
 
 ## Code style
 
-- Python project following standard conventions. No explicit linter/formatter config file exists (no `.flake8`, `.prettierrc`, `ruff.toml`, etc.).
+- Linter and formatter: configured via `.ruff.toml` (`line-length = 120`, `target-version = "py311"`, selected rules: `E, F, W, I, UP`, ignoring `E501`). Format with `ruff format .` and check with `ruff check .`.
+- Type checking: configured via `[tool.mypy]` in `pyproject.toml` (`python_version = "3.11"`). Modules in `app/` with pre-existing typing gaps are tracked as baseline overrides (`[[tool.mypy.overrides]]` with `ignore_errors = true`) to be resolved incrementally over time. Check with `mypy app/`.
+- Repository formatting commits are recorded in `.git-blame-ignore-revs`. Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to make `git blame` ignore bulk style revisions.
 - Use `pytest` for tests; `pytest-asyncio` with `asyncio_mode = "auto"` is configured, so async tests need no explicit decorator for async test functions.
 - Test file naming convention: `test_*.py`.
 - Package layout: `app/` contains all application modules; `app/domain/`, `app/tts/`, `app/alignment/`, `app/transcription/`, `app/translation/`, `app/quality/`, `app/media/`, `app/orchestration/`, `app/studio/` are subpackages.
@@ -403,7 +405,11 @@ its wiring).
 ## PR / commit instructions
 
 - No formal PR template or branch convention documented yet.
-- Always run `pytest` before committing to confirm the suite is green.
+- Required pre-commit checks (confirm all are clean before committing):
+  - `ruff check .`
+  - `ruff format --check .`
+  - `mypy app/`
+  - `pytest -m "not integration"`
 
 ## Security considerations
 
