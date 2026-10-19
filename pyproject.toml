@@ -58,10 +58,6 @@ ignore_errors = true
 module = "app.orchestration.runner"
 ignore_errors = true
 
-# Baseline override: app.providers.retry (to be removed over time)
-[[tool.mypy.overrides]]
-module = "app.providers.retry"
-ignore_errors = true
 
 # Baseline override: app.studio.application (to be removed over time)
 [[tool.mypy.overrides]]
