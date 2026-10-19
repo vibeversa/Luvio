@@ -12,8 +12,6 @@ import logging
 import mimetypes
 import queue
 import re
-import subprocess
-import sys
 import threading
 import urllib.parse
 from http import HTTPStatus
@@ -130,98 +128,18 @@ def unique_upload_path(upload_dir: Path, filename: str) -> Path:
         counter += 1
 
 
-# Timeout (seconds) for the native OS file dialog. The dialog blocks the
-# handler thread while the user picks a file, so keep it bounded instead of
-# hanging the request forever.
+# Timeout (seconds) for the native OS file dialog.
 PICK_FILE_TIMEOUT_S = 120
-
-_PICKER_SUBPROCESS_CODE = """
-import json
-try:
-    import tkinter as tk
-    from tkinter import filedialog
-    root = tk.Tk()
-    try:
-        root.withdraw()
-        try:
-            root.wm_attributes("-topmost", 1)
-        except Exception:
-            pass
-        try:
-            root.update()
-        except Exception:
-            pass
-        file_path = filedialog.askopenfilename(
-            title="Select Video File for Dubbing",
-            filetypes=[
-                ("Video files", "*.mp4 *.mkv *.mov *.avi *.webm *.ts"),
-                ("All files", "*.*"),
-            ],
-        )
-        print(json.dumps({"path": file_path if file_path else None}))
-    finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
-except Exception as e:
-    print(json.dumps({"path": None, "error": str(e)}))
-"""
 
 
 def pick_file_dialog_detailed(timeout: int = PICK_FILE_TIMEOUT_S) -> tuple[str | None, str | None]:
-    """Open native OS file picker in a helper subprocess.
-
-    Tkinter must run on a process main thread; calling ``tk.Tk()`` directly
-    from a ``ThreadingHTTPServer`` worker thread hangs or raises on Windows.
-    Running it in a short-lived subprocess isolates the event loop.
-
-    Returns ``(path, error)`` where ``path`` is the selected file (or None
-    when the user cancelled) and ``error`` is a human-readable message when
-    the dialog itself could not be shown.
-    """
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _PICKER_SUBPROCESS_CODE],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"File dialog timed out after {timeout}s (no file selected)"
-    except Exception as exc:
-        logger.warning("File picker subprocess failed: %s", exc)
-        return None, f"Could not launch file picker: {exc}"
-
-    stdout = (proc.stdout or "").strip()
-    if stdout:
-        try:
-            last_line = [ln for ln in stdout.splitlines() if ln.strip()][-1]
-            data = json.loads(last_line)
-        except Exception as exc:
-            logger.warning("File picker returned unparseable output: %s", exc)
-            return None, f"File picker returned unreadable output: {exc}"
-        if data.get("error"):
-            logger.warning("File picker dialog failed: %s", data["error"])
-            return None, str(data["error"])
-        picked = data.get("path")
-        return (picked if picked else None), None
-
-    stderr = (proc.stderr or "").strip()
-    detail = stderr[-500:] if stderr else f"picker exited with code {proc.returncode}"
-    logger.warning("File picker produced no output: %s", detail)
-    return None, f"Could not open file picker ({detail})"
+    """Open native OS file picker in a helper subprocess (delegates to StudioApplication)."""
+    return StudioApplication.pick_file_dialog_detailed(timeout=timeout)
 
 
 def pick_file_dialog() -> str | None:
-    """Open native OS file picker via Tkinter in a helper subprocess.
-
-    Kept for backwards compatibility; returns the selected path or None when
-    the user cancels or the dialog is unavailable. Use
-    :func:`pick_file_dialog_detailed` when the caller needs the error reason.
-    """
-    selected, _ = pick_file_dialog_detailed()
-    return selected
+    """Open native OS file picker via Tkinter in a helper subprocess."""
+    return StudioApplication.pick_file_dialog()
 
 
 class StudioRequestHandler(SimpleHTTPRequestHandler):
@@ -242,8 +160,16 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _send_error_json(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
-        self._send_json({"error": message, "status": status}, status=status)
+    def _send_error_json(
+        self,
+        message: str,
+        status: int = HTTPStatus.BAD_REQUEST,
+        code: str | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"error": message, "status": int(status)}
+        if code:
+            payload["code"] = code
+        self._send_json(payload, status=status)
 
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", 0))
@@ -485,12 +411,27 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 input_path = body.get("input_path")
-                if not input_path:
-                    self._send_error_json("Missing 'input_path' in request body")
+                source_url = body.get("source_url")
+
+                if not input_path and not source_url:
+                    self._send_error_json(
+                        "Must provide exactly one of 'input_path' or 'source_url'",
+                        status=HTTPStatus.BAD_REQUEST,
+                        code="missing_source",
+                    )
+                    return
+
+                if input_path and source_url:
+                    self._send_error_json(
+                        "Cannot provide both 'input_path' and 'source_url'",
+                        status=HTTPStatus.BAD_REQUEST,
+                        code="conflicting_sources",
+                    )
                     return
 
                 req = StudioJobRequest(
                     input_path=input_path,
+                    source_url=source_url,
                     output_path=body.get("output_path"),
                     job_id=body.get("job_id"),
                     source_language=body.get("source_language", "auto"),
@@ -514,7 +455,12 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"status": "started", "job": status}, status=HTTPStatus.ACCEPTED)
             except Exception as exc:
                 logger.exception("Failed to start job: %s", exc)
-                self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                code = getattr(exc, "code", "start_job_failed")
+                if isinstance(code, str):
+                    code = code.lower()
+                raw_msg = str(exc)
+                msg = self.studio_app.scrub_text(raw_msg) if hasattr(self.studio_app, "scrub_text") else raw_msg
+                self._send_error_json(msg, status=HTTPStatus.BAD_REQUEST, code=code)
             return
 
         if path.startswith("/api/jobs/"):

@@ -532,3 +532,98 @@ class TestSanitizeJobId:
 
         with pytest.raises(ConfigurationError):
             sanitize_job_id(bad)
+
+
+class TestStudioServerSourceUrl:
+    """Test POST /api/jobs source_url acceptance, mutual exclusion, error codes, and scrubbing."""
+
+    def test_accepted_source_url_returns_202_promptly(self, studio_server):
+        base_url, app, _ = studio_server
+        mock_status = {"job_id": "youtube_test123", "status": "SOURCE_READY", "source_url": "https://example.com/v1"}
+        with patch.object(app, "start_job", return_value=mock_status) as mock_start:
+            req = urllib.request.Request(
+                f"{base_url}/api/jobs",
+                data=json.dumps({"source_url": "https://example.com/watch?v=test123"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 202
+                body = json.loads(resp.read().decode("utf-8"))
+                assert body["status"] == "started"
+                assert body["job"]["job_id"] == "youtube_test123"
+            mock_start.assert_called_once()
+            called_req = mock_start.call_args[0][0]
+            assert called_req.source_url == "https://example.com/watch?v=test123"
+            assert called_req.input_path is None
+
+    def test_both_sources_given_returns_400_with_code(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs",
+            data=json.dumps(
+                {
+                    "input_path": "video.mp4",
+                    "source_url": "https://example.com/video.mp4",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+        body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert body["code"] == "conflicting_sources"
+        assert body["status"] == 400
+        assert "Cannot provide both" in body["error"]
+
+    def test_neither_source_given_returns_400_with_code(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs",
+            data=json.dumps({}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+        body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert body["code"] == "missing_source"
+        assert body["status"] == 400
+        assert "Must provide exactly one" in body["error"]
+
+    def test_invalid_url_returns_400_with_code(self, studio_server):
+        base_url, _, _ = studio_server
+        req = urllib.request.Request(
+            f"{base_url}/api/jobs",
+            data=json.dumps({"source_url": "http://localhost/watch?v=test123"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 400
+        body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert body["code"] == "invalid_url"
+        assert body["status"] == 400
+        assert "localhost" in body["error"]
+
+    def test_start_job_error_is_scrubbed_in_response(self, studio_server):
+        base_url, app, _ = studio_server
+        sensitive_msg = "Error reaching https://video.googlevideo.com/videoplayback?expire=123&token=SECRET_LEAK&v=test"
+        with patch.object(app, "start_job", side_effect=RuntimeError(sensitive_msg)):
+            req = urllib.request.Request(
+                f"{base_url}/api/jobs",
+                data=json.dumps({"source_url": "https://example.com/watch?v=test"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req)
+            assert exc_info.value.code == 400
+            body = json.loads(exc_info.value.read().decode("utf-8"))
+            assert body["status"] == 400
+            assert "SECRET_LEAK" not in body["error"]
+            assert "token=***" in body["error"]

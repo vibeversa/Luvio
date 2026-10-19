@@ -170,6 +170,27 @@ class StudioApplication:
             runner=runner or self.downloader_runner,
         )
 
+    @staticmethod
+    def pick_file_dialog_detailed(timeout: int = 120) -> tuple[str | None, str | None]:
+        """Open native OS file picker in a helper subprocess (delegates to app.studio.dialog)."""
+        from app.studio.dialog import pick_file_dialog_detailed
+
+        return pick_file_dialog_detailed(timeout=timeout)
+
+    @staticmethod
+    def pick_file_dialog() -> str | None:
+        """Open native OS file picker via Tkinter in a helper subprocess."""
+        from app.studio.dialog import pick_file_dialog
+
+        return pick_file_dialog()
+
+    @staticmethod
+    def scrub_text(text: str) -> str:
+        """Scrub sensitive URLs and tokens from text."""
+        from app.media.download import scrub_text
+
+        return scrub_text(text)
+
     def _on_manifest_stage_transition(self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest) -> None:
         job_id = manifest.job_id
         is_failure = stage == "FAILED"
@@ -978,12 +999,12 @@ class StudioApplication:
 
     def start_job(self, req: StudioJobRequest) -> dict[str, Any]:
         """Start a job asynchronously in the background. Returns current status."""
+        base_dir, job_id, ctx = self._build_context(req)
+
         # Checked before the coroutine exists, so an unset loop does not leak an
         # un-awaited coroutine (and the warning that comes with it).
         if self.loop is None:
             raise RuntimeError("Event loop not set on StudioApplication. Call set_loop() first.")
-
-        base_dir, job_id, ctx = self._build_context(req)
 
         # Check if already running
         existing = self._active_tasks.get(job_id)
