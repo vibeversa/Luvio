@@ -162,8 +162,8 @@ git checkout master
        `--api-key`, `--token`, `--password`, `--username`, `--video-password`, `--cookies`, `--cookies-from-browser`, `--header`, `--add-header`, `--proxy`, `--ap-password`, `--ap-username`.
      - Update `CompletedProcess(redacted_cmd, ...)` so `result.args` cannot leak raw secrets.
      - Sanitize debug logging of process stdout/stderr to truncate or mask query parameters containing auth signatures.
-  4. *Update the 5 Affected Tests*:
-     - Update `test_provider_retry.py` and the 4 provider fallback tests in `test_model_fallbacks.py` to account for transient retries on 503.
+  4. *Update Affected Tests*:
+     - Verify existing tests in `test_provider_retry.py` and `test_model_fallbacks.py` (Note: the measured number of affected existing tests was zero because `tests/conftest.py` disabled transient retries for legacy tests via `zero_transient_retries_for_existing_suite`).
 - **Files to Modify**:
   - `app/errors.py`: Structured `is_auth_error` and `is_transient_error`.
   - `app/keys.py`: `ApiKeyPool.invalidate_key`, `has_keys`, explicit empty-pool errors.
@@ -173,7 +173,7 @@ git checkout master
   - `tests/unit/test_keys_invalidation.py`: Eviction, wraparound, empty pool behavior, thread-safety.
   - `tests/unit/test_retry_transient_backoff.py`: 5-retry global budget cap, 2-retry model cap, injectable sleep, false-positive protection (numbers like "401" in text ignored), 403 non-eviction.
   - `tests/unit/test_process_manager_redaction.py`: Masking allowlist flags, `CompletedProcess.args` safety, and verification that existing FFmpeg/Demucs commands remain unaltered.
-  - Update the 5 existing tests in `test_provider_retry.py` and `test_model_fallbacks.py`.
+  - Verify existing tests in `test_provider_retry.py` and `test_model_fallbacks.py` pass without modification (0 tests affected).
 - **AGENTS.md Updates**:
   - Document key eviction policies and transient retry budget in Architecture Guidelines.
 - **Acceptance Criteria**:

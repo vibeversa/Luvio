@@ -6,8 +6,8 @@
 - **CLI**: `app/cli.py` parses `--input/-i` and `--output/-o`. `main()` checks `args.input.exists()`, probes with `probe_media(args.input)`, enforces `media_info.duration_seconds <= config.max_duration_seconds`, and invokes `_run_studio_mode`. `_run_studio_mode` creates `StudioJobRequest(input_path=args.input, output_path=args.output, ...)` and executes `app.run_job_sync(req)`.
 - **Studio Web Server**: `app/studio/server.py` handles:
   - `POST /api/upload`: streams raw file bytes into `<base_dir>/uploads/<sanitized_name>` via `unique_upload_path` and returns `{"path": ..., "filename": ..., "size": ...}`.
-  - `POST /api/pick-file`: executes native file picker dialog in an isolated helper subprocess via `pick_file_dialog_detailed`.
-  - `POST /api/jobs`: reads JSON body requiring `input_path`, constructs `StudioJobRequest(input_path=input_path, ...)`, and calls `self.studio_app.start_job(req)` returning HTTP 202 Accepted.
+  - Native file picker: `pick_file_dialog_detailed` executes native file picker dialog in an isolated helper subprocess via Tkinter (Python module helper, no HTTP route; moved to `app/studio/dialog.py`).
+  - `POST /api/jobs`: reads JSON body requiring `input_path` or `source_url`, constructs `StudioJobRequest(...)`, and calls `self.studio_app.start_job(req)` returning HTTP 202 Accepted.
 - **StudioApplication**: `start_job` calls `_build_context(req)`, checks that `input_path` exists, creates a `CancellationToken`, sets up `default_studio_context`, creates background task running `_run_job_wrapper`, and polls `get_status` up to 10s for the manifest to appear. `run_job_sync` is a synchronous runner wrapper using `asyncio.run(self.run_job_async(req))`.
 - **Runner (`run_studio_job` in `app/orchestration/runner.py`)**: loads or creates the manifest via `v2manifest.create_job(Path(base_dir), job_id=job_id, input_path=ctx.input_path, ...)`. Validates `manifest.input_sha256 == sha256_file(ctx.input_path)` when resuming. First pipeline stage `h_source_ready` validates source via `validate_source(ctx.input_path)` and extracts audio.
 - **File location**: Uploads live in `<base_dir>/uploads/<filename>`.
@@ -63,6 +63,7 @@
   - Bad input (e.g., invalid URL, missing `yt-dlp` binary, input not found, duration exceeded, `InputMediaError`): `ExitCode.INPUT_ERROR` (20).
   - Failed run (download failure during job run, tool crash, unexpected error): `ExitCode.INTERNAL_ERROR` (60).
   - CLI flag/syntax errors: `ExitCode.CLI_USAGE_ERROR` (2).
+- yt-dlp exit codes: `download_media_url` only distinguishes `0` (success) from non-zero (`!= 0`, raises `MediaDownloadError` with scrubbed stderr). The application does not depend on specific non-zero exit codes (such as 100 or 101).
 
 ### 1.7 `probe_media`
 - Signature: `probe_media(path: Path) -> MediaInfo` (`app/media/probe.py` and `app/ffmpeg.py`).
@@ -71,17 +72,16 @@
 
 ### 1.8 `yt-dlp` binary and flags
 - `yt-dlp` is NOT installed on PATH in this environment (`shutil.which("yt-dlp")` returns `None`).
-- Status of yt-dlp flags:
+- Flags built by `build_ytdlp_command`:
   - `--ignore-config`: unverified (binary not installed)
   - `--no-playlist`: unverified (binary not installed)
-  - `--merge-output-format`: unverified (binary not installed)
-  - `-f`: unverified (binary not installed)
-  - `-o`: unverified (binary not installed)
-  - `--no-warnings`: unverified (binary not installed)
+  - `--merge-output-format mp4`: unverified (binary not installed)
+  - `-f bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b`: unverified (binary not installed)
   - `--restrict-filenames`: unverified (binary not installed)
-  - `--newline`: unverified (binary not installed)
-  - `--no-progress`: unverified (binary not installed)
+  - `--no-warnings`: unverified (binary not installed)
+  - `-o`: unverified (binary not installed)
   - `--`: unverified (binary not installed)
+  (Flags like `--retries 3`, `--socket-timeout 30`, `--newline`, and `--no-progress` are NOT in `build_ytdlp_command`).
 
 ### 1.9 ApiKeyPool lifetime in Studio (Report Only)
 - In `app/studio/application.py`, `_build_context()` calls `default_studio_context(api_key=active_keys, ...)`.
