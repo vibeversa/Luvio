@@ -1,4 +1,5 @@
 """Persistent daily quota ledger (.dub/quota/YYYY-MM-DD.json)."""
+
 from __future__ import annotations
 
 from datetime import date
@@ -51,11 +52,7 @@ class QuotaLedger:
                     "reserved_for_retry": self.reserved_for_retry,
                     "available_for_plan": self.available_for_plan(),
                 },
-                **{
-                    m: {"used": count}
-                    for m, count in self.model_usage.items()
-                    if m != DEFAULT_TTS_MODEL
-                },
+                **{m: {"used": count} for m, count in self.model_usage.items() if m != DEFAULT_TTS_MODEL},
             },
         }
         tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.tmp")

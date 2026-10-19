@@ -4,8 +4,13 @@ from contextlib import asynccontextmanager
 from unittest.mock import patch
 from app.gemini import GeminiTranslator, _classify_gemini_error
 from app.errors import (
-    AuthenticationError, InvalidModelError, RateLimitError,
-    QuotaExceededError, ConnectionError, InvalidAudioError, GeminiError,
+    AuthenticationError,
+    InvalidModelError,
+    RateLimitError,
+    QuotaExceededError,
+    ConnectionError,
+    InvalidAudioError,
+    GeminiError,
 )
 
 
@@ -65,6 +70,7 @@ class _FakeSession:
 
     async def receive(self):
         import asyncio as _asyncio
+
         for chunk in self.audio_chunks:
             await _asyncio.sleep(0.01)  # let sender finish first (real net is slower)
             yield _FakeResponse(_FakeServerContent(audio=chunk))
@@ -96,7 +102,8 @@ def _patch_genai(monkeypatch, audio_chunks: list[bytes]):
 
     fake_genai = type("G", (), {"Client": staticmethod(_client_factory)})()
     monkeypatch.setattr(
-        GeminiTranslator, "_import_genai",
+        GeminiTranslator,
+        "_import_genai",
         staticmethod(lambda: (fake_genai, _FakeTypes)),
     )
     return session

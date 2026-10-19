@@ -19,7 +19,9 @@ from typing import Any
 logger = logging.getLogger("app.util.process_manager")
 
 current_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_job_id", default=None)
-current_cancel_token: contextvars.ContextVar[CancellationToken | None] = contextvars.ContextVar("current_cancel_token", default=None)
+current_cancel_token: contextvars.ContextVar[CancellationToken | None] = contextvars.ContextVar(
+    "current_cancel_token", default=None
+)
 
 
 class JobCancelledError(RuntimeError):

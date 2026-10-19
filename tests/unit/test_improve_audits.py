@@ -1,4 +1,5 @@
 """Tests verifying the architectural and bug improvements from improve.md."""
+
 from __future__ import annotations
 
 import json
@@ -145,17 +146,7 @@ class TestImprovementAudits:
         assert is_stage_complete(job_dir, "SOURCE_READY") is False
 
     def test_bug9_words_from_response_rejects_fabricated_timestamps(self):
-        payload = {
-            "candidates": [
-                {
-                    "content": {
-                        "parts": [
-                            {"text": "Hello world without timestamps."}
-                        ]
-                    }
-                }
-            ]
-        }
+        payload = {"candidates": [{"content": {"parts": [{"text": "Hello world without timestamps."}]}}]}
         with pytest.raises(TranscriptionTimingError):
             words_from_response(payload)
 

@@ -91,10 +91,23 @@ def test_parser_resolves_documented_defaults_for_a_new_job():
 
 def test_parser_aliases():
     args = build_parser().parse_args(
-        ["--input", "a.mp4", "--output", "b.mp4",
-         "--source-language", "en-US", "--target-language", "fa-IR",
-         "--tts-strategy", "quality", "--voice", "narrator",
-         "--resume", "--force-stage", "TRANSLATED"]
+        [
+            "--input",
+            "a.mp4",
+            "--output",
+            "b.mp4",
+            "--source-language",
+            "en-US",
+            "--target-language",
+            "fa-IR",
+            "--tts-strategy",
+            "quality",
+            "--voice",
+            "narrator",
+            "--resume",
+            "--force-stage",
+            "TRANSLATED",
+        ]
     )
     assert args.source_lang == "en-US" and args.target_lang == "fa-IR"
     assert args.tts_strategy == "quality" and args.voice == "narrator"
@@ -188,12 +201,31 @@ class FakeTargetSTT:
 
 def _make_source(path: Path) -> Path:
     r = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-         "-shortest", "-y", str(path)],
-        capture_output=True, text=True,
+        [
+            FFMPEG,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-y",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stderr
     return path
@@ -230,8 +262,17 @@ async def test_studio_end_to_end_with_resume(tmp_path: Path):
 
     manifest = v2manifest.load_manifest(base / "jobs" / "e2e")
     assert "COMPLETED" in manifest.completed_stages
-    for stage in ("SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED",
-                  "TTS_PARTIAL", "ALIGNED", "TIMED", "MIXED", "RENDERED"):
+    for stage in (
+        "SOURCE_READY",
+        "TRANSCRIBED",
+        "SEGMENTED",
+        "TRANSLATED",
+        "TTS_PARTIAL",
+        "ALIGNED",
+        "TIMED",
+        "MIXED",
+        "RENDERED",
+    ):
         assert stage in manifest.completed_stages
 
     project = load_project(base / "jobs" / "e2e")

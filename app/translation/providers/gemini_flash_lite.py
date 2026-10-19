@@ -53,11 +53,7 @@ class GeminiFlashLiteRepair:
     ) -> None:
         self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
-        self.fallback_models = (
-            list(fallback_models)
-            if fallback_models is not None
-            else list(DEFAULT_FALLBACK_MODELS)
-        )
+        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
         self.model_used = self.model
         self.requests_made = 0
         self.exhausted_models: set[str] = set()

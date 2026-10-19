@@ -1,4 +1,5 @@
 """Quota ledger persists daily usage and respects reserve."""
+
 from __future__ import annotations
 
 from pathlib import Path

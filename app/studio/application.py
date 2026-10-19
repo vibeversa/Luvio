@@ -142,12 +142,10 @@ class StudioApplication:
         except Exception:
             pass
 
-    def _on_manifest_stage_transition(
-        self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest
-    ) -> None:
+    def _on_manifest_stage_transition(self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest) -> None:
         job_id = manifest.job_id
-        is_failure = (stage == "FAILED")
-        is_paused = (stage == "PAUSED" or manifest.status == "PAUSED")
+        is_failure = stage == "FAILED"
+        is_paused = stage == "PAUSED" or manifest.status == "PAUSED"
         event_name = "stage_paused" if is_paused else ("stage_failed" if is_failure else "stage_completed")
         data = {
             "event": event_name,
@@ -201,9 +199,7 @@ class StudioApplication:
             except Exception as exc:
                 logger.debug("Error in event listener: %s", exc)
 
-    def resolve_media_artifact(
-        self, job_id: str, artifact_key: str, base_dir: Path | None = None
-    ) -> Path:
+    def resolve_media_artifact(self, job_id: str, artifact_key: str, base_dir: Path | None = None) -> Path:
         """Resolve a media artifact key or path safely within job_dir, preventing path traversal."""
         job_dir = self.get_job_dir(job_id, base_dir)
         if not (job_dir / "manifest.json").exists():
@@ -338,11 +334,13 @@ class StudioApplication:
             name = stage_enum.value
             is_complete = name in verified_stages
             is_failed = manifest.failed_stage == name
-            stage_states.append({
-                "name": name,
-                "completed": is_complete,
-                "failed": is_failed,
-            })
+            stage_states.append(
+                {
+                    "name": name,
+                    "completed": is_complete,
+                    "failed": is_failed,
+                }
+            )
 
         return {
             "job_id": manifest.job_id,
@@ -405,6 +403,7 @@ class StudioApplication:
                     pass
 
         from app.tts.chunking import plan_chunks
+
         chunks = plan_chunks(project.segments)
         chunk_map: dict[str, tuple[str, int]] = {}
         for c in chunks:
@@ -459,9 +458,7 @@ class StudioApplication:
             segments_data.append(seg_info)
         return segments_data
 
-    def get_segment_chunk_impact(
-        self, job_id: str, segment_id: str, base_dir: Path | None = None
-    ) -> dict[str, Any]:
+    def get_segment_chunk_impact(self, job_id: str, segment_id: str, base_dir: Path | None = None) -> dict[str, Any]:
         """Compute the TTS chunk and quota impact of editing a segment."""
         job_dir = self.get_job_dir(job_id, base_dir)
         project = load_project(job_dir)
@@ -476,6 +473,7 @@ class StudioApplication:
             }
 
         from app.tts.chunking import plan_chunks
+
         chunks = plan_chunks(project.segments)
         target_chunk = None
         for c in chunks:
@@ -507,9 +505,7 @@ class StudioApplication:
             "warning": "Editing this segment invalidates its TTS chunk and will consume 1 TTS quota call on resume.",
         }
 
-    def update_segment_text(
-        self, job_id: str, segment_id: str, target_text: str, base_dir: Path | None = None
-    ) -> bool:
+    def update_segment_text(self, job_id: str, segment_id: str, target_text: str, base_dir: Path | None = None) -> bool:
         """Update target translation text for a segment, surgically invalidate its TTS chunk, and persist."""
         job_dir = self.get_job_dir(job_id, base_dir)
         project = load_project(job_dir)
@@ -598,21 +594,27 @@ class StudioApplication:
                     segment_id,
                     target_chunk.chunk_id if target_chunk else "unknown",
                 )
-                self.emit_event(job_id, {
-                    "type": "stages_invalidated",
-                    "job_id": job_id,
-                    "from_stage": "TTS_PARTIAL",
-                    "reason": f"Segment {segment_id} text was modified",
-                    "invalidated_chunk": target_chunk.chunk_id if target_chunk else None,
-                })
+                self.emit_event(
+                    job_id,
+                    {
+                        "type": "stages_invalidated",
+                        "job_id": job_id,
+                        "from_stage": "TTS_PARTIAL",
+                        "reason": f"Segment {segment_id} text was modified",
+                        "invalidated_chunk": target_chunk.chunk_id if target_chunk else None,
+                    },
+                )
 
-        self.emit_event(job_id, {
-            "type": "segment_updated",
-            "job_id": job_id,
-            "segment_id": segment_id,
-            "target_text": target_text,
-            "chunk_id": target_chunk.chunk_id if target_chunk else None,
-        })
+        self.emit_event(
+            job_id,
+            {
+                "type": "segment_updated",
+                "job_id": job_id,
+                "segment_id": segment_id,
+                "target_text": target_text,
+                "chunk_id": target_chunk.chunk_id if target_chunk else None,
+            },
+        )
         return True
 
     def override_alignment(
@@ -653,11 +655,14 @@ class StudioApplication:
             reason=reason,
         )
 
-        self.emit_event(job_id, {
-            "type": "manual_override_added",
-            "job_id": job_id,
-            "override": record,
-        })
+        self.emit_event(
+            job_id,
+            {
+                "type": "manual_override_added",
+                "job_id": job_id,
+                "override": record,
+            },
+        )
         logger.info(
             "Added manual override for job %s, segment %s (orig_conf: %s)",
             job_id,
@@ -666,9 +671,7 @@ class StudioApplication:
         )
         return record
 
-    def regenerate_segment(
-        self, job_id: str, segment_id: str, base_dir: Path | None = None
-    ) -> dict[str, Any]:
+    def regenerate_segment(self, job_id: str, segment_id: str, base_dir: Path | None = None) -> dict[str, Any]:
         """Invalidate TTS chunk and alignment artifacts for this segment to force re-synthesis and re-alignment."""
         job_dir = self.get_job_dir(job_id, base_dir)
         if not (job_dir / "manifest.json").exists():
@@ -678,6 +681,7 @@ class StudioApplication:
         target_chunk_id = None
         if project and project.segments:
             from app.tts.chunking import plan_chunks
+
             chunks = plan_chunks(project.segments)
             target_chunk = next((c for c in chunks if segment_id in c.segments), None)
             if target_chunk:
@@ -716,18 +720,22 @@ class StudioApplication:
         # Remove any existing manual override for this segment so it gets cleanly aligned again
         if getattr(manifest, "manual_overrides", None):
             manifest.manual_overrides = [
-                ov for ov in manifest.manual_overrides
+                ov
+                for ov in manifest.manual_overrides
                 if not (ov.get("stage") == "ALIGNED" and ov.get("segment_id") == segment_id)
             ]
 
         v2manifest.save_manifest(job_dir, manifest)
-        self.emit_event(job_id, {
-            "type": "stages_invalidated",
-            "job_id": job_id,
-            "from_stage": "TTS_PARTIAL",
-            "reason": f"Regenerate requested for segment {segment_id}",
-            "invalidated_chunk": target_chunk_id,
-        })
+        self.emit_event(
+            job_id,
+            {
+                "type": "stages_invalidated",
+                "job_id": job_id,
+                "from_stage": "TTS_PARTIAL",
+                "reason": f"Regenerate requested for segment {segment_id}",
+                "invalidated_chunk": target_chunk_id,
+            },
+        )
         logger.info("Regenerate requested for job %s, segment %s (chunk %s)", job_id, segment_id, target_chunk_id)
         return {
             "ok": True,
@@ -864,7 +872,11 @@ class StudioApplication:
         clean_stem = re.sub(r'[<>:"/\\|?*]', "_", input_path.stem).strip() or "job"
         job_id = sanitize_job_id(req.job_id) if req.job_id else clean_stem
         base_dir = Path(req.job_dir).resolve() if req.job_dir else self.base_dir.resolve()
-        output_path = Path(req.output_path).resolve() if req.output_path else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
+        output_path = (
+            Path(req.output_path).resolve()
+            if req.output_path
+            else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
+        )
 
         voice = resolve_voice(req.voice, gender=req.gender)
         ffmpeg_path = find_ffmpeg()
@@ -954,10 +966,7 @@ class StudioApplication:
                 if exc is not None:
                     raise RuntimeError(f"Job {job_id} failed to start: {exc}") from exc
                 if time.time() >= deadline:
-                    raise FileNotFoundError(
-                        f"Job {job_id} manifest was not created within 10s "
-                        f"in {base_dir}"
-                    )
+                    raise FileNotFoundError(f"Job {job_id} manifest was not created within 10s in {base_dir}")
                 time.sleep(0.1)
 
     def resume_job(self, job_id: str, force_stage: str | None = None, base_dir: Path | None = None) -> dict[str, Any]:
@@ -972,9 +981,7 @@ class StudioApplication:
         if manifest.status == "FAILED" and manifest.failed_stage == "ALIGNED" and manifest.error:
             matches = re.findall(r"([A-Za-z0-9_]+)\((\d+(?:\.\d+)?)\)", manifest.error)
             existing_overrides = {
-                ov.get("segment_id")
-                for ov in getattr(manifest, "manual_overrides", [])
-                if ov.get("stage") == "ALIGNED"
+                ov.get("segment_id") for ov in getattr(manifest, "manual_overrides", []) if ov.get("stage") == "ALIGNED"
             }
             for seg_id, conf_str in matches:
                 if seg_id not in existing_overrides:
@@ -1092,14 +1099,10 @@ class StudioApplication:
             raise FileNotFoundError(f"Job {job_id} manifest not found")
         manifest = v2manifest.load_manifest(job_dir)
         if not manifest.input_path:
-            raise ConfigurationError(
-                f"Job {job_id} has no recorded input path; re-run needs the original source video"
-            )
+            raise ConfigurationError(f"Job {job_id} has no recorded input path; re-run needs the original source video")
         plan = plan_rerun(manifest_params(manifest), dict(overrides), from_stage=from_stage)
         plan.invalidated_artifacts = [
-            p.relative_to(job_dir).as_posix()
-            for p in stage_artifact_paths(job_dir, plan.stage)
-            if p.exists()
+            p.relative_to(job_dir).as_posix() for p in stage_artifact_paths(job_dir, plan.stage) if p.exists()
         ]
         self._log_rerun(job_id, plan, verb="Would re-run")
         return self._rerun_report(job_id, plan)
@@ -1136,9 +1139,7 @@ class StudioApplication:
         self._log_rerun(job_id, plan, verb="Re-running")
         self._emit_rerun_event(job_id, plan)
         base_dir_resolved, resolved_id, ctx = self._build_context(req)
-        return asyncio.run(
-            self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True)
-        )
+        return asyncio.run(self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True))
 
     def _prepare_rerun(
         self,
@@ -1160,9 +1161,7 @@ class StudioApplication:
 
         manifest = v2manifest.load_manifest(job_dir)
         if not manifest.input_path:
-            raise ConfigurationError(
-                f"Job {job_id} has no recorded input path; re-run needs the original source video"
-            )
+            raise ConfigurationError(f"Job {job_id} has no recorded input path; re-run needs the original source video")
         running = self._active_tasks.get(job_id)
         if running and not running.done():
             raise ConfigurationError(f"Job {job_id} is already currently running")
@@ -1219,21 +1218,26 @@ class StudioApplication:
     def _log_rerun(job_id: str, plan: RerunPlan, *, verb: str) -> None:
         logger.info(
             "%s job %s from %s (changed: %s; reused: %s)",
-            verb, job_id, plan.stage,
+            verb,
+            job_id,
+            plan.stage,
             ", ".join(sorted(plan.changed)) or "-",
             ", ".join(plan.reused_stages) or "-",
         )
 
     def _emit_rerun_event(self, job_id: str, plan: RerunPlan) -> None:
-        self.emit_event(job_id, {
-            "type": "job_rerun",
-            "job_id": job_id,
-            "from_stage": plan.stage,
-            "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
-            "reused_stages": list(plan.reused_stages),
-            "invalidated_artifacts": list(plan.invalidated_artifacts),
-            "ignored_from_stage": plan.ignored_from_stage,
-        })
+        self.emit_event(
+            job_id,
+            {
+                "type": "job_rerun",
+                "job_id": job_id,
+                "from_stage": plan.stage,
+                "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
+                "reused_stages": list(plan.reused_stages),
+                "invalidated_artifacts": list(plan.invalidated_artifacts),
+                "ignored_from_stage": plan.ignored_from_stage,
+            },
+        )
 
     # ------------------------------------------------------------------
     # Duplicate (fork into a new job, leaving the original untouched)
@@ -1252,18 +1256,19 @@ class StudioApplication:
             job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
         )
         report = self._rerun_report(job_id, plan)
-        report.update({
-            "status": "would_duplicate",
-            "new_job_id": copy_id,
-            "new_job_dir": str(v2manifest.job_dir_for(job_dir.parent.parent, copy_id)),
-            "copied_artifacts": [
-                p.relative_to(job_dir).as_posix()
-                for p in kept_artifact_paths(job_dir, plan.stage)
-                if p.exists()
-            ],
-        })
+        report.update(
+            {
+                "status": "would_duplicate",
+                "new_job_id": copy_id,
+                "new_job_dir": str(v2manifest.job_dir_for(job_dir.parent.parent, copy_id)),
+                "copied_artifacts": [
+                    p.relative_to(job_dir).as_posix() for p in kept_artifact_paths(job_dir, plan.stage) if p.exists()
+                ],
+            }
+        )
         self._log_rerun(job_id, plan, verb="Would duplicate")
         return report
+
     def duplicate_job(
         self,
         job_id: str,
@@ -1286,23 +1291,28 @@ class StudioApplication:
         )
         status = self.start_job(req)
         self._log_rerun(copy_id, plan, verb="Re-running duplicate")
-        self.emit_event(job_id, {
-            "type": "job_duplicated",
-            "job_id": job_id,
-            "new_job_id": copy_id,
-            "from_stage": plan.stage,
-            "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
-            "reused_stages": list(plan.reused_stages),
-            "copied_artifacts": copied,
-        })
+        self.emit_event(
+            job_id,
+            {
+                "type": "job_duplicated",
+                "job_id": job_id,
+                "new_job_id": copy_id,
+                "from_stage": plan.stage,
+                "changed": {k: {"from": b, "to": a} for k, (b, a) in plan.changed.items()},
+                "reused_stages": list(plan.reused_stages),
+                "copied_artifacts": copied,
+            },
+        )
         report = self._rerun_report(copy_id, plan)
-        report.update({
-            "status": "duplicating",
-            "source_job_id": job_id,
-            "new_job_id": copy_id,
-            "copied_artifacts": copied,
-            "job": status,
-        })
+        report.update(
+            {
+                "status": "duplicating",
+                "source_job_id": job_id,
+                "new_job_id": copy_id,
+                "copied_artifacts": copied,
+                "job": status,
+            }
+        )
         return report
 
     def duplicate_job_sync(
@@ -1319,18 +1329,19 @@ class StudioApplication:
             job_id, overrides, from_stage=from_stage, new_job_id=new_job_id, base_dir=base_dir
         )
         self._log_rerun(copy_id, plan, verb="Re-running duplicate")
-        self.emit_event(job_id, {
-            "type": "job_duplicated",
-            "job_id": job_id,
-            "new_job_id": copy_id,
-            "from_stage": plan.stage,
-            "reused_stages": list(plan.reused_stages),
-            "copied_artifacts": copied,
-        })
-        base_dir_resolved, resolved_id, ctx = self._build_context(req)
-        return asyncio.run(
-            self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True)
+        self.emit_event(
+            job_id,
+            {
+                "type": "job_duplicated",
+                "job_id": job_id,
+                "new_job_id": copy_id,
+                "from_stage": plan.stage,
+                "reused_stages": list(plan.reused_stages),
+                "copied_artifacts": copied,
+            },
         )
+        base_dir_resolved, resolved_id, ctx = self._build_context(req)
+        return asyncio.run(self._run_job_wrapper(base_dir_resolved, resolved_id, ctx, resume=True))
 
     def _plan_duplicate(
         self,
@@ -1355,9 +1366,7 @@ class StudioApplication:
             raise ConfigurationError(f"Job {job_id} is already currently running")
 
         plan = plan_rerun(manifest_params(manifest), dict(overrides), from_stage=from_stage)
-        copy_id = self._unique_job_id(
-            job_dir.parent.parent, new_job_id or f"{job_id}-copy", source_id=job_id
-        )
+        copy_id = self._unique_job_id(job_dir.parent.parent, new_job_id or f"{job_id}-copy", source_id=job_id)
         return job_dir, manifest, plan, copy_id
 
     def _prepare_duplicate(
@@ -1423,18 +1432,14 @@ class StudioApplication:
             models=dict(manifest.models),
             completed_stages=[s for s in manifest.completed_stages if s in kept],
             artifacts={k: v for k, v in manifest.artifacts.items()},
-            stage_artifacts={
-                k: v for k, v in manifest.stage_artifacts.items() if k in kept
-            },
+            stage_artifacts={k: v for k, v in manifest.stage_artifacts.items() if k in kept},
             params=dict(plan.merged),
             # QA decisions are the point of a fork; carry them over.
             manual_overrides=list(manifest.manual_overrides),
         )
         prune_stages(copy_manifest, plan.stage)
         copy_manifest.status = (
-            copy_manifest.completed_stages[-1]
-            if copy_manifest.completed_stages
-            else PipelineState.SOURCE_READY.value
+            copy_manifest.completed_stages[-1] if copy_manifest.completed_stages else PipelineState.SOURCE_READY.value
         )
         v2manifest.save_manifest(copy_dir, copy_manifest)
 
@@ -1445,18 +1450,25 @@ class StudioApplication:
             project.project_id = copy_id
             project.source_media = str(copy_input)
             reset_project_derived(
-                project, plan.stage,
+                project,
+                plan.stage,
                 target_language=copy_manifest.target_language,
             )
             save_project(copy_dir, project)
 
         logger.info(
             "Duplicated job %s -> %s (copied %d artifact(s) from %s)",
-            job_id, copy_id, len(copied), plan.stage,
+            job_id,
+            copy_id,
+            len(copied),
+            plan.stage,
         )
         req = self._request_from_manifest(
-            copy_manifest, job_id=copy_id, job_dir=copy_dir,
-            overrides=plan.merged, force_stage=plan.stage,
+            copy_manifest,
+            job_id=copy_id,
+            job_dir=copy_dir,
+            overrides=plan.merged,
+            force_stage=plan.stage,
         )
         return plan, req, copy_id, copied
 
@@ -1801,9 +1813,7 @@ class StudioApplication:
         """Run job synchronously to completion (for CLI use)."""
         return asyncio.run(self.run_job_async(req))
 
-    async def _run_job_wrapper(
-        self, base_dir: Path, job_id: str, ctx: StudioContext, resume: bool
-    ) -> Path:
+    async def _run_job_wrapper(self, base_dir: Path, job_id: str, ctx: StudioContext, resume: bool) -> Path:
         from app.util.process_manager import JobPausedError
 
         self.emit_event(job_id, {"type": "job_started", "job_id": job_id})

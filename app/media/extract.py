@@ -32,13 +32,20 @@ def extract_source_audio(
     cmd = [
         str(find_ffmpeg()),
         "-nostdin",
-        "-loglevel", "error",
-        "-i", str(input_path),
-        "-map", "0:a:0",
-        "-ac", str(channels),
-        "-ar", str(sample_rate),
-        "-f", "wav",
-        "-y", str(out_path),
+        "-loglevel",
+        "error",
+        "-i",
+        str(input_path),
+        "-map",
+        "0:a:0",
+        "-ac",
+        str(channels),
+        "-ar",
+        str(sample_rate),
+        "-f",
+        "wav",
+        "-y",
+        str(out_path),
     ]
     from app.util.process_manager import SubprocessManager
 

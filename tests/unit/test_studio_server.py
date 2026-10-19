@@ -197,6 +197,7 @@ class TestStudioServer:
 
         import http.client
         import time
+
         port = int(base_url.split(":")[-1])
         # Open connections, request partial content, read small slice, then abruptly close connection
         for _ in range(5):
@@ -216,9 +217,7 @@ class TestStudioServer:
         base_url, _, tmp_path = studio_server
         payload = b"0123456789" * 100  # 1000 bytes
         url = f"{base_url}/api/upload?filename={urllib.parse.quote('clip.mp4')}"
-        req = urllib.request.Request(
-            url, data=payload, headers={"Content-Type": "video/mp4"}, method="POST"
-        )
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "video/mp4"}, method="POST")
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
@@ -233,9 +232,7 @@ class TestStudioServer:
     def test_api_upload_sanitizes_traversal(self, studio_server):
         base_url, _, tmp_path = studio_server
         url = f"{base_url}/api/upload?filename={urllib.parse.quote('../../secret.txt')}"
-        req = urllib.request.Request(
-            url, data=b"hello", headers={"Content-Type": "video/mp4"}, method="POST"
-        )
+        req = urllib.request.Request(url, data=b"hello", headers={"Content-Type": "video/mp4"}, method="POST")
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
@@ -246,9 +243,7 @@ class TestStudioServer:
 
     def test_api_upload_rejects_empty_body(self, studio_server):
         base_url, _, _ = studio_server
-        req = urllib.request.Request(
-            f"{base_url}/api/upload?filename=x.mp4", data=b"", method="POST"
-        )
+        req = urllib.request.Request(f"{base_url}/api/upload?filename=x.mp4", data=b"", method="POST")
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(req)
         assert exc_info.value.code == 400
@@ -267,6 +262,7 @@ class TestStudioServer:
 
         # Open SSE stream in a background thread or socket
         import http.client
+
         port = int(base_url.split(":")[-1])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         conn.request("GET", "/api/jobs/sse_job/events")
@@ -281,11 +277,14 @@ class TestStudioServer:
         assert "sse_job" in line2
 
         # 2. Push a stage event via app
-        app.emit_event("sse_job", {
-            "event": "stage_completed",
-            "job_id": "sse_job",
-            "stage": "SEGMENTED",
-        })
+        app.emit_event(
+            "sse_job",
+            {
+                "event": "stage_completed",
+                "job_id": "sse_job",
+                "stage": "SEGMENTED",
+            },
+        )
 
         # Skip blank line separator
         resp.fp.readline()
@@ -337,9 +336,7 @@ class TestStudioServer:
 
         # Delete is irreversible, so the endpoint requires the job id echoed
         # back in ?confirm=. See test_studio_delete_confirm_server.py.
-        req = urllib.request.Request(
-            f"{base_url}/api/jobs/job_to_delete?confirm=job_to_delete", method="DELETE"
-        )
+        req = urllib.request.Request(f"{base_url}/api/jobs/job_to_delete?confirm=job_to_delete", method="DELETE")
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
@@ -372,9 +369,7 @@ class TestStudioServer:
 
     def test_api_delete_job_not_found(self, studio_server):
         base_url, _, _ = studio_server
-        req = urllib.request.Request(
-            f"{base_url}/api/jobs/nonexistent_123?confirm=nonexistent_123", method="DELETE"
-        )
+        req = urllib.request.Request(f"{base_url}/api/jobs/nonexistent_123?confirm=nonexistent_123", method="DELETE")
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(req)
         assert exc_info.value.code == 404
@@ -384,9 +379,7 @@ class TestStudioServer:
         base_url, _, tmp_path = studio_server
         job_dir = tmp_path / "jobs" / "job_unconfirmed"
         job_dir.mkdir(parents=True, exist_ok=True)
-        v2manifest.save_manifest(
-            job_dir, v2manifest.JobManifest(job_id="job_unconfirmed", input_path="dummy.mp4")
-        )
+        v2manifest.save_manifest(job_dir, v2manifest.JobManifest(job_id="job_unconfirmed", input_path="dummy.mp4"))
 
         req = urllib.request.Request(f"{base_url}/api/jobs/job_unconfirmed", method="DELETE")
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -538,6 +531,3 @@ class TestSanitizeJobId:
 
         with pytest.raises(ConfigurationError):
             sanitize_job_id(bad)
-
-
-

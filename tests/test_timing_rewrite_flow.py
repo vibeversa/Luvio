@@ -114,16 +114,14 @@ async def test_timing_rewrite_flow_execution(tmp_path: Path):
 
     # Track repair calls
     repair_called = []
+
     class FakeRepair:
         async def repair_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
             repair_called.append(payload)
-            return {
-                "segments": [
-                    {"id": "S0001", "target": "متن کوتاه شده"}
-                ]
-            }
+            return {"segments": [{"id": "S0001", "target": "متن کوتاه شده"}]}
 
     tts_called = []
+
     class FakeTTS:
         async def synthesize_chunk(self, segs, voice, out_path):
             tts_called.append(segs)
@@ -139,6 +137,7 @@ async def test_timing_rewrite_flow_execution(tmp_path: Path):
 
     # Import handler from runner
     from app.orchestration.runner import run_studio_job, save_project
+
     save_project(job_dir, project)
 
     # Test condense payload & re-synthesis directly
@@ -149,10 +148,12 @@ async def test_timing_rewrite_flow_execution(tmp_path: Path):
     assert overlong[0].id == "S0001"
 
     # Execute repair
-    condense_req = build_condense_payload([
-        {"id": s.id, "source": s.source_text, "target": s.target_text, "target_duration_ms": s.source_duration_ms}
-        for s in overlong
-    ])
+    condense_req = build_condense_payload(
+        [
+            {"id": s.id, "source": s.source_text, "target": s.target_text, "target_duration_ms": s.source_duration_ms}
+            for s in overlong
+        ]
+    )
     rep_res = await ctx.repair_translator.repair_payload(condense_req)
     assert len(repair_called) == 1
     assert rep_res["segments"][0]["target"] == "متن کوتاه شده"
@@ -181,12 +182,30 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
 
     src_video = tmp_path / "source.mp4"
     subprocess.run(
-        [ffmpeg_bin, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=1000:duration=3",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "128k",
-         "-y", str(src_video)],
+        [
+            ffmpeg_bin,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-y",
+            str(src_video),
+        ],
         capture_output=True,
     )
 
@@ -229,6 +248,7 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
 
     # Initialize manifest and mark prior stages complete
     from app.orchestration.manifest import load_manifest, save_manifest, JobManifest
+
     manifest = JobManifest(
         job_id="test-short",
         input_path=str(src_video),
@@ -281,6 +301,7 @@ async def test_timed_stage_skips_short_segment_and_bounds_speedup(tmp_path: Path
 
     # Verify S0002 was NOT degraded: it should not have raised TimingOverflowError
     from app.media.timing import load_timings
+
     timings = load_timings(timing_file)
     s2_timing = next(t for t in timings if t.segment_id == "S0002")
     assert s2_timing.action in ("accept", "atempo")
@@ -300,12 +321,30 @@ async def test_redub_rejects_longer_synthesized_audio(tmp_path: Path):
 
     src_video = tmp_path / "source.mp4"
     subprocess.run(
-        [ffmpeg_bin, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=1000:duration=6",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "128k",
-         "-y", str(src_video)],
+        [
+            ffmpeg_bin,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=6:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=6",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-y",
+            str(src_video),
+        ],
         capture_output=True,
     )
 
@@ -399,6 +438,3 @@ async def test_redub_rejects_longer_synthesized_audio(tmp_path: Path):
 
     # Verify original text was preserved
     assert project.segments[0].target_text == "جمله طولانی اصلی"
-
-
-

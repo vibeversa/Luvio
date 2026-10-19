@@ -251,8 +251,7 @@ def plan_rerun(
     supplied = {k: v for k, v in overrides.items() if v is not None}
     if not supplied and not from_stage:
         raise ConfigurationError(
-            "re-run needs at least one changed parameter "
-            f"({', '.join(RERUNNABLE_PARAMS)}) or an explicit from_stage"
+            f"re-run needs at least one changed parameter ({', '.join(RERUNNABLE_PARAMS)}) or an explicit from_stage"
         )
 
     merged = dict(recorded)
@@ -267,13 +266,8 @@ def plan_rerun(
     derived = _earliest([RERUN_PARAM_STAGE[n] for n in changed]) if changed else None
 
     if not changed and not from_stage:
-        same = ", ".join(
-            f"{n} (already {normalize_param(n, v)!r})"
-            for n, v in sorted(supplied.items())
-        )
-        raise ConfigurationError(
-            f"nothing to re-run: {same}. Pass from_stage to force a re-run anyway."
-        )
+        same = ", ".join(f"{n} (already {normalize_param(n, v)!r})" for n, v in sorted(supplied.items()))
+        raise ConfigurationError(f"nothing to re-run: {same}. Pass from_stage to force a re-run anyway.")
 
     ignored = False
     if from_stage:
@@ -283,16 +277,17 @@ def plan_rerun(
         if requested in (PipelineState.COMPLETED.value, PipelineState.FAILED.value):
             raise ConfigurationError(f"cannot re-run from {requested}")
         if requested not in [s.value for s in STAGE_ORDER]:
-            raise ConfigurationError(
-                f"unknown stage {from_stage!r} (known: {[s.value for s in STAGE_ORDER]})"
-            )
+            raise ConfigurationError(f"unknown stage {from_stage!r} (known: {[s.value for s in STAGE_ORDER]})")
         # Fail closed: never honour a start stage that skips a change.
         if derived and _stage_index(derived) < _stage_index(requested):
             ignored = True
             stage = derived
             logger.warning(
                 "from_stage=%s is later than %s required by %s; re-running from %s instead",
-                requested, derived, ", ".join(sorted(changed)), derived,
+                requested,
+                derived,
+                ", ".join(sorted(changed)),
+                derived,
             )
         else:
             stage = requested

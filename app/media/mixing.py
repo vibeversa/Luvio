@@ -281,9 +281,7 @@ def mix_final(
     def to_samples(ms: float) -> int:
         return int(ms * rate / 1000)
 
-    windows = [
-        (to_samples(s), to_samples(e)) for s, e in speech_windows_ms_
-    ]
+    windows = [(to_samples(s), to_samples(e)) for s, e in speech_windows_ms_]
     duck_gain = 0.0 if mute_speech or bed_db <= -60.0 else 10.0 ** (bed_db / 20.0)
     env = ducking_envelope(
         total,

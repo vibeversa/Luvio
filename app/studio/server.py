@@ -129,6 +129,7 @@ def unique_upload_path(upload_dir: Path, filename: str) -> Path:
             return numbered
         counter += 1
 
+
 # Timeout (seconds) for the native OS file dialog. The dialog blocks the
 # handler thread while the user picks a file, so keep it bounded instead of
 # hanging the request forever.
@@ -302,9 +303,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             )
             return False
 
-        logger.info(
-            "Delete confirmed for job %r (confirmation verified server-side)", job_id
-        )
+        logger.info("Delete confirmed for job %r (confirmation verified server-side)", job_id)
         return True
 
     def do_OPTIONS(self) -> None:
@@ -328,7 +327,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         # Static assets
         if path.startswith("/static/"):
-            rel_file = path[len("/static/"):]
+            rel_file = path[len("/static/") :]
             target = (STATIC_DIR / rel_file).resolve()
             if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
                 self._send_error_json("Static file not found", HTTPStatus.NOT_FOUND)
@@ -375,7 +374,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
-            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "impact":  # /api/jobs/<job_id>/segments/<seg_id>/impact
+            if (
+                len(parts) == 6 and parts[3] == "segments" and parts[5] == "impact"
+            ):  # /api/jobs/<job_id>/segments/<seg_id>/impact
                 job_id = parts[2]
                 segment_id = parts[4]
                 try:
@@ -534,9 +535,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 job_id = parts[2]
                 body = self._read_json_body()
                 try:
-                    status = self.studio_app.resume_job(
-                        job_id, force_stage=body.get("force_stage")
-                    )
+                    status = self.studio_app.resume_job(job_id, force_stage=body.get("force_stage"))
                     self._send_json({"status": "resumed", "job": status}, status=HTTPStatus.ACCEPTED)
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
@@ -552,7 +551,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 try:
                     self._send_json(
                         self.studio_app.preview_duplicate(
-                            job_id, overrides,
+                            job_id,
+                            overrides,
                             from_stage=body.get("from_stage"),
                             new_job_id=body.get("new_job_id"),
                         )
@@ -572,7 +572,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
                 try:
                     result = self.studio_app.duplicate_job(
-                        job_id, overrides,
+                        job_id,
+                        overrides,
                         from_stage=body.get("from_stage"),
                         new_job_id=body.get("new_job_id"),
                     )
@@ -592,11 +593,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 body = self._read_json_body()
                 overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
                 try:
-                    self._send_json(
-                        self.studio_app.preview_rerun(
-                            job_id, overrides, from_stage=body.get("from_stage")
-                        )
-                    )
+                    self._send_json(self.studio_app.preview_rerun(job_id, overrides, from_stage=body.get("from_stage")))
                 except FileNotFoundError:
                     self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
                 except Exception as exc:
@@ -614,9 +611,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 body = self._read_json_body()
                 overrides = {k: body[k] for k in RERUN_PARAM_KEYS if k in body}
                 try:
-                    result = self.studio_app.rerun_job(
-                        job_id, overrides, from_stage=body.get("from_stage")
-                    )
+                    result = self.studio_app.rerun_job(job_id, overrides, from_stage=body.get("from_stage"))
                     self._send_json(result, status=HTTPStatus.ACCEPTED)
                 except FileNotFoundError:
                     self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
@@ -646,7 +641,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
-            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "override":  # /api/jobs/<job_id>/segments/<seg_id>/override
+            if (
+                len(parts) == 6 and parts[3] == "segments" and parts[5] == "override"
+            ):  # /api/jobs/<job_id>/segments/<seg_id>/override
                 job_id = parts[2]
                 segment_id = parts[4]
                 body = self._read_json_body()
@@ -658,7 +655,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
 
-            if len(parts) == 6 and parts[3] == "segments" and parts[5] == "regenerate":  # /api/jobs/<job_id>/segments/<seg_id>/regenerate
+            if (
+                len(parts) == 6 and parts[3] == "segments" and parts[5] == "regenerate"
+            ):  # /api/jobs/<job_id>/segments/<seg_id>/regenerate
                 job_id = parts[2]
                 segment_id = parts[4]
                 try:
@@ -679,12 +678,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 try:
                     ok = self.studio_app.update_segment_text(job_id, segment_id, target_text)
                     impact = self.studio_app.get_segment_chunk_impact(job_id, segment_id)
-                    self._send_json({
-                        "updated": ok,
-                        "job_id": job_id,
-                        "segment_id": segment_id,
-                        "impact": impact,
-                    })
+                    self._send_json(
+                        {
+                            "updated": ok,
+                            "job_id": job_id,
+                            "segment_id": segment_id,
+                            "impact": impact,
+                        }
+                    )
                 except Exception as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
                 return
@@ -737,9 +738,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         except Exception as exc:
             logger.exception("Upload failed: %s", exc)
             try:
-                self._send_error_json(
-                    f"Upload failed: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR
-                )
+                self._send_error_json(f"Upload failed: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
             except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
                 pass
 
@@ -910,7 +909,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         range_header = self.headers.get("Range")
         if range_header and range_header.startswith("bytes="):
             # Parse Range: bytes=start-end
-            raw_range = range_header[len("bytes="):].strip()
+            raw_range = range_header[len("bytes=") :].strip()
             parts = raw_range.split("-", 1)
             try:
                 if parts[0] == "":
@@ -982,9 +981,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 pass
 
 
-def create_server(
-    app: StudioApplication, host: str = "127.0.0.1", port: int = 8765
-) -> ThreadingHTTPServer:
+def create_server(app: StudioApplication, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     """Create the ThreadingHTTPServer wired to StudioApplication with address reuse enabled."""
 
     class Handler(StudioRequestHandler):
@@ -1024,6 +1021,7 @@ def run_studio_server(
     if open_browser:
         try:
             import webbrowser
+
             webbrowser.open(url)
         except Exception:
             pass

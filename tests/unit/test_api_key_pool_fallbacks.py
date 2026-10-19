@@ -32,8 +32,10 @@ def test_translation_switches_key_on_429_same_model():
         pass
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if api_key == "key-1":
@@ -41,6 +43,7 @@ def test_translation_switches_key_on_429_same_model():
                 resp = MagicMock()
                 resp.text = '{"segments": [{"id": "S0001", "target": "سلام"}]}'
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -70,8 +73,10 @@ def test_translation_all_keys_rate_limited_switches_to_alternative_model():
     calls: list[tuple[str, str]] = []
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if model == "gemini-3.8-flash":
@@ -79,6 +84,7 @@ def test_translation_all_keys_rate_limited_switches_to_alternative_model():
                 resp = MagicMock()
                 resp.text = '{"segments": [{"id": "S0001", "target": "سلام از ۳.۵"}]}'
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -110,8 +116,10 @@ def test_translation_subsequent_request_starts_with_active_key():
     calls: list[tuple[str, str]] = []
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if api_key == "key-1":
@@ -119,6 +127,7 @@ def test_translation_subsequent_request_starts_with_active_key():
                 resp = MagicMock()
                 resp.text = '{"segments": [{"id": "S0001", "target": "سلام"}]}'
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -147,10 +156,13 @@ def test_translation_all_keys_and_all_models_rate_limited():
     )
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 raise Exception(f"429 RESOURCE_EXHAUSTED on {model} with {api_key}")
+
             client.models.generate_content = gen_content
             return client
 
@@ -176,8 +188,10 @@ def test_repair_switches_key_on_429():
     calls: list[tuple[str, str]] = []
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if api_key == "rep-key-1":
@@ -185,6 +199,7 @@ def test_repair_switches_key_on_429():
                 resp = MagicMock()
                 resp.text = '{"segments": [{"id": "S0001", "target": "ترمیم شده"}]}'
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -213,8 +228,10 @@ def test_tts_switches_key_on_429_same_model(tmp_path: Path):
     calls: list[tuple[str, str]] = []
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if api_key == "tts-key-1":
@@ -227,6 +244,7 @@ def test_tts_switches_key_on_429_same_model(tmp_path: Path):
                 cand.content.parts = [part]
                 resp.candidates = [cand]
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -255,8 +273,10 @@ async def test_transcribe_switches_key_on_429_same_model(tmp_path: Path):
     calls: list[tuple[str, str]] = []
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
+
             def gen_content(model, contents, config):
                 calls.append((model, api_key))
                 if api_key == "stt-key-1":
@@ -276,6 +296,7 @@ async def test_transcribe_switches_key_on_429_same_model(tmp_path: Path):
                 cand.content.parts = [part]
                 resp.candidates = [cand]
                 return resp
+
             client.models.generate_content = gen_content
             return client
 
@@ -308,6 +329,7 @@ async def test_live_tts_switches_key_on_429(tmp_path: Path):
     from contextlib import asynccontextmanager
 
     with patch("google.genai.Client") as mock_client_cls:
+
         def client_side_effect(api_key):
             client = MagicMock()
 
@@ -318,6 +340,7 @@ async def test_live_tts_switches_key_on_429(tmp_path: Path):
                     raise Exception("429 RESOURCE_EXHAUSTED")
                 session = MagicMock()
                 session.send_client_content = AsyncMock()
+
                 async def fake_receive():
                     resp = MagicMock()
                     part = MagicMock()
@@ -331,6 +354,7 @@ async def test_live_tts_switches_key_on_429(tmp_path: Path):
                     resp_end.server_content.turn_complete = True
                     resp_end.server_content.model_turn = None
                     yield resp_end
+
                 session.receive = fake_receive
                 yield session
 
@@ -350,9 +374,14 @@ def test_cli_parser_accepts_api_key_pool():
     from app.cli import build_parser
 
     parser = build_parser()
-    args = parser.parse_args([
-        "--input", "in.mp4",
-        "--output", "out.mp4",
-        "--api-keys", "keyA,keyB,keyC",
-    ])
+    args = parser.parse_args(
+        [
+            "--input",
+            "in.mp4",
+            "--output",
+            "out.mp4",
+            "--api-keys",
+            "keyA,keyB,keyC",
+        ]
+    )
     assert args.api_keys == "keyA,keyB,keyC"

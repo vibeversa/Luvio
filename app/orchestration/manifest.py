@@ -38,11 +38,13 @@ class JobManifest:
     target_language: str = "fa"
     source_duration_ms: int = 0
     status: str = PipelineState.SOURCE_READY.value
-    models: dict[str, str] = field(default_factory=lambda: {
-        "transcribe": "gemini-3.5-transcribe",
-        "translation": "gemini-3.8-flash",
-        "tts": "gemini-3.1-flash-tts-preview",
-    })
+    models: dict[str, str] = field(
+        default_factory=lambda: {
+            "transcribe": "gemini-3.5-transcribe",
+            "translation": "gemini-3.8-flash",
+            "tts": "gemini-3.1-flash-tts-preview",
+        }
+    )
     completed_stages: list[str] = field(default_factory=list)
     artifacts: dict[str, str] = field(default_factory=dict)
     stage_artifacts: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -173,9 +175,7 @@ def save_manifest(job_dir: Path, manifest: JobManifest) -> None:
 
 
 def load_manifest(job_dir: Path) -> JobManifest:
-    return JobManifest.from_dict(
-        json.loads(manifest_path(job_dir).read_text(encoding="utf-8"))
-    )
+    return JobManifest.from_dict(json.loads(manifest_path(job_dir).read_text(encoding="utf-8")))
 
 
 def add_manual_override(
@@ -197,8 +197,7 @@ def add_manual_override(
         "reason": reason,
     }
     manifest.manual_overrides = [
-        o for o in manifest.manual_overrides
-        if not (o.get("stage") == stage and o.get("segment_id") == segment_id)
+        o for o in manifest.manual_overrides if not (o.get("stage") == stage and o.get("segment_id") == segment_id)
     ]
     manifest.manual_overrides.append(override_record)
     save_manifest(job_dir, manifest)
@@ -252,9 +251,7 @@ def mark_stage_complete(
     return manifest
 
 
-def mark_failed(
-    job_dir: Path, stage: str | PipelineState, error: str
-) -> JobManifest:
+def mark_failed(job_dir: Path, stage: str | PipelineState, error: str) -> JobManifest:
     name = stage.value if isinstance(stage, PipelineState) else str(stage)
     manifest = load_manifest(job_dir)
     manifest.failed_stage = name
@@ -336,7 +333,9 @@ def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
                 elif name == "ALIGNED":
                     # Must have target transcript sidecar or segments with audio path/durations
                     has_sidecar = (Path(job_dir) / "alignment" / "target-transcript.json").is_file()
-                    has_aligned = any(bool(s.get("generated_audio_path")) or bool(s.get("target_audio_duration_ms")) for s in segs)
+                    has_aligned = any(
+                        bool(s.get("generated_audio_path")) or bool(s.get("target_audio_duration_ms")) for s in segs
+                    )
                     if not (has_sidecar or has_aligned):
                         return False
                 elif name == "TIMED":

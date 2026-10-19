@@ -90,7 +90,10 @@ class TestParamStageMapping:
         plan = plan_rerun(RECORDED, {"voice": "kore"})
         assert plan.stage == "TTS_PARTIAL"
         assert plan.reused_stages == [
-            "SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED",
+            "SOURCE_READY",
+            "TRANSCRIBED",
+            "SEGMENTED",
+            "TRANSLATED",
         ]
 
     def test_earliest_change_wins_over_a_later_one(self):
@@ -116,8 +119,14 @@ class TestParamStageMapping:
     def test_output_path_only_reruns_from_render(self):
         plan = plan_rerun(RECORDED, {"output_path": "out/spanish.mp4"})
         assert plan.reused_stages == [
-            "SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED",
-            "TTS_PARTIAL", "ALIGNED", "TIMED", "MIXED",
+            "SOURCE_READY",
+            "TRANSCRIBED",
+            "SEGMENTED",
+            "TRANSLATED",
+            "TTS_PARTIAL",
+            "ALIGNED",
+            "TIMED",
+            "MIXED",
         ]
 
 
@@ -237,9 +246,17 @@ class TestMergedParams:
 
     def test_request_params_records_the_re_runnable_knobs(self):
         params = request_params(
-            source_language="en", target_language="es", voice="kore", gender="auto",
-            context="tech", tts_strategy="balanced", bed_db=-18.0, dialogue_db=4.0,
-            vocal_removal="none", mute_speech=True, output_path="out/x.mp4",
+            source_language="en",
+            target_language="es",
+            voice="kore",
+            gender="auto",
+            context="tech",
+            tts_strategy="balanced",
+            bed_db=-18.0,
+            dialogue_db=4.0,
+            vocal_removal="none",
+            mute_speech=True,
+            output_path="out/x.mp4",
         )
         assert params["target_language"] == "es"
         assert params["voice"] == "kore"
@@ -249,9 +266,17 @@ class TestMergedParams:
 
     def test_request_params_omits_unset_models(self):
         params = request_params(
-            source_language="en", target_language="fa", voice="narrator", gender="auto",
-            context="auto", tts_strategy="balanced", bed_db=-28.0, dialogue_db=4.0,
-            vocal_removal="auto", mute_speech=False, output_path=None,
+            source_language="en",
+            target_language="fa",
+            voice="narrator",
+            gender="auto",
+            context="auto",
+            tts_strategy="balanced",
+            bed_db=-28.0,
+            dialogue_db=4.0,
+            vocal_removal="auto",
+            mute_speech=False,
+            output_path=None,
         )
         assert "tts_model" not in params
         assert params["output_path"] == ""
@@ -409,9 +434,7 @@ class TestArtifactInvalidation:
 
     def test_preview_and_invalidation_agree_on_the_file_set(self, tmp_path: Path):
         job_dir = _build_complete_job(tmp_path)
-        planned = {
-            p.relative_to(job_dir).as_posix() for p in stage_artifact_paths(job_dir, "TRANSLATED")
-        }
+        planned = {p.relative_to(job_dir).as_posix() for p in stage_artifact_paths(job_dir, "TRANSLATED")}
         assert set(invalidate_stage_artifacts(job_dir, "TRANSLATED")) == planned
 
     def test_accepts_a_pipeline_state_enum(self, tmp_path: Path):
@@ -428,17 +451,26 @@ class TestArtifactInvalidation:
 def _project(target_language: str = "fa") -> DubbingProject:
     segs = [
         DubbingSegment(
-            id=f"S{i:04d}", start_ms=i * 1000, end_ms=i * 1000 + 900,
-            speaker_id="spk_1", source_text=f"source {i}", target_text=f"هدف {i}",
+            id=f"S{i:04d}",
+            start_ms=i * 1000,
+            end_ms=i * 1000 + 900,
+            speaker_id="spk_1",
+            source_text=f"source {i}",
+            target_text=f"هدف {i}",
             generated_audio_path=f"tts/chunk-{i}.wav",
-            target_audio_start_ms=i * 1000, target_audio_end_ms=i * 1000 + 950,
-            alignment_confidence=0.9, status=SegmentStatus.TIMED,
+            target_audio_start_ms=i * 1000,
+            target_audio_end_ms=i * 1000 + 950,
+            alignment_confidence=0.9,
+            status=SegmentStatus.TIMED,
         )
         for i in range(1, 3)
     ]
     return DubbingProject(
-        project_id="p", source_media="in.mp4", source_language="en",
-        target_language=target_language, segments=segs,
+        project_id="p",
+        source_media="in.mp4",
+        source_language="en",
+        target_language=target_language,
+        segments=segs,
     )
 
 

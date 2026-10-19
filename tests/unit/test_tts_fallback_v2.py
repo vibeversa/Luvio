@@ -106,9 +106,7 @@ async def test_balanced_remaining_quota_respected(tmp_path: Path):
     p = _project(22)  # 2 chunks by duration estimate
     primary, overflow = FakeSynth(TTS_MODEL), FakeSynth(LIVE_MODEL)
     svc = TTSService(primary, overflow, strategy="balanced")
-    await svc.synthesize_project(
-        p, VOICE, tmp_path / "tts", remaining={TTS_MODEL: 3}
-    )  # 3 left - 2 reserve = 1 primary
+    await svc.synthesize_project(p, VOICE, tmp_path / "tts", remaining={TTS_MODEL: 3})  # 3 left - 2 reserve = 1 primary
     assert primary.requests_made == 1 and overflow.requests_made == 1
 
 
@@ -129,9 +127,7 @@ async def test_throughput_gated_by_benchmark():
 async def test_throughput_all_overflow_after_benchmark(tmp_path: Path):
     p = _project(22)
     primary, overflow = FakeSynth(TTS_MODEL), FakeSynth(LIVE_MODEL)
-    svc = TTSService(
-        primary, overflow, strategy="throughput", live_benchmark_passed=True
-    )
+    svc = TTSService(primary, overflow, strategy="throughput", live_benchmark_passed=True)
     await svc.synthesize_project(p, VOICE, tmp_path / "tts")
     assert primary.requests_made == 0 and overflow.requests_made == 2
 
@@ -178,4 +174,3 @@ async def test_sidecar_key_reflects_actual_model_used(tmp_path: Path):
     first_chunk_segs = [s.target_text or "" for s in p.segments if s.id in primary.calls[0]]
     expected_key = tts_cache_key(first_chunk_segs, VOICE, model="gemini-2.5-flash-preview-tts")
     assert sidecar.read_text(encoding="utf-8").strip() == expected_key
-

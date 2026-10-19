@@ -80,9 +80,7 @@ def concat_wavs(paths: list[Path], out_path: Path) -> Path:
     return out_path
 
 
-def split_wav(
-    src: Path, cuts: list[tuple[str, int, int]], out_dir: Path
-) -> dict[str, Path]:
+def split_wav(src: Path, cuts: list[tuple[str, int, int]], out_dir: Path) -> dict[str, Path]:
     """Cut src-local (segment_id, start_ms, end_ms) windows to WAVs.
 
     Windows are clamped to the file; zero-length windows produce valid
@@ -142,12 +140,7 @@ def split_all_chunks(
             order used to concatenate for the alignment STT pass.
         timings_by_id: matcher output keyed by segment ID (global ms).
     """
-    missing = [
-        sid
-        for _, ids in chunk_segments
-        for sid in ids
-        if sid not in timings_by_id
-    ]
+    missing = [sid for _, ids in chunk_segments for sid in ids if sid not in timings_by_id]
     if missing:
         raise ValueError(f"split_all_chunks: missing timings for {missing}")
     out: dict[str, Path] = {}

@@ -133,18 +133,39 @@ class FakeTargetSTT:
 
 def _make_source(path: Path) -> Path:
     r = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-         "-shortest", "-y", str(path)],
-        capture_output=True, text=True,
+        [
+            FFMPEG,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-y",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stderr
     return path
 
 
-async def _run(tmp_path: Path, monkeypatch, *, voice, voice_pinned, job_id) -> tuple[RecordingTTS, "v2manifest.JobManifest"]:
+async def _run(
+    tmp_path: Path, monkeypatch, *, voice, voice_pinned, job_id
+) -> tuple[RecordingTTS, "v2manifest.JobManifest"]:
     """Run the pipeline to completion with a detection that always says Charon."""
     detected = resolve_voice("fa-male-01")
     monkeypatch.setattr(
@@ -176,8 +197,11 @@ async def _run(tmp_path: Path, monkeypatch, *, voice, voice_pinned, job_id) -> t
 @needs_ffmpeg
 async def test_selected_voice_reaches_tts_and_the_summary(tmp_path: Path, monkeypatch):
     tts, manifest = await _run(
-        tmp_path, monkeypatch,
-        voice=resolve_voice("puck"), voice_pinned=True, job_id="pinned",
+        tmp_path,
+        monkeypatch,
+        voice=resolve_voice("puck"),
+        voice_pinned=True,
+        job_id="pinned",
     )
     # Detection said Charon; the pinned request wins, in the audio and in the UI.
     assert tts.voice_names == ["Puck"]
@@ -187,8 +211,11 @@ async def test_selected_voice_reaches_tts_and_the_summary(tmp_path: Path, monkey
 @needs_ffmpeg
 async def test_narrator_default_still_follows_detection(tmp_path: Path, monkeypatch):
     tts, manifest = await _run(
-        tmp_path, monkeypatch,
-        voice=resolve_voice("fa-narrator-01"), voice_pinned=False, job_id="auto",
+        tmp_path,
+        monkeypatch,
+        voice=resolve_voice("fa-narrator-01"),
+        voice_pinned=False,
+        job_id="auto",
     )
     assert tts.voice_names == ["Charon"]
     assert manifest.models["voice"] == "Charon"

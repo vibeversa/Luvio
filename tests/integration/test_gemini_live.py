@@ -5,7 +5,7 @@ import pytest
 @pytest.mark.integration
 class TestGeminiLiveIntegration:
     def test_real_gemini_integration(self):
-        api_key = os.getenv('GOOGLE_API_KEY')
+        api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key or "your_api_key" in api_key.lower() or len(api_key.strip()) < 8:
             pytest.skip("GOOGLE_API_KEY not set (live provider test requires credentials)")
         # Credential present: keep the live check minimal and non-destructive.

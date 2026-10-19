@@ -141,12 +141,31 @@ class PipelineApp(StudioApplication):
 
 def _make_source(path: Path) -> Path:
     r = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-         "-shortest", "-y", str(path)],
-        capture_output=True, text=True,
+        [
+            FFMPEG,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-y",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stderr
     return path

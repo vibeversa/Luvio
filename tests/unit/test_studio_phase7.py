@@ -59,9 +59,7 @@ def _create_phase7_project(job_dir: Path, job_id: str) -> DubbingProject:
         source_media=str(job_dir / "source.mp4"),
         segments=segments,
     )
-    (job_dir / "project.json").write_text(
-        json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    (job_dir / "project.json").write_text(json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
 
     chunks = plan_chunks(segments)
     for c in chunks:

@@ -93,18 +93,41 @@ def test_render_end_to_end(tmp_path: Path):
     assert FFMPEG is not None
     src = tmp_path / "source.mp4"
     r = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-         "-shortest", "-y", str(src)],
-        capture_output=True, text=True,
+        [
+            FFMPEG,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-y",
+            str(src),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stderr
     mixed = _const_wav(tmp_path / "mixed.wav", 2.0, 5000)
     out = render_final(
-        Path(FFMPEG), src, mixed, final_output_path(tmp_path),
-        title="Test Dub", audio_language="fa",
+        Path(FFMPEG),
+        src,
+        mixed,
+        final_output_path(tmp_path),
+        title="Test Dub",
+        audio_language="fa",
     )
     assert out.exists() and out.stat().st_size > 0
     from app.ffmpeg import probe_media
@@ -119,12 +142,31 @@ def test_render_rejects_silent_mix(tmp_path: Path):
     assert FFMPEG is not None
     src = tmp_path / "source.mp4"
     r = subprocess.run(
-        [FFMPEG, "-nostdin", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=30",
-         "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-         "-shortest", "-y", str(src)],
-        capture_output=True, text=True,
+        [
+            FFMPEG,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=mono:sample_rate=44100",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-y",
+            str(src),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert r.returncode == 0, r.stderr
     silent = _const_wav(tmp_path / "silent.wav", 1.0, 0)

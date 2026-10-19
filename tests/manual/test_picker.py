@@ -13,6 +13,7 @@ def run():
     try:
         import tkinter as tk
         from tkinter import filedialog
+
         print("Thread ID:", threading.get_ident())
         root = tk.Tk()
         root.withdraw()

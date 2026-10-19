@@ -62,6 +62,7 @@ MATCH_CASES = [
     (JOB_ID, 42, False, "stringified numeric expected does not match"),
 ]
 
+
 def _write_payload(data: object) -> str:
     """Write a JSON payload next to the harness and return its path."""
     payload_path = REPO / "tests" / "_delete_confirm_payload.json"
@@ -154,10 +155,7 @@ MATCH_HARNESS = textwrap.dedent(
 
 def run_match_cases() -> list[dict]:
     """Execute the shipped comparison under Node for every (typed, expected) pair."""
-    cases = [
-        {"typed": t, "expected": e, "why": why}
-        for (t, e, _ok, why) in MATCH_CASES
-    ]
+    cases = [{"typed": t, "expected": e, "why": why} for (t, e, _ok, why) in MATCH_CASES]
     return _run_node(MATCH_HARNESS, str(CONFIRM_JS), _write_payload(cases))
 
 
@@ -206,9 +204,7 @@ def test_no_case_folding_or_trimming_anywhere_in_the_rule() -> None:
     """Guard against a future "helpful" normalisation sneaking into the rule."""
     source = CONFIRM_JS.read_text(encoding="utf-8")
     for forbidden in (".toLowerCase()", ".toUpperCase()", ".trim()"):
-        assert forbidden not in source, (
-            f"{forbidden} appears in the delete confirm rule; the match must stay exact"
-        )
+        assert forbidden not in source, f"{forbidden} appears in the delete confirm rule; the match must stay exact"
 
 
 @requires_node
@@ -252,22 +248,16 @@ def test_delete_url_carries_the_confirmation() -> None:
 def test_studio_js_sends_the_confirmation_on_both_routes() -> None:
     """Both the DELETE and the POST fallback must go through deleteUrl()."""
     source = STUDIO_JS.read_text(encoding="utf-8")
-    assert "const url = deleteUrl(jobId, confirmation);" in source, (
-        "the delete request does not build a confirmed URL"
-    )
-    assert 'deleteUrl(jobId, confirmation, "delete")' in source, (
-        "the POST fallback does not carry the confirmation"
-    )
-    assert "?confirm=${" not in source, (
-        "a confirmation is appended by hand somewhere; route it through deleteUrl()"
-    )
+    assert "const url = deleteUrl(jobId, confirmation);" in source, "the delete request does not build a confirmed URL"
+    assert 'deleteUrl(jobId, confirmation, "delete")' in source, "the POST fallback does not carry the confirmation"
+    assert "?confirm=${" not in source, "a confirmation is appended by hand somewhere; route it through deleteUrl()"
 
 
 def test_studio_js_delegates_to_the_shared_rule() -> None:
     """studio.js must not carry a second, divergent implementation."""
     source = STUDIO_JS.read_text(encoding="utf-8")
     assert "window.studioDeleteConfirm" in source, "studio.js does not delegate to the shared rule"
-    assert 'await deleteJob(job.job_id, confirmation)' in source, (
+    assert "await deleteJob(job.job_id, confirmation)" in source, (
         "the delete action does not forward the typed confirmation to deleteJob()"
     )
     assert "if (!deleteConfirmMatches(confirmation, jobId))" in source, (

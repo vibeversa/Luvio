@@ -63,8 +63,5 @@ def check_final_video(
         issues.append("missing audio stream")
     drift = abs(final.duration_seconds - source.duration_seconds)
     if drift > duration_tolerance_s:
-        issues.append(
-            f"duration mismatch: final={final.duration_seconds:.2f}s "
-            f"source={source.duration_seconds:.2f}s"
-        )
+        issues.append(f"duration mismatch: final={final.duration_seconds:.2f}s source={source.duration_seconds:.2f}s")
     return issues

@@ -17,36 +17,39 @@ class TestCalculateChunkBytes:
 
 class TestBuildPCMExtractionCommand:
     def test_command_arguments(self):
-        cmd = build_pcm_extraction_command(Path('/usr/bin/ffmpeg'), Path('/input.mp4'))
-        assert '-vn' in cmd
-        assert '-ac' in cmd
-        assert '1' in cmd
-        assert '-ar' in cmd
-        assert '16000' in cmd
-        assert '-f' in cmd
-        assert 's16le' in cmd
+        cmd = build_pcm_extraction_command(Path("/usr/bin/ffmpeg"), Path("/input.mp4"))
+        assert "-vn" in cmd
+        assert "-ac" in cmd
+        assert "1" in cmd
+        assert "-ar" in cmd
+        assert "16000" in cmd
+        assert "-f" in cmd
+        assert "s16le" in cmd
 
 
 class TestRechunkBytes:
     @pytest.mark.asyncio
     async def test_exact_division(self):
         async def source():
-            yield b'abcdefghij'
+            yield b"abcdefghij"
+
         chunks = [c async for c in rechunk_bytes(source(), 5)]
-        assert chunks == [b'abcde', b'fghij']
+        assert chunks == [b"abcde", b"fghij"]
 
     @pytest.mark.asyncio
     async def test_final_partial_chunk(self):
         async def source():
-            yield b'abcdefg'
+            yield b"abcdefg"
+
         chunks = [c async for c in rechunk_bytes(source(), 3)]
-        assert chunks == [b'abc', b'def', b'g']
+        assert chunks == [b"abc", b"def", b"g"]
 
     @pytest.mark.asyncio
     async def test_empty_input(self):
         async def source():
             return
             yield
+
         chunks = [c async for c in rechunk_bytes(source(), 100)]
         assert chunks == []
 

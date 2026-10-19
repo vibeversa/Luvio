@@ -20,6 +20,7 @@ def _load_dotenv(path: str = ".env") -> None:
     on where it is invoked from.
     """
     import pathlib
+
     candidates: list[pathlib.Path] = []
     given = pathlib.Path(path)
     if given.is_absolute():
@@ -297,9 +298,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     # Validate log_level
     valid_log_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
     if log_level not in valid_log_levels:
-        raise ConfigurationError(
-            f"DUB_LOG_LEVEL must be one of {valid_log_levels}, got: {log_level}"
-        )
+        raise ConfigurationError(f"DUB_LOG_LEVEL must be one of {valid_log_levels}, got: {log_level}")
 
     if not gemini_model:
         raise ConfigurationError("DUB_GEMINI_MODEL cannot be empty")

@@ -147,11 +147,13 @@ class TestAppConfigDefaults:
 
     def test_custom_bed_and_dialogue_db(self) -> None:
         """Custom bed_db and dialogue_db can be loaded from env."""
-        config = load_config({
-            "GOOGLE_API_KEY": "test-key",
-            "DUB_BED_DB": "-35.5",
-            "DUB_DIALOGUE_DB": "6.0",
-        })
+        config = load_config(
+            {
+                "GOOGLE_API_KEY": "test-key",
+                "DUB_BED_DB": "-35.5",
+                "DUB_DIALOGUE_DB": "6.0",
+            }
+        )
         assert config.bed_db == -35.5
         assert config.dialogue_db == 6.0
 
@@ -162,10 +164,12 @@ class TestAppConfigDefaults:
 
     def test_custom_subprocess_timeout(self) -> None:
         """Custom DUB_SUBPROCESS_TIMEOUT is loaded."""
-        config = load_config({
-            "GOOGLE_API_KEY": "test-key",
-            "DUB_SUBPROCESS_TIMEOUT": "7200",
-        })
+        config = load_config(
+            {
+                "GOOGLE_API_KEY": "test-key",
+                "DUB_SUBPROCESS_TIMEOUT": "7200",
+            }
+        )
         assert config.subprocess_timeout == 7200.0
 
     def test_import_has_no_dotenv_side_effect(self, monkeypatch) -> None:
@@ -177,5 +181,3 @@ class TestAppConfigDefaults:
         monkeypatch.delenv("SOME_TEST_ENV_VAR", raising=False)
         importlib.reload(app.config)
         assert "SOME_TEST_ENV_VAR" not in os.environ
-
-

@@ -9,7 +9,7 @@ from app.util.process_manager import SubprocessManager
 
 def find_ffmpeg() -> Path:
     """Find ffmpeg executable in PATH."""
-    result = shutil.which('ffmpeg')
+    result = shutil.which("ffmpeg")
     if result is None:
         raise FFmpegNotFoundError("FFmpeg not found in PATH")
     return Path(result)
@@ -17,7 +17,7 @@ def find_ffmpeg() -> Path:
 
 def find_ffprobe() -> Path:
     """Find ffprobe executable in PATH."""
-    result = shutil.which('ffprobe')
+    result = shutil.which("ffprobe")
     if result is None:
         raise FFmpegNotFoundError("FFprobe not found in PATH")
     return Path(result)
@@ -27,36 +27,29 @@ def probe_media(path: Path) -> MediaInfo:
     """Probe media file and return MediaInfo object."""
     if not path.exists():
         raise InputMediaError(f"Input file does not exist: {path}")
-    
+
     ffprobe_path = find_ffprobe()
-    
-    cmd = [
-        str(ffprobe_path),
-        '-v', 'quiet',
-        '-print_format', 'json',
-        '-show_format',
-        '-show_streams',
-        str(path)
-    ]
-    
+
+    cmd = [str(ffprobe_path), "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(path)]
+
     result = SubprocessManager.run_tracked(cmd)
-    
+
     if result.returncode != 0:
         raise ProbeError(f"FFprobe failed: {result.stderr}")
-    
+
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as e:
         raise ProbeError(f"Failed to parse FFprobe output: {e}")
-    
+
     # Parse format info
     duration_seconds = 0.0
-    if 'format' in data and 'duration' in data['format']:
+    if "format" in data and "duration" in data["format"]:
         try:
-            duration_seconds = float(data['format']['duration'])
+            duration_seconds = float(data["format"]["duration"])
         except ValueError:
             pass
-    
+
     # Find audio/video streams
     has_video = False
     has_audio = False
@@ -64,27 +57,27 @@ def probe_media(path: Path) -> MediaInfo:
     audio_codec = None
     audio_sample_rate = None
     audio_channels = None
-    
-    if 'streams' in data:
-        for stream in data['streams']:
-            codec_type = stream.get('codec_type')
-            if codec_type == 'video':
+
+    if "streams" in data:
+        for stream in data["streams"]:
+            codec_type = stream.get("codec_type")
+            if codec_type == "video":
                 has_video = True
-                video_codec = stream.get('codec_name')
-            elif codec_type == 'audio':
+                video_codec = stream.get("codec_name")
+            elif codec_type == "audio":
                 has_audio = True
-                audio_codec = stream.get('codec_name')
-                if 'sample_rate' in stream:
+                audio_codec = stream.get("codec_name")
+                if "sample_rate" in stream:
                     try:
-                        audio_sample_rate = int(stream['sample_rate'])
+                        audio_sample_rate = int(stream["sample_rate"])
                     except ValueError:
                         pass
-                if 'channels' in stream:
+                if "channels" in stream:
                     try:
-                        audio_channels = int(stream['channels'])
+                        audio_channels = int(stream["channels"])
                     except ValueError:
                         pass
-    
+
     return MediaInfo(
         duration_seconds=duration_seconds,
         has_video=has_video,
@@ -92,7 +85,7 @@ def probe_media(path: Path) -> MediaInfo:
         video_codec=video_codec,
         audio_codec=audio_codec,
         audio_sample_rate=audio_sample_rate,
-        audio_channels=audio_channels
+        audio_channels=audio_channels,
     )
 
 
@@ -170,12 +163,16 @@ def stretch_audio_to_duration(
 
     cmd = [
         str(ffmpeg_path),
-        '-nostdin',
-        '-loglevel', 'error',
-        '-i', str(input_audio_path),
-        '-filter:a', atempo_chain,
-        '-y',
-        '-f', 'wav',
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        str(input_audio_path),
+        "-filter:a",
+        atempo_chain,
+        "-y",
+        "-f",
+        "wav",
         str(output_audio_path),
     ]
 
@@ -190,7 +187,7 @@ PAD_TOLERANCE_SECONDS: float = 0.5  # Normal atempo/TTS rounding noise (<500ms),
 def mux_video_and_audio(
     ffmpeg_path: Path,
     input_video_path: Path,
-    dubbed_audio_path: Path, 
+    dubbed_audio_path: Path,
     output_path: Path,
     audio_bitrate: str = "128k",
     extra_args: list[str] | None = None,
@@ -204,10 +201,10 @@ def mux_video_and_audio(
     """
     if input_video_path.resolve() == output_path.resolve():
         raise InputMediaError("Input and output paths cannot be the same")
-    
+
     if not input_video_path.exists():
         raise InputMediaError(f"Input video file does not exist: {input_video_path}")
-    
+
     if not dubbed_audio_path.exists():
         raise InputMediaError(f"Dubbed audio file does not exist: {dubbed_audio_path}")
 
@@ -218,10 +215,10 @@ def mux_video_and_audio(
     pad_seconds = 0.0
     if raw_gap > PAD_TOLERANCE_SECONDS:
         pad_seconds = raw_gap + 0.25
-    
+
     # Create temporary output file
-    temp_output = output_path.with_suffix(output_path.suffix + '.tmp')
-    
+    temp_output = output_path.with_suffix(output_path.suffix + ".tmp")
+
     try:
         if pad_seconds > 0.0:
             # Video needs padding: re-encode with the last frame frozen
@@ -229,62 +226,83 @@ def mux_video_and_audio(
             # as the audio.
             cmd = [
                 str(ffmpeg_path),
-                '-nostdin',
-                '-loglevel', 'error',
-                '-i', str(input_video_path),      # Input video
-                '-i', str(dubbed_audio_path),     # Input dubbed audio
-                '-filter:v', f'tpad=stop_mode=clone:stop_duration={pad_seconds:.3f}',
-                '-c:v', 'libx264',                # Must re-encode to apply a video filter
-                '-preset', 'medium',
-                '-crf', '18',                     # Visually near-lossless
-                '-c:a', 'aac',                    # Encode audio as AAC
-                '-b:a', audio_bitrate,            # Set audio bitrate
-                '-map', '0:v:0',                  # Map first video stream from first input
-                '-map', '1:a:0',                  # Map first audio stream from second input
-                '-y',                             # Overwrite output file without asking
-                '-f', 'mp4',                      # Force MP4 container explicitly — the
-                                                   # temp path ends in '.tmp' (not '.mp4'),
-                                                   # so ffmpeg can't infer the format from
-                                                   # the filename extension alone.
-                *(extra_args or []),              # Optional output options (e.g. metadata)
-                str(temp_output)                  # Temporary output path
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(input_video_path),  # Input video
+                "-i",
+                str(dubbed_audio_path),  # Input dubbed audio
+                "-filter:v",
+                f"tpad=stop_mode=clone:stop_duration={pad_seconds:.3f}",
+                "-c:v",
+                "libx264",  # Must re-encode to apply a video filter
+                "-preset",
+                "medium",
+                "-crf",
+                "18",  # Visually near-lossless
+                "-c:a",
+                "aac",  # Encode audio as AAC
+                "-b:a",
+                audio_bitrate,  # Set audio bitrate
+                "-map",
+                "0:v:0",  # Map first video stream from first input
+                "-map",
+                "1:a:0",  # Map first audio stream from second input
+                "-y",  # Overwrite output file without asking
+                "-f",
+                "mp4",  # Force MP4 container explicitly — the
+                # temp path ends in '.tmp' (not '.mp4'),
+                # so ffmpeg can't infer the format from
+                # the filename extension alone.
+                *(extra_args or []),  # Optional output options (e.g. metadata)
+                str(temp_output),  # Temporary output path
             ]
         else:
             # Video is already at least as long as audio — stream-copy is
             # safe and avoids an unnecessary re-encode.
             cmd = [
                 str(ffmpeg_path),
-                '-nostdin',
-                '-loglevel', 'error',
-                '-i', str(input_video_path),      # Input video
-                '-i', str(dubbed_audio_path),     # Input dubbed audio
-                '-c:v', 'copy',                   # Copy video stream (don't re-encode)
-                '-c:a', 'aac',                    # Encode audio as AAC
-                '-b:a', audio_bitrate,            # Set audio bitrate
-                '-map', '0:v:0',                  # Map first video stream from first input
-                '-map', '1:a:0',                  # Map first audio stream from second input
-                '-y',                             # Overwrite output file without asking
-                '-f', 'mp4',
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(input_video_path),  # Input video
+                "-i",
+                str(dubbed_audio_path),  # Input dubbed audio
+                "-c:v",
+                "copy",  # Copy video stream (don't re-encode)
+                "-c:a",
+                "aac",  # Encode audio as AAC
+                "-b:a",
+                audio_bitrate,  # Set audio bitrate
+                "-map",
+                "0:v:0",  # Map first video stream from first input
+                "-map",
+                "1:a:0",  # Map first audio stream from second input
+                "-y",  # Overwrite output file without asking
+                "-f",
+                "mp4",
                 *(extra_args or []),
-                str(temp_output)
+                str(temp_output),
             ]
-        
+
         # Execute FFmpeg command
         result = SubprocessManager.run_tracked(cmd)
-        
+
         if result.returncode != 0:
             raise MuxError(f"FFmpeg mux failed: {result.stderr}")
-        
+
         # Verify output has both video and audio
         output_info = probe_media(temp_output)
         if not output_info.has_video:
             raise MuxError("Output video is missing video stream")
         if not output_info.has_audio:
             raise MuxError("Output video is missing audio stream")
-        
+
         # Atomically replace final output
         atomic_replace(temp_output, output_path)
-        
+
     except Exception as e:
         # Clean up temp file on failure
         if temp_output.exists():
@@ -295,13 +313,13 @@ def mux_video_and_audio(
 def verify_output_media(path: Path) -> MediaInfo:
     """Verify output media has both video and audio streams."""
     media_info = probe_media(path)
-    
+
     if not media_info.has_video:
         raise MuxError("Output media is missing video stream")
-    
+
     if not media_info.has_audio:
         raise MuxError("Output media is missing audio stream")
-    
+
     return media_info
 
 
@@ -309,6 +327,7 @@ def atomic_replace(src: Path, dst: Path) -> None:
     """Atomically replace destination file with source file."""
     # os.replace is atomic on the same filesystem (POSIX + Windows).
     import os
+
     try:
         os.replace(src, dst)
     except OSError:

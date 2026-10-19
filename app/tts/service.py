@@ -129,17 +129,14 @@ class TTSService:
         self.primary_requests = 0
         self.overflow_requests = 0
 
-    def _route(
-        self, num_chunks: int, duration_s: float, remaining: dict[str, int] | None
-    ) -> list[str]:
+    def _route(self, num_chunks: int, duration_s: float, remaining: dict[str, int] | None) -> list[str]:
         """Provider slot per chunk: 'primary' or 'overflow'."""
         if self.strategy == "throughput":
             if self.overflow is None:
                 raise ConfigurationError("throughput strategy needs an overflow provider")
             if not self.live_benchmark_passed:
                 raise ConfigurationError(
-                    "throughput strategy requires a passed Live-vs-3.1 benchmark "
-                    "(PLAN section 54)"
+                    "throughput strategy requires a passed Live-vs-3.1 benchmark (PLAN section 54)"
                 )
             return ["overflow"] * num_chunks
         plan = self.quota.plan(duration_s, remaining=remaining)
@@ -206,9 +203,7 @@ class TTSService:
                 self.overflow_requests += 1
             actual_model = getattr(provider, "model_used", getattr(provider, "model", None))
             sidecar_key = (
-                tts_cache_key([s.target_text or "" for s in segs], voice, model=actual_model)
-                if actual_model
-                else key
+                tts_cache_key([s.target_text or "" for s in segs], voice, model=actual_model) if actual_model else key
             )
             sidecar.write_text(sidecar_key, encoding="utf-8")
             paths.append(out)

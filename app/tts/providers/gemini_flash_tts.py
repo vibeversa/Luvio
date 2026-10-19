@@ -83,11 +83,7 @@ class GeminiFlashTTSProvider:
     ) -> None:
         self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
-        self.fallback_models = (
-            list(fallback_models)
-            if fallback_models is not None
-            else list(DEFAULT_FALLBACK_MODELS)
-        )
+        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
         self.model_used = self.model
         self.requests_made = 0
         self.exhausted_models: set[str] = set()
@@ -97,9 +93,7 @@ class GeminiFlashTTSProvider:
     def api_key(self) -> str:
         return self.key_pool.current_key
 
-    def _call(
-        self, segments: list[DubbingSegment], voice: VoiceProfile, out_path: Path
-    ) -> Path:
+    def _call(self, segments: list[DubbingSegment], voice: VoiceProfile, out_path: Path) -> Path:
         from google import genai
         from google.genai import types
 
@@ -110,9 +104,7 @@ class GeminiFlashTTSProvider:
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=voice.voice_name
-                    )
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice.voice_name)
                 ),
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),

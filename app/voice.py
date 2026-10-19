@@ -135,9 +135,7 @@ GEMINI_PREBUILT_VOICES = {
 # bare gender words, and "auto". The pipeline is free to resolve these from
 # speaker-gender detection and content classification. Every other request names
 # a concrete profile and must survive both stages untouched.
-GENERIC_VOICE_REQUESTS = frozenset(
-    {"", "auto", "default", "narrator", "fa-narrator-01", "male", "female"}
-)
+GENERIC_VOICE_REQUESTS = frozenset({"", "auto", "default", "narrator", "fa-narrator-01", "male", "female"})
 
 
 def is_generic_voice_request(name: str | None) -> bool:
@@ -242,7 +240,7 @@ def estimate_pitch_f0(audio_path: Path, max_duration_s: float = 30.0) -> tuple[f
     frame_len = int(0.030 * sub_rate)
     step = int(0.200 * sub_rate)  # Sample every 200ms
     min_lag = max(1, int(sub_rate / 350))  # max 350 Hz
-    max_lag = min(frame_len - 1, int(sub_rate / 75))   # min 75 Hz
+    max_lag = min(frame_len - 1, int(sub_rate / 75))  # min 75 Hz
 
     f0_estimates: list[float] = []
 
@@ -309,6 +307,7 @@ def detect_speaker_voice_gemini(
 
     # Encode snippet to mono 16-bit WAV bytes
     import io
+
     bio = io.BytesIO()
     with wave.open(bio, "wb") as out_w:
         out_w.setnchannels(channels)
@@ -365,12 +364,14 @@ def detect_speaker_voice_gemini(
                 key_pool.set_current_key(next_key)
                 logger.warning(
                     "Voice detection with model %s failed: 429 rate limit. Switching to next API key (%s)...",
-                    model, key_pool.mask_key(next_key)
+                    model,
+                    key_pool.mask_key(next_key),
                 )
                 continue
             raise
 
     from app.translation.providers.gemini_flash import extract_json, response_text
+
     data = extract_json(response_text(response))
 
     gender = str(data.get("gender", "male")).strip().lower()

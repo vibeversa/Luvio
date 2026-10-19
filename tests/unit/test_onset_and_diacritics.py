@@ -108,9 +108,7 @@ class TestSpeechOnsetAndPlacement:
         # Dubbed audio is 2.5s (2500ms) long
         fitted_durations = {"S0001": 2500}
 
-        placements = calculate_segment_placements(
-            project, fitted_durations, source_audio_path=wav_path
-        )
+        placements = calculate_segment_placements(project, fitted_durations, source_audio_path=wav_path)
         # Should be placed around 4000ms instead of 0ms!
         assert 3900 <= placements["S0001"] <= 4100
 
@@ -128,9 +126,7 @@ class TestSpeechOnsetAndPlacement:
         project = DubbingProject(project_id="p1", source_media="test.mp4", segments=[seg])
         fitted_durations = {"S0001": 3500}
 
-        placements = calculate_segment_placements(
-            project, fitted_durations, source_audio_path=wav_path
-        )
+        placements = calculate_segment_placements(project, fitted_durations, source_audio_path=wav_path)
         # Must not exceed window end (10000 - 3500 = 6500ms)
         assert placements["S0001"] <= 6500
 
@@ -148,7 +144,9 @@ class TestSpeechOnsetAndPlacement:
 
         # Placed at 4000ms
         out_wav = m.render_dialogue_track(
-            project, fitted, tmp_path / "dialogue.wav",
+            project,
+            fitted,
+            tmp_path / "dialogue.wav",
             total_duration_ms=10000,
             placements_ms={"S0001": 4000},
         )
@@ -210,6 +208,7 @@ class TestSegmentationGapMergeProtection:
 class TestVibeInheritance:
     def test_context_to_voice_profile_incorporates_speaker_vibe(self):
         from app.content_classifier import VideoContext
+
         ctx = VideoContext(
             category="online_course",
             summary="Coding course",

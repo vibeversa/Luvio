@@ -91,7 +91,7 @@ def stages_from(stage: str | PipelineState) -> list[str]:
         raise ConfigurationError(f"unknown stage {name!r} (known: {values})")
     if name in (PipelineState.COMPLETED.value, PipelineState.FAILED.value):
         raise ConfigurationError(f"cannot force-stage {name}")
-    return values[values.index(name):]
+    return values[values.index(name) :]
 
 
 def prune_stages(manifest: Any, stage: str | PipelineState) -> Any:
@@ -133,13 +133,11 @@ async def run_stages(
             try:
                 await fn(job_dir)
             except Exception as exc:
-                is_paused = (
-                    isinstance(exc, JobPausedError)
-                    or (cancel_token and hasattr(cancel_token, "is_paused") and cancel_token.is_paused())
+                is_paused = isinstance(exc, JobPausedError) or (
+                    cancel_token and hasattr(cancel_token, "is_paused") and cancel_token.is_paused()
                 )
-                is_cancelled = (
-                    isinstance(exc, (JobCancelledError, asyncio.CancelledError))
-                    or (cancel_token and hasattr(cancel_token, "is_cancelled") and cancel_token.is_cancelled())
+                is_cancelled = isinstance(exc, (JobCancelledError, asyncio.CancelledError)) or (
+                    cancel_token and hasattr(cancel_token, "is_cancelled") and cancel_token.is_cancelled()
                 )
                 if is_paused:
                     try:
@@ -329,9 +327,7 @@ def default_studio_context(
 
 def save_project(job_dir: Path, project: DubbingProject) -> Path:
     path = Path(job_dir) / "project.json"
-    path.write_text(
-        json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    path.write_text(json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
     return path
 
 
@@ -459,7 +455,8 @@ async def run_studio_job(
                 if is_voice_pinned(ctx):
                     logger.info(
                         "Voice %s was requested explicitly; keeping it instead of the detected %s",
-                        ctx.voice.voice_name, matched_voice.voice_name,
+                        ctx.voice.voice_name,
+                        matched_voice.voice_name,
                     )
                 else:
                     # Narrator default in use — adopt the detected/matched profile
@@ -473,9 +470,13 @@ async def run_studio_job(
         qplan = QuotaPlanner().plan(info.duration_seconds)
         logger.info(
             "source %.1fs; plan: STT %d + TR %d + TTS %d+%d + ALIGN %d = ~%d calls",
-            info.duration_seconds, qplan.source_stt_requests, qplan.translation_requests,
-            qplan.primary_tts_chunks, qplan.fallback_tts_chunks,
-            qplan.target_alignment_requests, qplan.estimated_api_calls,
+            info.duration_seconds,
+            qplan.source_stt_requests,
+            qplan.translation_requests,
+            qplan.primary_tts_chunks,
+            qplan.fallback_tts_chunks,
+            qplan.target_alignment_requests,
+            qplan.estimated_api_calls,
         )
         if qplan.fallback_tts_chunks > 0:
             logger.warning(
@@ -494,9 +495,7 @@ async def run_studio_job(
             if (not ctx.source_language or ctx.source_language.strip().lower() in ("auto", "detect", "none"))
             else ctx.source_language.strip()
         )
-        words = await ctx.source_transcriber.transcribe(
-            job_dir / "source" / "audio.wav", language=source_lang
-        )
+        words = await ctx.source_transcriber.transcribe(job_dir / "source" / "audio.wav", language=source_lang)
         save_transcript(words, job_dir / "transcript" / "words.json")
         if hasattr(ctx.source_transcriber, "model_used") and ctx.source_transcriber.model_used:
             manifest_now = v2manifest.load_manifest(job_dir)
@@ -519,6 +518,7 @@ async def run_studio_job(
 
         # Content & context classification
         from app.content_classifier import classify_video_content
+
         full_text = " ".join(s.source_text for s in segments)
         vcontext = classify_video_content(
             full_text,
@@ -529,7 +529,9 @@ async def run_studio_job(
         ctx.video_context = vcontext
         logger.info(
             "Video content classified: category=%s (tone=%s, voice=%s)",
-            vcontext.category, vcontext.tone_and_style, vcontext.recommended_voice,
+            vcontext.category,
+            vcontext.tone_and_style,
+            vcontext.recommended_voice,
         )
 
         # If voice is auto-detected or generic narrator, adopt context-matched profile
@@ -539,7 +541,12 @@ async def run_studio_job(
                 profile_id=f"ctx-{vcontext.category}",
                 speaker_vibe=detected_vibe,
             )
-            logger.info("Context-tailored voice adopted: %s (name=%s, vibe=%s)", ctx.voice.id, ctx.voice.voice_name, ctx.voice.vibe)
+            logger.info(
+                "Context-tailored voice adopted: %s (name=%s, vibe=%s)",
+                ctx.voice.id,
+                ctx.voice.voice_name,
+                ctx.voice.vibe,
+            )
 
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.models["voice"] = ctx.voice.voice_name
@@ -578,7 +585,8 @@ async def run_studio_job(
             job_dir / "translation" / "translation.json",
         )
         v2manifest.mark_stage_complete(
-            job_dir, "TRANSLATED",
+            job_dir,
+            "TRANSLATED",
             {"project": "project.json", "translation": "translation/translation.json"},
         )
 
@@ -605,9 +613,7 @@ async def run_studio_job(
             by_id = {s.id: s for s in ctx.project.segments}
             for chunk in chunks:
                 out = tts_dir / chunk_filename(chunk.chunk_id)
-                await ctx.tts_primary.synthesize_chunk(
-                    [by_id[sid] for sid in chunk.segments], ctx.voice, out
-                )
+                await ctx.tts_primary.synthesize_chunk([by_id[sid] for sid in chunk.segments], ctx.voice, out)
                 for sid in chunk.segments:
                     by_id[sid].status = SegmentStatus.SYNTHESIZED
         save_project(job_dir, ctx.project)
@@ -642,9 +648,7 @@ async def run_studio_job(
                 combined, language=ctx.target_language, provider=ctx.target_transcriber
             )
             save_target_transcript(words, target_tr_file)
-        timings = align_segments(
-            [(s.id, s.target_text or "") for s in ctx.project.segments], words
-        )
+        timings = align_segments([(s.id, s.target_text or "") for s in ctx.project.segments], words)
         timing_by_id = {t.segment_id: t for t in timings}
         for seg in ctx.project.segments:
             t = timing_by_id.get(seg.id)
@@ -656,21 +660,19 @@ async def run_studio_job(
 
         manifest_now = v2manifest.load_manifest(job_dir)
         overridden_ids = {
-            ov["segment_id"]
-            for ov in getattr(manifest_now, "manual_overrides", [])
-            if ov.get("stage") == "ALIGNED"
+            ov["segment_id"] for ov in getattr(manifest_now, "manual_overrides", []) if ov.get("stage") == "ALIGNED"
         }
 
         MIN_ALIGNMENT_CONFIDENCE = 0.50
         bad = [
-            t for t in timings
+            t
+            for t in timings
             if (t.end_ms <= t.start_ms or t.confidence < MIN_ALIGNMENT_CONFIDENCE)
             and t.segment_id not in overridden_ids
         ]
         if bad:
             raise AlignmentQualityError(
-                "Low-confidence target alignment for: "
-                + ", ".join(f"{t.segment_id}({t.confidence:.2f})" for t in bad)
+                "Low-confidence target alignment for: " + ", ".join(f"{t.segment_id}({t.confidence:.2f})" for t in bad)
             )
         apply_alignment(ctx.project, timings)
         out = segment_audio.split_all_chunks(
@@ -682,7 +684,8 @@ async def run_studio_job(
             seg.generated_audio_path = str(out[seg.id])
         save_project(job_dir, ctx.project)
         v2manifest.mark_stage_complete(
-            job_dir, "ALIGNED",
+            job_dir,
+            "ALIGNED",
             {"project": "project.json", "target_transcript": "alignment/target-transcript.json"},
         )
 
@@ -780,7 +783,10 @@ async def run_studio_job(
                             src_by_id[seg.id] = out_wav
                             logger.info(
                                 "Re-dubbed segment %s shortened: %d ms -> %d ms (budget: %d ms)",
-                                seg.id, old_dur, new_dur, budget_ms,
+                                seg.id,
+                                old_dur,
+                                new_dur,
+                                budget_ms,
                             )
                         else:
                             seg.target_text = old_text
@@ -788,7 +794,9 @@ async def run_studio_job(
                                 tmp_wav.unlink()
                             logger.warning(
                                 "Re-dubbed segment %s did not shorten audio (%d ms -> %d ms); keeping original",
-                                seg.id, old_dur, new_dur,
+                                seg.id,
+                                old_dur,
+                                new_dur,
                             )
                     except Exception as redub_err:
                         seg.target_text = old_text
@@ -817,7 +825,9 @@ async def run_studio_job(
                 else ((total_ms - seg.start_ms) if total_ms and total_ms > seg.start_ms else seg.source_duration_ms)
             )
             collision_budget_ms = max(500, available_ms - 30)
-            budget_ms = max(500, min(collision_budget_ms, max(seg.source_duration_ms, int(seg.source_duration_ms * 1.15))))
+            budget_ms = max(
+                500, min(collision_budget_ms, max(seg.source_duration_ms, int(seg.source_duration_ms * 1.15)))
+            )
 
             base_plan = plan_timing(seg.id, seg.source_duration_ms, actual_dur)
             if actual_dur <= budget_ms:
@@ -847,7 +857,10 @@ async def run_studio_job(
                     applied_ratio = min(max(required_ratio, collision_ratio), MAX_FALLBACK_ATEMPO)
                     logger.warning(
                         "Segment %s exceeds safe atempo ratio (required=%.2fx, collision_ratio=%.2fx); applying bounded speedup %.2fx",
-                        seg.id, required_ratio, collision_ratio, applied_ratio,
+                        seg.id,
+                        required_ratio,
+                        collision_ratio,
+                        applied_ratio,
                     )
                     timing = SegmentTiming(
                         segment_id=seg.id,
@@ -880,19 +893,18 @@ async def run_studio_job(
         if rw or rg:
             logger.info("timing summary: flagged rewrite=%s regenerate=%s", len(rw), len(rg))
         v2manifest.mark_stage_complete(
-            job_dir, "TIMED",
+            job_dir,
+            "TIMED",
             {"project": "project.json", "timing": "mix/segment-timing.json"},
         )
 
     async def h_mixed(_: Path) -> None:
         assert ctx.project is not None
-        fitted = {
-            s.id: Path(job_dir) / "mix" / "fitted" / f"{s.id}.fitted.wav"
-            for s in ctx.project.segments
-        }
+        fitted = {s.id: Path(job_dir) / "mix" / "fitted" / f"{s.id}.fitted.wav" for s in ctx.project.segments}
         durations = {sid: wav_duration_ms(p) for sid, p in fitted.items()}
 
         from app.media.onset import calculate_segment_placements
+
         source_audio = job_dir / "source" / "audio.wav"
         transcript_words = job_dir / "transcript" / "words.json"
         placements_ms = calculate_segment_placements(
@@ -905,19 +917,24 @@ async def run_studio_job(
         total_ms = v2manifest.load_manifest(job_dir).source_duration_ms or None
         dialogue = await run_blocking(
             render_dialogue_track,
-            ctx.project, fitted, job_dir / "mix" / "dialogue.wav",
+            ctx.project,
+            fitted,
+            job_dir / "mix" / "dialogue.wav",
             total_duration_ms=total_ms,
             placements_ms=placements_ms,
         )
         raw_bed = await run_blocking(
             extract_source_audio,
-            ctx.input_path, job_dir / "mix" / "background.wav",
-            sample_rate=_dialogue_rate(dialogue), channels=1,
+            ctx.input_path,
+            job_dir / "mix" / "background.wav",
+            sample_rate=_dialogue_rate(dialogue),
+            channels=1,
         )
         bed = raw_bed
 
         # Check vocal separation (if requested / available)
         from app.media.separation import get_vocal_separator
+
         separator = get_vocal_separator(ctx.vocal_removal)
         if separator.is_available():
             sep_res = await run_blocking(separator.separate, raw_bed, job_dir / "mix" / "separation")
@@ -935,7 +952,9 @@ async def run_studio_job(
         )
         await run_blocking(
             mix_final,
-            dialogue, bed, job_dir / "mix" / "mixed.wav",
+            dialogue,
+            bed,
+            job_dir / "mix" / "mixed.wav",
             windows,
             dialogue_db=ctx.dialogue_db,
             bed_db=ctx.bed_db,
@@ -946,15 +965,15 @@ async def run_studio_job(
     async def h_rendered(_: Path) -> None:
         final = await run_blocking(
             render_final,
-            ctx.ffmpeg_path, ctx.input_path, job_dir / "mix" / "mixed.wav",
+            ctx.ffmpeg_path,
+            ctx.input_path,
+            job_dir / "mix" / "mixed.wav",
             final_output_path(job_dir),
             audio_bitrate=ctx.audio_bitrate,
             title=ctx.input_path.stem,
             audio_language=ctx.target_language,
         )
-        v2manifest.mark_stage_complete(
-            job_dir, "RENDERED", {"final": str(final.relative_to(job_dir))}
-        )
+        v2manifest.mark_stage_complete(job_dir, "RENDERED", {"final": str(final.relative_to(job_dir))})
 
     handlers = {
         "SOURCE_READY": h_source_ready,
@@ -977,7 +996,5 @@ async def run_studio_job(
     if ctx.final_destination is not None and ctx.final_destination != final:
         ctx.final_destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(final, ctx.final_destination)
-    v2manifest.mark_stage_complete(
-        job_dir, "COMPLETED", {"final": str(final.relative_to(job_dir))}
-    )
+    v2manifest.mark_stage_complete(job_dir, "COMPLETED", {"final": str(final.relative_to(job_dir))})
     return final

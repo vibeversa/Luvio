@@ -66,9 +66,7 @@ class DubbingSegment:
             raise ValueError(f"segment {self.id}: start_ms must be >= 0")
         if isinstance(self.status, str):
             self.status = SegmentStatus(self.status)
-        if self.alignment_confidence is not None and not (
-            0.0 <= self.alignment_confidence <= 1.0
-        ):
+        if self.alignment_confidence is not None and not (0.0 <= self.alignment_confidence <= 1.0):
             raise ValueError(f"segment {self.id}: alignment_confidence must be 0..1")
 
     @property
@@ -97,19 +95,11 @@ class DubbingSegment:
             target_text=data.get("target_text"),
             generated_audio_path=data.get("generated_audio_path"),
             target_audio_start_ms=(
-                None
-                if data.get("target_audio_start_ms") is None
-                else int(data["target_audio_start_ms"])
+                None if data.get("target_audio_start_ms") is None else int(data["target_audio_start_ms"])
             ),
-            target_audio_end_ms=(
-                None
-                if data.get("target_audio_end_ms") is None
-                else int(data["target_audio_end_ms"])
-            ),
+            target_audio_end_ms=(None if data.get("target_audio_end_ms") is None else int(data["target_audio_end_ms"])),
             alignment_confidence=(
-                None
-                if data.get("alignment_confidence") is None
-                else float(data["alignment_confidence"])
+                None if data.get("alignment_confidence") is None else float(data["alignment_confidence"])
             ),
             status=SegmentStatus(str(data.get("status", "pending"))),
         )
@@ -242,15 +232,9 @@ class DubbingProject:
             source_language=str(data.get("source_language", "en")),
             target_language=str(data.get("target_language", "fa")),
             segments=[DubbingSegment.from_dict(s) for s in data.get("segments", [])],
-            translation_model=str(
-                data.get("translation_model", models.get("translation", "gemini-3.8-flash"))
-            ),
-            tts_model=str(
-                data.get("tts_model", models.get("tts", "gemini-3.1-flash-tts-preview"))
-            ),
-            transcribe_model=str(
-                data.get("transcribe_model", models.get("transcribe", "gemini-3.5-transcribe"))
-            ),
+            translation_model=str(data.get("translation_model", models.get("translation", "gemini-3.8-flash"))),
+            tts_model=str(data.get("tts_model", models.get("tts", "gemini-3.1-flash-tts-preview"))),
+            transcribe_model=str(data.get("transcribe_model", models.get("transcribe", "gemini-3.5-transcribe"))),
             pipeline_version=str(data.get("pipeline_version", PIPELINE_VERSION)),
         )
 
@@ -268,8 +252,7 @@ def ensure_timeline_immutable(
     after_ids = [str(a.get("id")) for a in after]
     if len(after) != len(before) or set(after_ids) != set(before_by_id):
         raise ValueError(
-            f"{context}: segment count/id mismatch "
-            f"(expected {sorted(before_by_id)}, got {sorted(after_ids)})"
+            f"{context}: segment count/id mismatch (expected {sorted(before_by_id)}, got {sorted(after_ids)})"
         )
     for item in after:
         seg_id = str(item["id"])

@@ -44,9 +44,9 @@ def _project(pairs: list[tuple[int, int | None]]) -> DubbingProject:
 
 
 def test_thresholds():
-    assert plan_timing("S1", 2800, 2700).action == "accept"      # 3.6%
-    assert plan_timing("S1", 2800, 2950).action == "atempo"      # 5.4%
-    assert plan_timing("S1", 2800, 3200).action == "rewrite"     # 14%
+    assert plan_timing("S1", 2800, 2700).action == "accept"  # 3.6%
+    assert plan_timing("S1", 2800, 2950).action == "atempo"  # 5.4%
+    assert plan_timing("S1", 2800, 3200).action == "rewrite"  # 14%
     assert plan_timing("S1", 2800, 3800).action == "regenerate"  # 36%
     assert plan_timing("S1", 2800, 2000).action == "regenerate"  # too short also flags
     with pytest.raises(ValueError):
@@ -84,9 +84,7 @@ def test_save_load_timings_roundtrip(tmp_path: Path):
 
 def _tone(path: Path, seconds: float, rate: int = 24000, amp: int = 8000) -> Path:
     n = int(seconds * rate)
-    frames = struct.pack(
-        f"<{n}h", *[int(amp * math.sin(2 * math.pi * 440 * i / rate)) for i in range(n)]
-    )
+    frames = struct.pack(f"<{n}h", *[int(amp * math.sin(2 * math.pi * 440 * i / rate)) for i in range(n)])
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -133,24 +131,20 @@ def test_render_dialogue_places_at_source_starts(tmp_path: Path):
     out = m.render_dialogue_track(p, fitted, tmp_path / "dialogue.wav")
     pcm, rate = m.read_wav(out)
     assert m.wav_duration_ms(out) == pytest.approx(7000, abs=10)
-    assert m._samples_at(pcm, rate, 500) > 1000   # inside S0001
-    assert m._samples_at(pcm, rate, 3000) < 100    # gap silence
-    assert m._samples_at(pcm, rate, 5500) > 1000   # inside S0002
+    assert m._samples_at(pcm, rate, 500) > 1000  # inside S0001
+    assert m._samples_at(pcm, rate, 3000) < 100  # gap silence
+    assert m._samples_at(pcm, rate, 5500) > 1000  # inside S0002
 
 
 def test_envelope_ducks_only_under_speech():
-    env = m.ducking_envelope(
-        1000, [(400, 600)], duck_gain=0.1, attack_samples=0, release_samples=0
-    )
+    env = m.ducking_envelope(1000, [(400, 600)], duck_gain=0.1, attack_samples=0, release_samples=0)
     assert all(g == 1.0 for g in env[:400])
     assert all(g == pytest.approx(0.1) for g in env[400:600])
     assert all(g == 1.0 for g in env[600:])
 
 
 def test_envelope_ramps_monotonic():
-    env = m.ducking_envelope(
-        1000, [(400, 600)], duck_gain=0.1, attack_samples=100, release_samples=100
-    )
+    env = m.ducking_envelope(1000, [(400, 600)], duck_gain=0.1, attack_samples=100, release_samples=100)
     attack = env[400:500]
     assert attack[0] == pytest.approx(1.0) and attack[-1] < attack[0]
     assert all(b <= a for a, b in zip(attack, attack[1:]))
@@ -171,12 +165,18 @@ def test_mix_final_ducks_bed_adds_dialogue(tmp_path: Path):
     dialogue = _const(tmp_path / "dialogue.wav", 4.0, 5000, rate)
     bed = _const(tmp_path / "bed.wav", 4.0, 4000, rate)
     out = m.mix_final(
-        dialogue, bed, tmp_path / "mixed.wav", [(1000, 2000)], bed_db=-20.0,
-        attack_ms=0, release_ms=0, target_peak=9000,  # peak IS 9000 -> gain 1.0
+        dialogue,
+        bed,
+        tmp_path / "mixed.wav",
+        [(1000, 2000)],
+        bed_db=-20.0,
+        attack_ms=0,
+        release_ms=0,
+        target_peak=9000,  # peak IS 9000 -> gain 1.0
     )
     pcm, _ = m.read_wav(out)
-    outside = m._samples_at(pcm, rate, 500)    # bed 4000 + dialogue 5000
-    inside = m._samples_at(pcm, rate, 1500)    # bed 400 + dialogue 5000
+    outside = m._samples_at(pcm, rate, 500)  # bed 4000 + dialogue 5000
+    inside = m._samples_at(pcm, rate, 1500)  # bed 400 + dialogue 5000
     assert outside == pytest.approx(9000, abs=500)
     assert inside == pytest.approx(5400, abs=500)
     assert inside < outside  # ducking audible
@@ -254,8 +254,7 @@ def test_mix_final_with_mute_speech(tmp_path: Path):
     dialogue = _const(tmp_path / "d.wav", 1.0, 5000, rate)
     bed = _const(tmp_path / "b.wav", 1.0, 5000, rate)
     out = m.mix_final(
-        dialogue, bed, tmp_path / "mx.wav", [(0, 1000)],
-        mute_speech=True, attack_ms=0, release_ms=0, target_peak=5000
+        dialogue, bed, tmp_path / "mx.wav", [(0, 1000)], mute_speech=True, attack_ms=0, release_ms=0, target_peak=5000
     )
     pcm, _ = m.read_wav(out)
     # Inside speech (duck_gain == 0.0), bed is 0 and only dialogue (5000) contributes
@@ -293,12 +292,16 @@ def test_mix_final_dialogue_boost(tmp_path: Path):
     # Target peak is 10000 matching bed peak -> normalization gain is exactly 1.0
     # +6.02 dB is ~2.0x gain -> 2000 * 2.0 = ~4000
     out = m.mix_final(
-        dialogue, bed, tmp_path / "boosted.wav", [(0, 1000)],
-        dialogue_db=6.02, bed_db=-60.0, target_peak=10000,
-        attack_ms=0, release_ms=0,
+        dialogue,
+        bed,
+        tmp_path / "boosted.wav",
+        [(0, 1000)],
+        dialogue_db=6.02,
+        bed_db=-60.0,
+        target_peak=10000,
+        attack_ms=0,
+        release_ms=0,
     )
     pcm, _ = m.read_wav(out)
     samples = m._unpack(pcm)
     assert samples[0] == pytest.approx(4000, abs=50)
-
-

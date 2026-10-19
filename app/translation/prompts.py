@@ -55,9 +55,7 @@ def build_translation_payload(
                     "id": str(s["id"]),
                     "start_ms": int(s["start_ms"]),
                     "end_ms": int(s["end_ms"]),
-                    "duration_ms": int(
-                        s.get("duration_ms", int(s["end_ms"]) - int(s["start_ms"]))
-                    ),
+                    "duration_ms": int(s.get("duration_ms", int(s["end_ms"]) - int(s["start_ms"]))),
                     "speaker": str(s.get("speaker", s.get("speaker_id", "spk_1"))),
                     "source": str(s.get("source", s.get("source_text", ""))),
                 }
@@ -99,10 +97,7 @@ def build_repair_payload(
                 "source": str(f.get("source", f.get("source_text", ""))),
                 "current_target": str(f.get("target", f.get("target_text", ""))),
                 "target_duration_ms": int(
-                    (target_duration_ms or {}).get(
-                        str(f.get("id")), f.get("duration_target_ms", 0)
-                    )
-                    or 0
+                    (target_duration_ms or {}).get(str(f.get("id")), f.get("duration_target_ms", 0)) or 0
                 ),
                 "reason": f.get("flag_reason", f.get("type", "flagged")),
             }

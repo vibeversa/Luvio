@@ -42,159 +42,175 @@ Examples:
 
     parser = argparse.ArgumentParser(
         description="YouTube Video Dubbing Studio\n"
-                    "Automated speech-to-speech dubbing into Persian (Farsi) and other languages.",
+        "Automated speech-to-speech dubbing into Persian (Farsi) and other languages.",
         epilog=epilog_text,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
     req_group = parser.add_argument_group("Required Arguments (CLI Mode)")
-    req_group.add_argument(
-        "--input", "-i", type=Path, default=None,
-        help="Path to input MP4 video file"
-    )
-    req_group.add_argument(
-        "--output", "-o", type=Path, default=None,
-        help="Path to output dubbed MP4 video file"
-    )
+    req_group.add_argument("--input", "-i", type=Path, default=None, help="Path to input MP4 video file")
+    req_group.add_argument("--output", "-o", type=Path, default=None, help="Path to output dubbed MP4 video file")
 
     studio_group = parser.add_argument_group("Web Studio UI Options")
     studio_group.add_argument(
-        "--studio", action="store_true",
-        help="Launch the local Web Studio UI server on http://127.0.0.1:8765"
+        "--studio", action="store_true", help="Launch the local Web Studio UI server on http://127.0.0.1:8765"
     )
+    studio_group.add_argument("--port", type=int, default=8765, help="Port for Web Studio server (default: 8765)")
     studio_group.add_argument(
-        "--port", type=int, default=8765,
-        help="Port for Web Studio server (default: 8765)"
-    )
-    studio_group.add_argument(
-        "--no-browser", action="store_true",
-        help="Do not open browser automatically when launching studio"
+        "--no-browser", action="store_true", help="Do not open browser automatically when launching studio"
     )
 
     job_group = parser.add_argument_group("Job Management & Execution Options")
     job_group.add_argument(
-        "--rerun", metavar="JOB_ID", default=None,
+        "--rerun",
+        metavar="JOB_ID",
+        default=None,
         help="Re-run an existing job with new parameters, reusing the stages the new\n"
-             "parameters do not affect (e.g. --rerun my-video --target-lang es re-translates\n"
-             "onward but keeps Source/Transcribe/Segment). Implies --resume; --input/-i and\n"
-             "--output/-o are not needed. The stage to re-run from is derived from which\n"
-             "parameters changed, and can be pulled earlier with --from-stage."
+        "parameters do not affect (e.g. --rerun my-video --target-lang es re-translates\n"
+        "onward but keeps Source/Transcribe/Segment). Implies --resume; --input/-i and\n"
+        "--output/-o are not needed. The stage to re-run from is derived from which\n"
+        "parameters changed, and can be pulled earlier with --from-stage.",
     )
     job_group.add_argument(
-        "--from-stage", default=None,
+        "--from-stage",
+        default=None,
         help="With --rerun/--duplicate, re-run from at least this stage. Never honoured\n"
-             "if it is later than the stage the changed parameters already require."
+        "if it is later than the stage the changed parameters already require.",
     )
     job_group.add_argument(
-        "--duplicate", metavar="JOB_ID", default=None,
+        "--duplicate",
+        metavar="JOB_ID",
+        default=None,
         help="Copy an existing job into a new one and re-run the copy with new parameters.\n"
-             "The original job is left completely untouched — its manifest, artifacts,\n"
-             "source video and output file are all preserved. Like --rerun, the stage to\n"
-             "re-run from is derived from which parameters changed."
+        "The original job is left completely untouched — its manifest, artifacts,\n"
+        "source video and output file are all preserved. Like --rerun, the stage to\n"
+        "re-run from is derived from which parameters changed.",
     )
     job_group.add_argument(
-        "--as", dest="new_name", metavar="NAME", default=None,
+        "--as",
+        dest="new_name",
+        metavar="NAME",
+        default=None,
         help="With --duplicate, name the new job (default: <job-id>-copy, -copy-2, …).\n"
-             "Becomes a directory name, so it goes through the same sanitisation as a job title."
+        "Becomes a directory name, so it goes through the same sanitisation as a job title.",
     )
     job_group.add_argument(
-        "--job-dir", type=Path, default=None,
+        "--job-dir",
+        type=Path,
+        default=None,
         help="Durable job directory for manifest and cached stage artifacts (default: <output>.job,\n"
-             "or .dub with --rerun)"
+        "or .dub with --rerun)",
     )
     job_group.add_argument(
-        "--resume", action="store_true",
-        help="Resume an existing job from its last completed stage (reuses cached artifacts)"
+        "--resume",
+        action="store_true",
+        help="Resume an existing job from its last completed stage (reuses cached artifacts)",
     )
     job_group.add_argument(
-        "--force-stage", default=None,
+        "--force-stage",
+        default=None,
         help="Re-run from this stage onwards (e.g. TRANSLATED, TTS_PARTIAL, MIXED);\n"
-             "drops this stage and all subsequent stages from the manifest cache"
+        "drops this stage and all subsequent stages from the manifest cache",
     )
 
     lang_group = parser.add_argument_group("Language & Content Context")
     lang_group.add_argument(
-        "--source-lang", "--source-language", dest="source_lang", default=None,
-        help="Override source language (default: en / detected)"
+        "--source-lang",
+        "--source-language",
+        dest="source_lang",
+        default=None,
+        help="Override source language (default: en / detected)",
     )
     lang_group.add_argument(
-        "--target-lang", "--target-language", dest="target_lang", default=None,
-        help="Override target language (default: fa / from config)"
+        "--target-lang",
+        "--target-language",
+        dest="target_lang",
+        default=None,
+        help="Override target language (default: fa / from config)",
     )
     lang_group.add_argument(
-        "--context", choices=("auto", "course", "comedy", "tech", "documentary", "story", "vlog"),
+        "--context",
+        choices=("auto", "course", "comedy", "tech", "documentary", "story", "vlog"),
         default=None,
         help="Video content context genre (default: auto):\n"
-             "  auto (detect from transcript), course, comedy, tech, documentary, story, vlog"
+        "  auto (detect from transcript), course, comedy, tech, documentary, story, vlog",
     )
 
     voice_group = parser.add_argument_group("Voice & TTS Options")
     voice_group.add_argument(
-        "--voice", default=None,
-        help="TTS voice profile ID, alias, or Gemini voice name (default: fa-narrator-01).\n"
-             "Options: fa-narrator-01, narrator, fa-male-01, fa-female-01, male, female,\n"
-             "puck, charon, fenrir, kore, aoede\n"
-             "A named voice is used exactly as selected. Only the narrator default\n"
-             "(fa-narrator-01 / narrator / male / female) is resolved from --gender."
-    )
-    voice_group.add_argument(
-        "--gender", choices=("auto", "male", "female"), default=None,
-        help="Speaker gender for dubbing voice (default: auto):\n"
-             "  auto:   detect from source audio (Gemini / pitch F0 analysis)\n"
-             "  male:   force male voice profile (e.g. Charon / Puck / Fenrir)\n"
-             "  female: force female voice profile (e.g. Kore / Aoede)\n"
-             "Only consulted when --voice is the narrator default; an explicitly\n"
-             "named voice is never swapped out for the detected one."
-    )
-    voice_group.add_argument(
-        "--tts-strategy", choices=("quality", "balanced", "throughput"),
+        "--voice",
         default=None,
-        help="TTS quota routing and generation strategy (studio mode, default: balanced)"
+        help="TTS voice profile ID, alias, or Gemini voice name (default: fa-narrator-01).\n"
+        "Options: fa-narrator-01, narrator, fa-male-01, fa-female-01, male, female,\n"
+        "puck, charon, fenrir, kore, aoede\n"
+        "A named voice is used exactly as selected. Only the narrator default\n"
+        "(fa-narrator-01 / narrator / male / female) is resolved from --gender.",
+    )
+    voice_group.add_argument(
+        "--gender",
+        choices=("auto", "male", "female"),
+        default=None,
+        help="Speaker gender for dubbing voice (default: auto):\n"
+        "  auto:   detect from source audio (Gemini / pitch F0 analysis)\n"
+        "  male:   force male voice profile (e.g. Charon / Puck / Fenrir)\n"
+        "  female: force female voice profile (e.g. Kore / Aoede)\n"
+        "Only consulted when --voice is the narrator default; an explicitly\n"
+        "named voice is never swapped out for the detected one.",
+    )
+    voice_group.add_argument(
+        "--tts-strategy",
+        choices=("quality", "balanced", "throughput"),
+        default=None,
+        help="TTS quota routing and generation strategy (studio mode, default: balanced)",
     )
 
     audio_group = parser.add_argument_group("Audio Processing & Mixing")
     audio_group.add_argument(
-        "--bed-db", type=float, default=None,
-        help="Background bed attenuation in dB under dubbed speech (studio mode, default: -28.0)"
+        "--bed-db",
+        type=float,
+        default=None,
+        help="Background bed attenuation in dB under dubbed speech (studio mode, default: -28.0)",
     )
     audio_group.add_argument(
-        "--dialogue-db", type=float, default=None,
-        help="Dubbed dialogue volume boost in dB (studio mode, default: 4.0)"
+        "--dialogue-db", type=float, default=None, help="Dubbed dialogue volume boost in dB (studio mode, default: 4.0)"
     )
     audio_group.add_argument(
-        "--vocal-removal", choices=("auto", "demucs", "none"), default=None,
+        "--vocal-removal",
+        choices=("auto", "demucs", "none"),
+        default=None,
         help="Vocal isolation strategy for background music retention (default: auto):\n"
-             "  auto:   use Demucs if installed, otherwise skip vocal separation\n"
-             "  demucs: isolate vocals using Demucs (preserves background music and SFX)\n"
-             "  none:   keep original audio mixed with ducking"
+        "  auto:   use Demucs if installed, otherwise skip vocal separation\n"
+        "  demucs: isolate vocals using Demucs (preserves background music and SFX)\n"
+        "  none:   keep original audio mixed with ducking",
     )
     audio_group.add_argument(
-        "--mute-speech", action="store_true", default=None,
-        help="Mute original audio under speech windows completely instead of ducking"
+        "--mute-speech",
+        action="store_true",
+        default=None,
+        help="Mute original audio under speech windows completely instead of ducking",
     )
 
     model_group = parser.add_argument_group("Model Overrides")
     model_group.add_argument(
-        "--translation-model", default=None,
-        help="Override primary translation model (default: gemini-3.8-flash)"
+        "--translation-model", default=None, help="Override primary translation model (default: gemini-3.8-flash)"
     )
     model_group.add_argument(
-        "--transcribe-model", default=None,
-        help="Override primary transcription model (default: gemini-3.5-transcribe)"
+        "--transcribe-model", default=None, help="Override primary transcription model (default: gemini-3.5-transcribe)"
     )
     model_group.add_argument(
-        "--tts-model", default=None,
-        help="Override primary TTS model (default: gemini-3.1-flash-tts-preview)"
+        "--tts-model", default=None, help="Override primary TTS model (default: gemini-3.1-flash-tts-preview)"
     )
     model_group.add_argument(
-        "--repair-model", default=None,
-        help="Override primary repair model (default: gemini-3.5-flash-lite)"
+        "--repair-model", default=None, help="Override primary repair model (default: gemini-3.5-flash-lite)"
     )
 
     key_group = parser.add_argument_group("API Key Options")
     key_group.add_argument(
-        "--api-key", "--api-keys", dest="api_keys", default=None,
-        help="Google API Key or comma-separated pool of keys (overrides GOOGLE_API_KEY / GOOGLE_API_KEYS in .env)"
+        "--api-key",
+        "--api-keys",
+        dest="api_keys",
+        default=None,
+        help="Google API Key or comma-separated pool of keys (overrides GOOGLE_API_KEY / GOOGLE_API_KEYS in .env)",
     )
 
     return parser
@@ -227,9 +243,7 @@ RERUN_ARG_DEST: dict[str, str] = {
 def _rerun_overrides(args) -> dict:
     """The parameters the user actually typed on this invocation."""
     return {
-        param: getattr(args, dest)
-        for dest, param in RERUN_ARG_DEST.items()
-        if getattr(args, dest, None) is not None
+        param: getattr(args, dest) for dest, param in RERUN_ARG_DEST.items() if getattr(args, dest, None) is not None
     }
 
 
@@ -256,11 +270,24 @@ def _short_stage(stage: str) -> str:
 
 def _exit_for_error(e: Exception) -> NoReturn:
     from app.errors import (
-        ConfigurationError, InputMediaError, DurationExceededError,
-        FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError,
-        GeminiError, AuthenticationError, InvalidModelError, RateLimitError,
-        QuotaExceededError, SessionError, ConnectionError, InvalidAudioError,
-        OutputError, TimingOverflowError,
+        ConfigurationError,
+        InputMediaError,
+        DurationExceededError,
+        FFmpegError,
+        FFmpegNotFoundError,
+        ProbeError,
+        AudioExtractionError,
+        MuxError,
+        GeminiError,
+        AuthenticationError,
+        InvalidModelError,
+        RateLimitError,
+        QuotaExceededError,
+        SessionError,
+        ConnectionError,
+        InvalidAudioError,
+        OutputError,
+        TimingOverflowError,
     )
 
     if isinstance(e, ConfigurationError):
@@ -272,8 +299,19 @@ def _exit_for_error(e: Exception) -> NoReturn:
     elif isinstance(e, (FFmpegError, FFmpegNotFoundError, ProbeError, AudioExtractionError, MuxError)):
         print(f"FFmpeg error: {e}", file=sys.stderr)
         sys.exit(ExitCode.FFMPEG_ERROR)
-    elif isinstance(e, (GeminiError, AuthenticationError, InvalidModelError, RateLimitError,
-                      QuotaExceededError, SessionError, ConnectionError, InvalidAudioError)):
+    elif isinstance(
+        e,
+        (
+            GeminiError,
+            AuthenticationError,
+            InvalidModelError,
+            RateLimitError,
+            QuotaExceededError,
+            SessionError,
+            ConnectionError,
+            InvalidAudioError,
+        ),
+    ):
         print(f"Gemini error: {e}", file=sys.stderr)
         sys.exit(ExitCode.GEMINI_ERROR)
     elif isinstance(e, OutputError):
@@ -293,6 +331,7 @@ def main():
 
     if getattr(args, "studio", False):
         from app.studio.server import run_studio_server
+
         run_studio_server(port=args.port, base_dir=args.job_dir, open_browser=not getattr(args, "no_browser", False))
         return
 
@@ -325,22 +364,22 @@ def main():
         if not args.input.exists():
             print(f"Error: Input file does not exist: {args.input}", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
-        
+
         if args.input == args.output:
             print("Error: Input and output paths cannot be the same", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
-        
+
         # Now load configuration
         config = load_config()
         setup_logging(config.log_level)
         ffmpeg_path = find_ffmpeg()
         find_ffprobe()
-        
+
         # Probe input
         print(format_progress(2, 5, "Probing media"))
         media_info = probe_media(args.input)
         require_audio(media_info)
-        
+
         if media_info.duration_seconds > config.max_duration_seconds:
             print("Error: Input duration exceeds maximum allowed", file=sys.stderr)
             sys.exit(ExitCode.INPUT_ERROR)
@@ -424,8 +463,11 @@ def _run_duplicate_mode(args, config) -> None:
     with StudioApplication(base_dir=base_dir, config=config) as app:
         try:
             report = app.preview_duplicate(
-                args.duplicate, overrides,
-                from_stage=from_stage, new_job_id=new_name, base_dir=base_dir,
+                args.duplicate,
+                overrides,
+                from_stage=from_stage,
+                new_job_id=new_name,
+                base_dir=base_dir,
             )
         except Exception as e:
             _exit_for_error(e)
@@ -436,8 +478,11 @@ def _run_duplicate_mode(args, config) -> None:
 
         try:
             final = app.duplicate_job_sync(
-                args.duplicate, overrides,
-                from_stage=from_stage, new_job_id=new_name, base_dir=base_dir,
+                args.duplicate,
+                overrides,
+                from_stage=from_stage,
+                new_job_id=new_name,
+                base_dir=base_dir,
             )
         except Exception as e:
             _exit_for_error(e)

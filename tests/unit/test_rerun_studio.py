@@ -62,8 +62,11 @@ def _make_job(tmp_path: Path, job_id: str = "rerun_me", **manifest_overrides):
     source.write_bytes(b"\x00" * 512)
 
     job_dir, manifest = v2manifest.create_job(
-        base_dir, job_id=job_id, input_path=source,
-        source_language="en", target_language="fa",
+        base_dir,
+        job_id=job_id,
+        input_path=source,
+        source_language="en",
+        target_language="fa",
     )
 
     _write_wav(job_dir / "source" / "audio.wav")
@@ -84,18 +87,30 @@ def _make_job(tmp_path: Path, job_id: str = "rerun_me", **manifest_overrides):
 
     segments = [
         DubbingSegment(
-            id=f"S{i:04d}", start_ms=i * 1000, end_ms=i * 1000 + 900,
-            speaker_id="spk_1", source_text=f"source {i}", target_text=f"هدف {i}",
+            id=f"S{i:04d}",
+            start_ms=i * 1000,
+            end_ms=i * 1000 + 900,
+            speaker_id="spk_1",
+            source_text=f"source {i}",
+            target_text=f"هدف {i}",
             generated_audio_path="tts/chunk-chunk-001.wav",
-            target_audio_start_ms=i * 1000, target_audio_end_ms=i * 1000 + 950,
-            alignment_confidence=0.9, status=SegmentStatus.TIMED,
+            target_audio_start_ms=i * 1000,
+            target_audio_end_ms=i * 1000 + 950,
+            alignment_confidence=0.9,
+            status=SegmentStatus.TIMED,
         )
         for i in (1, 2)
     ]
-    save_project(job_dir, DubbingProject(
-        project_id=job_id, source_media=str(source),
-        source_language="en", target_language="fa", segments=segments,
-    ))
+    save_project(
+        job_dir,
+        DubbingProject(
+            project_id=job_id,
+            source_media=str(source),
+            source_language="en",
+            target_language="fa",
+            segments=segments,
+        ),
+    )
 
     manifest.completed_stages = [s.value for s in STAGE_ORDER]
     manifest.status = "COMPLETED"
@@ -516,11 +531,11 @@ class TestCliRerun:
         args = build_parser().parse_args(["--rerun", "j", "--target-lang", "es"])
         assert _rerun_overrides(args) == {"target_language": "es"}
 
-        args = build_parser().parse_args(
-            ["--rerun", "j", "--target-lang", "es", "--voice", "kore", "--bed-db", "-18"]
-        )
+        args = build_parser().parse_args(["--rerun", "j", "--target-lang", "es", "--voice", "kore", "--bed-db", "-18"])
         assert _rerun_overrides(args) == {
-            "target_language": "es", "voice": "kore", "bed_db": -18.0,
+            "target_language": "es",
+            "voice": "kore",
+            "bed_db": -18.0,
         }
 
     def test_rerun_needs_no_input_or_output(self):
@@ -558,9 +573,16 @@ class TestCliRerun:
         monkeypatch.setattr(application.StudioApplication, "preview_rerun", spy_preview)
         monkeypatch.setattr(application.StudioApplication, "rerun_job_sync", spy_sync)
 
-        args = build_parser().parse_args([
-            "--rerun", "cli_rerun", "--target-lang", "es", "--job-dir", str(base_dir),
-        ])
+        args = build_parser().parse_args(
+            [
+                "--rerun",
+                "cli_rerun",
+                "--target-lang",
+                "es",
+                "--job-dir",
+                str(base_dir),
+            ]
+        )
         _run_rerun_mode(args, load_config())
 
         assert [c[0] for c in calls] == ["preview", "run"]
@@ -581,9 +603,16 @@ class TestCliRerun:
             "rerun_job_sync",
             lambda *a, **k: pytest.fail("must not run when the preview is a no-op"),
         )
-        args = build_parser().parse_args([
-            "--rerun", "cli_noop", "--target-lang", "fa", "--job-dir", str(base_dir),
-        ])
+        args = build_parser().parse_args(
+            [
+                "--rerun",
+                "cli_noop",
+                "--target-lang",
+                "fa",
+                "--job-dir",
+                str(base_dir),
+            ]
+        )
         with pytest.raises(SystemExit):
             _run_rerun_mode(args, load_config())
 

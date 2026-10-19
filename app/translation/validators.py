@@ -28,9 +28,7 @@ def _as_int(value: Any, *, field: str, seg_id: str) -> int:
         raise ValueError(f"segment {seg_id}: {field} must be an integer") from None
 
 
-def validate_translation_output(
-    source: list[DubbingSegment], output: dict[str, Any]
-) -> list[dict[str, Any]]:
+def validate_translation_output(source: list[DubbingSegment], output: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate whole-script output. Returns the segment items.
 
     Checks (PLAN 45): segment count mismatch, ID missing, timestamp
@@ -56,9 +54,7 @@ def validate_translation_output(
                 seg_id=str(item.get("id")),
             )
             if dur <= 0:
-                raise ValueError(
-                    f"segment {item.get('id')}: duration_target_ms must be positive"
-                )
+                raise ValueError(f"segment {item.get('id')}: duration_target_ms must be positive")
         for flag in item.get("flags", []) or []:
             if isinstance(flag, dict) and "severity" in flag:
                 if str(flag["severity"]).lower() not in (
@@ -67,10 +63,7 @@ def validate_translation_output(
                     "high",
                     "critical",
                 ):
-                    raise ValueError(
-                        f"segment {item.get('id')}: unknown flag severity "
-                        f"{flag['severity']!r}"
-                    )
+                    raise ValueError(f"segment {item.get('id')}: unknown flag severity {flag['severity']!r}")
     quality = output.get("global_quality")
     if quality is not None:
         q_str = str(quality).lower().strip()

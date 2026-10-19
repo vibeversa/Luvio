@@ -166,11 +166,7 @@ def is_429_or_quota_error(exc: Exception) -> bool:
     """Return True if exception indicates a 429 status code, rate limit, or quota exhaustion."""
     if isinstance(exc, (RateLimitError, QuotaExceededError)):
         return True
-    code = (
-        getattr(exc, "code", None)
-        or getattr(exc, "status_code", None)
-        or getattr(exc, "http_status", None)
-    )
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None) or getattr(exc, "http_status", None)
     if code in (429, "429"):
         return True
     msg = str(exc).lower()
@@ -185,4 +181,3 @@ def is_429_or_quota_error(exc: Exception) -> bool:
             "ratelimit",
         )
     )
-

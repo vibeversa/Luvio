@@ -97,17 +97,7 @@ def test_words_from_response_dict_payload():
 def test_words_from_response_rejects_text_without_timestamps():
     from app.errors import TranscriptionTimingError
 
-    payload = {
-        "candidates": [
-            {
-                "content": {
-                    "parts": [
-                        {"text": "Fallback without word timestamps."}
-                    ]
-                }
-            }
-        ]
-    }
+    payload = {"candidates": [{"content": {"parts": [{"text": "Fallback without word timestamps."}]}}]}
     with pytest.raises(TranscriptionTimingError):
         words_from_response(payload)
 

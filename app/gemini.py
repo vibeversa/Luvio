@@ -8,9 +8,13 @@ from typing import AsyncIterator, BinaryIO, Optional, Sequence
 from app.keys import ApiKeyPool
 from app.models import TranslationStats
 from app.errors import (
-    AuthenticationError, InvalidModelError, RateLimitError,
-    QuotaExceededError, ConnectionError,
-    InvalidAudioError, GeminiError
+    AuthenticationError,
+    InvalidModelError,
+    RateLimitError,
+    QuotaExceededError,
+    ConnectionError,
+    InvalidAudioError,
+    GeminiError,
 )
 
 logger = logging.getLogger("app.gemini")
@@ -124,9 +128,11 @@ class GeminiTranslator:
                             await session.send_realtime_input(
                                 audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
                             )
-                        _debug(f"sender: input exhausted — {chunks_sent} chunks, "
-                               f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
-                               f"paced send took {loop.time() - stream_start:.2f}s wall-clock")
+                        _debug(
+                            f"sender: input exhausted — {chunks_sent} chunks, "
+                            f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
+                            f"paced send took {loop.time() - stream_start:.2f}s wall-clock"
+                        )
                     finally:
                         # If we are cancelled (receiver finished first) the
                         # FFmpeg async generator behind pcm_chunks would stay
@@ -172,6 +178,7 @@ class GeminiTranslator:
                         if len(data) < 2:
                             return True
                         import struct as _struct
+
                         count = len(data) // 2
                         samples = _struct.unpack(f"<{count}h", data[: count * 2])
                         return max(abs(s) for s in samples) < SILENCE_AMPLITUDE_THRESHOLD
@@ -223,17 +230,23 @@ class GeminiTranslator:
                                     trailing_silence_bytes = 0
 
                                 if chunks_received % 20 == 0:
-                                    _debug(f"receiver: {chunks_received} chunks, "
-                                           f"{output_bytes} bytes so far "
-                                           f"(~{output_bytes / 48000.0:.2f}s of 24kHz mono s16 audio), "
-                                           f"trailing silence ~{trailing_silence_bytes / 48000.0:.2f}s")
+                                    _debug(
+                                        f"receiver: {chunks_received} chunks, "
+                                        f"{output_bytes} bytes so far "
+                                        f"(~{output_bytes / 48000.0:.2f}s of 24kHz mono s16 audio), "
+                                        f"trailing silence ~{trailing_silence_bytes / 48000.0:.2f}s"
+                                    )
 
                                 if received_real_audio and trailing_silence_bytes >= silence_byte_threshold:
-                                    _debug(f"receiver: {TRAILING_SILENCE_SECONDS:.1f}s of trailing silence "
-                                           f"detected after real audio — treating as end of output")
+                                    _debug(
+                                        f"receiver: {TRAILING_SILENCE_SECONDS:.1f}s of trailing silence "
+                                        f"detected after real audio — treating as end of output"
+                                    )
                                     return
-                    _debug(f"receiver: session.receive() generator ended naturally — "
-                           f"{chunks_received} chunks, {output_bytes} bytes total")
+                    _debug(
+                        f"receiver: session.receive() generator ended naturally — "
+                        f"{chunks_received} chunks, {output_bytes} bytes total"
+                    )
 
                 sender_task = asyncio.create_task(sender())
                 receiver_task = asyncio.create_task(receiver())
@@ -264,15 +277,19 @@ class GeminiTranslator:
                     if receiver_task in pending:
                         input_seconds = input_bytes / 32000.0  # 16kHz mono s16
                         drain_timeout = max(30.0, input_seconds * 2.0 + 15.0)
-                        _debug(f"orchestrator: sender done ({input_seconds:.2f}s of input sent), "
-                               f"waiting up to {drain_timeout:.1f}s (safety net; silence detection "
-                               f"should end the receiver sooner in the normal case)")
+                        _debug(
+                            f"orchestrator: sender done ({input_seconds:.2f}s of input sent), "
+                            f"waiting up to {drain_timeout:.1f}s (safety net; silence detection "
+                            f"should end the receiver sooner in the normal case)"
+                        )
                         try:
                             await asyncio.wait_for(receiver_task, timeout=drain_timeout)
                         except asyncio.TimeoutError:
-                            _debug(f"orchestrator: receiver TIMED OUT after {drain_timeout:.1f}s (safety net "
-                                   f"triggered — silence detection did not fire) and was CANCELLED — "
-                                   f"{chunks_received} chunks / {output_bytes} bytes delivered")
+                            _debug(
+                                f"orchestrator: receiver TIMED OUT after {drain_timeout:.1f}s (safety net "
+                                f"triggered — silence detection did not fire) and was CANCELLED — "
+                                f"{chunks_received} chunks / {output_bytes} bytes delivered"
+                            )
                             receiver_task.cancel()
                             try:
                                 await receiver_task
@@ -311,8 +328,10 @@ class GeminiTranslator:
                 if output_path is not None:
                     transcript_path = Path(str(output_path) + ".transcript.txt")
                     transcript_path.write_text(
-                        "=== SOURCE ===\n" + full_input_transcript +
-                        "\n\n=== TRANSLATED ===\n" + full_output_transcript,
+                        "=== SOURCE ===\n"
+                        + full_input_transcript
+                        + "\n\n=== TRANSLATED ===\n"
+                        + full_output_transcript,
                         encoding="utf-8",
                     )
                     _debug(f"receiver: wrote transcript sidecar to {transcript_path}")
@@ -325,7 +344,7 @@ class GeminiTranslator:
                 chunks_received=chunks_received,
                 input_bytes=input_bytes,
                 output_bytes=output_bytes,
-                session_duration_seconds=end_time - start_time
+                session_duration_seconds=end_time - start_time,
             )
 
         except Exception as e:
@@ -335,6 +354,7 @@ class GeminiTranslator:
     def _import_genai():
         from google import genai
         from google.genai import types
+
         return genai, types
 
 

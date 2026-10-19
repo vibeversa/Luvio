@@ -17,14 +17,22 @@ from app.tts.providers.gemini_flash_tts import GeminiFlashTTSProvider
 
 def test_cli_parser_accepts_model_overrides():
     parser = build_parser()
-    args = parser.parse_args([
-        "--input", "in.mp4",
-        "--output", "out.mp4",
-        "--translation-model", "gemini-3.5-flash",
-        "--transcribe-model", "gemini-2.5-flash",
-        "--tts-model", "gemini-2.5-flash-preview-tts",
-        "--repair-model", "gemini-3.1-flash-lite",
-    ])
+    args = parser.parse_args(
+        [
+            "--input",
+            "in.mp4",
+            "--output",
+            "out.mp4",
+            "--translation-model",
+            "gemini-3.5-flash",
+            "--transcribe-model",
+            "gemini-2.5-flash",
+            "--tts-model",
+            "gemini-2.5-flash-preview-tts",
+            "--repair-model",
+            "gemini-3.1-flash-lite",
+        ]
+    )
     assert args.translation_model == "gemini-3.5-flash"
     assert args.transcribe_model == "gemini-2.5-flash"
     assert args.tts_model == "gemini-2.5-flash-preview-tts"
@@ -164,12 +172,8 @@ def test_tts_fallback_on_model_error(tmp_path: Path):
         model="gemini-3.1-flash-tts-preview",
         fallback_models=["gemini-2.5-flash-preview-tts"],
     )
-    voice = VoiceProfile(
-        id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes=""
-    )
-    seg = DubbingSegment(
-        id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام"
-    )
+    voice = VoiceProfile(id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes="")
+    seg = DubbingSegment(id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام")
 
     call_models = []
 
@@ -205,12 +209,8 @@ def test_tts_session_remembers_429_exhausted_model(tmp_path: Path):
         model="gemini-3.1-flash-tts-preview",
         fallback_models=["gemini-2.5-flash-preview-tts"],
     )
-    voice = VoiceProfile(
-        id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes=""
-    )
-    seg = DubbingSegment(
-        id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام"
-    )
+    voice = VoiceProfile(id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes="")
+    seg = DubbingSegment(id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام")
 
     call_models = []
 
@@ -255,12 +255,8 @@ def test_tts_all_models_exhausted_429(tmp_path: Path):
         model="gemini-3.1-flash-tts-preview",
         fallback_models=["gemini-2.5-flash-preview-tts"],
     )
-    voice = VoiceProfile(
-        id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes=""
-    )
-    seg = DubbingSegment(
-        id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام"
-    )
+    voice = VoiceProfile(id="v1", model="m", voice_name="Kore", audio_profile="", scene="", director_notes="")
+    seg = DubbingSegment(id="S0001", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="hi", target_text="سلام")
 
     def fake_generate_content(model, contents, config):
         raise Exception(f"429 RESOURCE_EXHAUSTED on {model}")
@@ -315,5 +311,3 @@ def test_translation_session_remembers_429_exhausted_model():
         call_models.clear()
         translator._call(payload)
         assert call_models == ["gemini-3.5-flash"]
-
-

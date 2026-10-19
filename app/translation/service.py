@@ -40,6 +40,7 @@ class PrimaryTranslator(Protocol):
         # Single-batch Flash-Lite rewrite for flagged timing segments
         if not hasattr(self, "_repair_translator") or self._repair_translator is None:
             from app.translation.providers.gemini_flash_lite import GeminiFlashLiteRepair
+
             self._repair_translator = GeminiFlashLiteRepair(self.api_key or "")
         return await self._repair_translator.repair_payload(payload)
 
@@ -74,9 +75,7 @@ def translation_cache_key(
     return h.hexdigest()[:32]
 
 
-def apply_translation(
-    project: DubbingProject, items: list[dict[str, Any]]
-) -> DubbingProject:
+def apply_translation(project: DubbingProject, items: list[dict[str, Any]]) -> DubbingProject:
     """Fill target_text on the project. Timeline already validated."""
     by_id = {str(i["id"]): i for i in items}
     is_persian = project.target_language.lower().startswith("fa")
@@ -90,9 +89,7 @@ def apply_translation(
 
 def save_translation(output: dict[str, Any], path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(output, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    path.write_text(json.dumps(output, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
 
 
@@ -103,9 +100,7 @@ def load_translation(path: Path) -> dict[str, Any]:
     return data
 
 
-def split_for_translation(
-    segments: list[DubbingSegment], num_chunks: int
-) -> list[list[DubbingSegment]]:
+def split_for_translation(segments: list[DubbingSegment], num_chunks: int) -> list[list[DubbingSegment]]:
     """Contiguous split with prev/next overlap context (PLAN section 42).
 
     Semantic chapter detection is future work; contiguity + overlap
@@ -196,9 +191,7 @@ class TranslationService:
             for item in flagged:
                 seg = next(s for s in project.segments if s.id == item["id"])
                 item["source"] = seg.source_text
-            repair_payload = build_repair_payload(
-                flagged, source_language=src, target_language=tgt
-            )
+            repair_payload = build_repair_payload(flagged, source_language=src, target_language=tgt)
             repaired = await self.repair.repair_payload(repair_payload)
             self.repair_requests += 1
             repair_batch = [s for s in project.segments if s.id in set(repair_ids)]
@@ -215,9 +208,7 @@ class TranslationService:
         return apply_translation(project, combined["segments"])
 
 
-def _scope(
-    output: dict[str, Any], batch: list[DubbingSegment]
-) -> dict[str, Any]:
+def _scope(output: dict[str, Any], batch: list[DubbingSegment]) -> dict[str, Any]:
     """Narrow a batch response to its batch for validation.
 
     Overlap context means a provider may echo context segments; accept

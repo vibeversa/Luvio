@@ -173,16 +173,12 @@ def align_segments(
         confs[i] = 0.0
 
     return [
-        SegmentAudioTiming(
-            segment_id=seg_id, start_ms=starts[i], end_ms=ends[i], confidence=confs[i]
-        )
+        SegmentAudioTiming(segment_id=seg_id, start_ms=starts[i], end_ms=ends[i], confidence=confs[i])
         for i, (seg_id, _text) in enumerate(segment_texts)
     ]
 
 
-def apply_alignment(
-    project: DubbingProject, timings: list[SegmentAudioTiming]
-) -> DubbingProject:
+def apply_alignment(project: DubbingProject, timings: list[SegmentAudioTiming]) -> DubbingProject:
     """Fill target_audio_* + confidence on the project (status ALIGNED)."""
     by_id = {t.segment_id: t for t in timings}
     if set(by_id) != {s.id for s in project.segments}:

@@ -84,12 +84,10 @@ def test_rule_has_no_normalisation():
     from app.studio import server as server_mod
 
     src = Path(server_mod.__file__).read_text(encoding="utf-8")
-    body = src[src.index("def delete_confirmation_matches("):]
+    body = src[src.index("def delete_confirmation_matches(") :]
     body = body[: body.index("\ndef ", 5)]
     for forbidden in (".strip()", ".lower()", ".casefold()", ".upper()", ".startswith("):
-        assert forbidden not in body, (
-            f"{forbidden} appears in delete_confirmation_matches(); the match must stay exact"
-        )
+        assert forbidden not in body, f"{forbidden} appears in delete_confirmation_matches(); the match must stay exact"
 
 
 # --------------------------------------------------------------------------
@@ -212,8 +210,18 @@ def test_wrong_confirmation_is_rejected(studio_server):
     base_url, _, tmp_path = studio_server
     job_dir = make_job(tmp_path)
 
-    for bad in ("", "   ", "Demo", "Demo_Job-4", JOB_ID + " ", " " + JOB_ID,
-                "demo_job-42", "DEMO_JOB-42", "Demo_Job-43", JOB_ID + "x"):
+    for bad in (
+        "",
+        "   ",
+        "Demo",
+        "Demo_Job-4",
+        JOB_ID + " ",
+        " " + JOB_ID,
+        "demo_job-42",
+        "DEMO_JOB-42",
+        "Demo_Job-43",
+        JOB_ID + "x",
+    ):
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(delete(base_url, JOB_ID, bad))
 

@@ -47,7 +47,7 @@ def segment_pcm(
 
     speech_flags: list[bool] = []
     for i in range(total_frames):
-        raw = pcm[i * frame_bytes:(i + 1) * frame_bytes]
+        raw = pcm[i * frame_bytes : (i + 1) * frame_bytes]
         samples = struct.unpack(f"<{frame_samples}h", raw)
         speech_flags.append(_rms(samples) >= config.threshold_rms)
 
@@ -94,8 +94,7 @@ def segment_wav_file(path: Path, *, config: VadConfig = VadConfig()) -> list[tup
             raise ValueError("VAD needs mono 16-bit WAV; extract with app.audio first")
         if wav.getframerate() != config.sample_rate:
             raise ValueError(
-                f"VAD sample rate {wav.getframerate()} != {config.sample_rate}; "
-                "re-extract at 16 kHz mono first"
+                f"VAD sample rate {wav.getframerate()} != {config.sample_rate}; re-extract at 16 kHz mono first"
             )
         pcm = wav.readframes(wav.getnframes())
     return segment_pcm(pcm, config=config)

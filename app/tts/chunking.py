@@ -49,9 +49,7 @@ def plan_chunks(
             elif boundary_score >= 3 and cur_s >= target_min_s:
                 split_now = True
         if split_now:
-            chunks.append(
-                TTSChunk(f"chunk-{idx:03d}", [s.id for s in cur], cur_s)
-            )
+            chunks.append(TTSChunk(f"chunk-{idx:03d}", [s.id for s in cur], cur_s))
             idx += 1
             cur, cur_s = [], 0.0
         cur.append(seg)
@@ -70,13 +68,25 @@ def plan_chunks(
             sub_idx = 1
             for s in segs_in_chunk:
                 if sub and s.speaker_id != sub[-1].speaker_id:
-                    final_chunks.append(TTSChunk(f"chunk-{chunk.chunk_id}-{sub_idx:02d}", [x.id for x in sub], sum(estimate_segment_seconds(x) for x in sub)))
+                    final_chunks.append(
+                        TTSChunk(
+                            f"chunk-{chunk.chunk_id}-{sub_idx:02d}",
+                            [x.id for x in sub],
+                            sum(estimate_segment_seconds(x) for x in sub),
+                        )
+                    )
                     sub_idx += 1
                     sub = [s]
                 else:
                     sub.append(s)
             if sub:
-                final_chunks.append(TTSChunk(f"chunk-{chunk.chunk_id}-{sub_idx:02d}", [x.id for x in sub], sum(estimate_segment_seconds(x) for x in sub)))
+                final_chunks.append(
+                    TTSChunk(
+                        f"chunk-{chunk.chunk_id}-{sub_idx:02d}",
+                        [x.id for x in sub],
+                        sum(estimate_segment_seconds(x) for x in sub),
+                    )
+                )
         else:
             final_chunks.append(chunk)
     return final_chunks

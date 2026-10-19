@@ -10,12 +10,12 @@ from __future__ import annotations
 import re
 
 # Persian / Arabic diacritical marks
-FATHA = "\u064E"    # َ (a)
-DAMMA = "\u064F"    # ُ (o)
-KASRA = "\u0650"    # ِ (e)
-SHADDA = "\u0651"   # ّ (gemination / double consonant)
-SUKUN = "\u0652"    # ْ
-ALL_DIACRITICS = "\u064B\u064C\u064D\u064E\u064F\u0650\u0651\u0652\u0653\u0670"
+FATHA = "\u064e"  # َ (a)
+DAMMA = "\u064f"  # ُ (o)
+KASRA = "\u0650"  # ِ (e)
+SHADDA = "\u0651"  # ّ (gemination / double consonant)
+SUKUN = "\u0652"  # ْ
+ALL_DIACRITICS = "\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0653\u0670"
 
 # Regular expression to remove diacritics
 _RE_DIACRITICS = re.compile(f"[{ALL_DIACRITICS}]")
@@ -28,7 +28,6 @@ PERSIAN_PRONUNCIATION_MAP: dict[str, str] = {
     "یک دست": f"یک د{FATHA}ست",
     "یک‌دست": f"یک‌د{FATHA}ست",
     "یکدستی": f"یکد{FATHA}ستی",
-
     # Common ambiguous words & homographs in speech & tech
     "درصد": f"د{FATHA}رص{FATHA}د",
     "درصدی": f"د{FATHA}رص{FATHA}دی",

@@ -67,8 +67,12 @@ class TestStudioApplication:
             project_id="job_edit",
             source_media="test.mp4",
             segments=[
-                DubbingSegment(id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text="سلام"),
-                DubbingSegment(id="s2", start_ms=1000, end_ms=2000, speaker_id="spk_1", source_text="World", target_text="جهان"),
+                DubbingSegment(
+                    id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text="سلام"
+                ),
+                DubbingSegment(
+                    id="s2", start_ms=1000, end_ms=2000, speaker_id="spk_1", source_text="World", target_text="جهان"
+                ),
             ],
         )
         (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
@@ -108,6 +112,7 @@ class TestStudioApplication:
 
     def test_partial_tts_chunks_not_verified(self, tmp_path):
         import wave
+
         with StudioApplication(base_dir=tmp_path) as app:
             job_dir = tmp_path / "jobs" / "partial_tts_job"
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -119,9 +124,15 @@ class TestStudioApplication:
             project_id="partial_tts_job",
             source_media="test.mp4",
             segments=[
-                DubbingSegment(id="s1", start_ms=0, end_ms=100000, speaker_id="spk_1", source_text="Hello", target_text="سلام"),
-                DubbingSegment(id="s2", start_ms=100000, end_ms=200000, speaker_id="spk_1", source_text="World", target_text="جهان"),
-                DubbingSegment(id="s3", start_ms=200000, end_ms=350000, speaker_id="spk_1", source_text="Third", target_text="سوم"),
+                DubbingSegment(
+                    id="s1", start_ms=0, end_ms=100000, speaker_id="spk_1", source_text="Hello", target_text="سلام"
+                ),
+                DubbingSegment(
+                    id="s2", start_ms=100000, end_ms=200000, speaker_id="spk_1", source_text="World", target_text="جهان"
+                ),
+                DubbingSegment(
+                    id="s3", start_ms=200000, end_ms=350000, speaker_id="spk_1", source_text="Third", target_text="سوم"
+                ),
             ],
         )
         (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
@@ -185,7 +196,9 @@ class TestStudioApplication:
             project_id="prune_test",
             source_media="test.mp4",
             segments=[
-                DubbingSegment(id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text="سلام"),
+                DubbingSegment(
+                    id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text="سلام"
+                ),
             ],
         )
         (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
@@ -210,7 +223,9 @@ class TestStudioApplication:
             project_id="semantic_fallback_test",
             source_media="test.mp4",
             segments=[
-                DubbingSegment(id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text=""),
+                DubbingSegment(
+                    id="s1", start_ms=0, end_ms=1000, speaker_id="spk_1", source_text="Hello", target_text=""
+                ),
             ],
         )
         (job_dir / "project.json").write_text(json.dumps(project.to_dict()), encoding="utf-8")
@@ -296,18 +311,21 @@ class TestStudioApplication:
 
     def test_delete_job_not_found(self, tmp_path):
         import pytest
+
         with StudioApplication(base_dir=tmp_path) as app:
             with pytest.raises(FileNotFoundError):
                 app.delete_job("non_existent_job_123")
 
     def test_delete_job_path_traversal(self, tmp_path):
         import pytest
+
         with StudioApplication(base_dir=tmp_path) as app:
             with pytest.raises(ValueError):
                 app.delete_job("../../etc/passwd")
 
     def test_delete_job_cancels_running_task(self, tmp_path):
         from unittest.mock import MagicMock
+
         with StudioApplication(base_dir=tmp_path) as app:
             job_dir = tmp_path / "jobs" / "job_running"
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -325,6 +343,3 @@ class TestStudioApplication:
             assert mock_task.cancel.called
             assert not job_dir.exists()
             assert "job_running" not in app._active_tasks
-
-
-

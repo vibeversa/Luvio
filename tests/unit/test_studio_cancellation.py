@@ -83,6 +83,7 @@ class TestSubprocessManager:
             token.cancel()
 
         import threading
+
         t = threading.Thread(target=_cancel_after_delay)
         t.start()
 
@@ -102,6 +103,7 @@ class TestSubprocessManager:
         """Verify real FFmpeg process tree teardown mid-flight via taskkill /F /T."""
         import shutil
         import threading
+
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             pytest.skip("FFmpeg not installed in environment")
@@ -121,10 +123,14 @@ class TestSubprocessManager:
             ffmpeg,
             "-re",
             "-nostdin",
-            "-v", "quiet",
-            "-f", "lavfi",
-            "-i", "testsrc=duration=30:size=320x240:rate=30",
-            "-f", "null",
+            "-v",
+            "quiet",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=30:size=320x240:rate=30",
+            "-f",
+            "null",
             "-",
         ]
         start_t = time.time()
@@ -289,8 +295,10 @@ class TestStudioApplicationCancellation:
                 current_job_id.reset(tok_job)
                 current_cancel_token.reset(tok_cancel)
 
-        with patch("app.media.extract.find_ffmpeg", return_value=Path("ffmpeg")), \
-             patch("app.util.process_manager.subprocess.Popen", side_effect=fake_popen):
+        with (
+            patch("app.media.extract.find_ffmpeg", return_value=Path("ffmpeg")),
+            patch("app.util.process_manager.subprocess.Popen", side_effect=fake_popen),
+        ):
             t = threading.Thread(target=run_extract_in_thread)
             t.start()
 
@@ -301,9 +309,7 @@ class TestStudioApplicationCancellation:
 
                 # Check SubprocessManager: the process IS registered
                 active_procs = SubprocessManager.get_processes(job_id)
-                assert len(active_procs) == 1, (
-                    "Tracked subprocess should be registered in SubprocessManager"
-                )
+                assert len(active_procs) == 1, "Tracked subprocess should be registered in SubprocessManager"
 
                 # Cancel the job through StudioApplication
                 cancelled = app.cancel_job(job_id)
@@ -313,9 +319,7 @@ class TestStudioApplicationCancellation:
                 time.sleep(0.5)
 
                 # Subprocess IS terminated promptly
-                assert proc.poll() is not None, (
-                    "Subprocess should be terminated promptly by SubprocessManager"
-                )
+                assert proc.poll() is not None, "Subprocess should be terminated promptly by SubprocessManager"
                 assert len(SubprocessManager.get_processes(job_id)) == 0
             finally:
                 app.close()
@@ -323,4 +327,3 @@ class TestStudioApplicationCancellation:
                     proc_holder[0].kill()
                     proc_holder[0].wait(timeout=2.0)
                 t.join(timeout=3.0)
-

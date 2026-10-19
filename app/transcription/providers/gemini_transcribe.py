@@ -64,14 +64,10 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
         else:
             word = str(getattr(w, "word", "") or getattr(w, "text", "") or "").strip()
             start = _parse_offset(
-                getattr(w, "start_offset", None)
-                or getattr(w, "startOffset", None)
-                or getattr(w, "start_ms", 0)
+                getattr(w, "start_offset", None) or getattr(w, "startOffset", None) or getattr(w, "start_ms", 0)
             )
             end = _parse_offset(
-                getattr(w, "end_offset", None)
-                or getattr(w, "endOffset", None)
-                or getattr(w, "end_ms", start)
+                getattr(w, "end_offset", None) or getattr(w, "endOffset", None) or getattr(w, "end_ms", start)
             )
             spk = str(
                 getattr(w, "speaker", None)
@@ -187,11 +183,7 @@ class GeminiTranscribeProvider:
     ) -> None:
         self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
-        self.fallback_models = (
-            list(fallback_models)
-            if fallback_models is not None
-            else list(DEFAULT_FALLBACK_MODELS)
-        )
+        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
         self.model_used = self.model
         self.exhausted_models: set[str] = set()
 
@@ -202,9 +194,7 @@ class GeminiTranscribeProvider:
     def _should_upload(self, audio_path: Path) -> bool:
         return audio_path.stat().st_size > INLINE_BYTE_THRESHOLD
 
-    async def transcribe(
-        self, audio_path: Path, *, language: str | None = None
-    ) -> list[WordTimestamp]:
+    async def transcribe(self, audio_path: Path, *, language: str | None = None) -> list[WordTimestamp]:
         from google import genai
         from google.genai import types
 
@@ -212,7 +202,11 @@ class GeminiTranscribeProvider:
         should_upload = self._should_upload(audio_path)
         audio_bytes = None if should_upload else audio_path.read_bytes()
 
-        lang_code = None if (not language or str(language).strip().lower() in ("auto", "detect", "none")) else str(language).strip()
+        lang_code = (
+            None
+            if (not language or str(language).strip().lower() in ("auto", "detect", "none"))
+            else str(language).strip()
+        )
         config = types.GenerateContentConfig(
             audio_transcription_config=types.AudioTranscriptionConfig(
                 diarization=True,
@@ -222,6 +216,7 @@ class GeminiTranscribeProvider:
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
+
         def _execute(model: str, api_key: str) -> list[WordTimestamp]:
             client = genai.Client(api_key=api_key)
             contents: list = []
@@ -232,15 +227,9 @@ class GeminiTranscribeProvider:
                     uploaded = client.files.upload(file=str(audio_path))
                     contents.append(uploaded)
                 else:
-                    contents.append(
-                        types.Part.from_bytes(data=audio_bytes, mime_type=mime)
-                    )
-                contents.append(
-                    "Transcribe verbatim with word-level timestamps and speaker diarization."
-                )
-                response = client.models.generate_content(
-                    model=model, contents=contents, config=config
-                )
+                    contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=mime))
+                contents.append("Transcribe verbatim with word-level timestamps and speaker diarization.")
+                response = client.models.generate_content(model=model, contents=contents, config=config)
                 words = words_from_response(response)
                 if not words:
                     raise GeminiError(f"Transcription returned no words from {model}")

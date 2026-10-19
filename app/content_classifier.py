@@ -72,10 +72,7 @@ class VideoContext:
         vibe = speaker_vibe or self.speaker_vibe
         notes = self.director_notes
         if vibe and "EMOTIONAL SYNC" not in notes:
-            notes = (
-                f"EMOTIONAL SYNC & VIBE: Inherit the original speaker's emotional vibe ({vibe}). "
-                f"{notes}"
-            )
+            notes = f"EMOTIONAL SYNC & VIBE: Inherit the original speaker's emotional vibe ({vibe}). {notes}"
         audio_prof = self.audio_profile
         if vibe and vibe not in audio_prof:
             audio_prof = f"{audio_prof} Inheriting speaker vibe: {vibe}."
@@ -188,17 +185,13 @@ def _category_defaults(category: str, gender: str = "male") -> VideoContext:
             target_audience="Followers and viewers of lifestyle/vlog content.",
             tone_and_style="گفتگوی روزمره، خودمانی، خودمانی و صمیمی",
             recommended_voice=rec_voice,
-            audio_profile=(
-                f"Friendly Iranian Persian {gender} vlogger, casual, authentic and warm."
-            ),
+            audio_profile=(f"Friendly Iranian Persian {gender} vlogger, casual, authentic and warm."),
             director_notes=(
                 f"Speak naturally as a friendly Iranian Persian {gender} vlogger. "
                 "Conversational, relaxed, and warm. "
                 "CRITICAL: Strictly avoid exaggerated or artificial commercial inflections."
             ),
-            translation_instruction=(
-                "Use casual everyday spoken Persian (محاوره‌ای صمیمی و طبیعی)."
-            ),
+            translation_instruction=("Use casual everyday spoken Persian (محاوره‌ای صمیمی و طبیعی)."),
         )
     else:  # online_course (default)
         rec_voice = "Charon" if gender == "male" else "Kore"
@@ -238,37 +231,85 @@ def classify_content_heuristic(transcript_text: str, gender: str = "male") -> Vi
 
     # Comedy patterns
     comedy_keywords = [
-        "joke", "jokes", "funny", "laugh", "laughter", "comedian", "comedy",
-        "standup", "stand-up", "haha", "hilarious", "punchline", "crowd"
+        "joke",
+        "jokes",
+        "funny",
+        "laugh",
+        "laughter",
+        "comedian",
+        "comedy",
+        "standup",
+        "stand-up",
+        "haha",
+        "hilarious",
+        "punchline",
+        "crowd",
     ]
     comedy_score = sum(1 for w in comedy_keywords if re.search(rf"\b{w}\b", text))
 
     # Educational / tutorial patterns
     edu_keywords = [
-        "tutorial", "learn", "how to", "step", "guide", "course", "lesson",
-        "click", "button", "screen", "code", "install", "function", "software",
-        "example", "feature", "tips", "tricks", "today i will show", "in this video"
+        "tutorial",
+        "learn",
+        "how to",
+        "step",
+        "guide",
+        "course",
+        "lesson",
+        "click",
+        "button",
+        "screen",
+        "code",
+        "install",
+        "function",
+        "software",
+        "example",
+        "feature",
+        "tips",
+        "tricks",
+        "today i will show",
+        "in this video",
     ]
     edu_score = sum(1 for w in edu_keywords if re.search(rf"\b{w}\b", text))
 
     # Tech review patterns
     tech_keywords = [
-        "review", "unboxing", "specs", "camera", "battery", "display",
-        "processor", "price", "vs", "worth it", "smartphone", "laptop", "device"
+        "review",
+        "unboxing",
+        "specs",
+        "camera",
+        "battery",
+        "display",
+        "processor",
+        "price",
+        "vs",
+        "worth it",
+        "smartphone",
+        "laptop",
+        "device",
     ]
     tech_score = sum(1 for w in tech_keywords if re.search(rf"\b{w}\b", text))
 
     # Documentary patterns
     doc_keywords = [
-        "history", "century", "ancient", "war", "discovery", "planet", "earth",
-        "species", "universe", "scientist", "evolution", "civilization", "decade"
+        "history",
+        "century",
+        "ancient",
+        "war",
+        "discovery",
+        "planet",
+        "earth",
+        "species",
+        "universe",
+        "scientist",
+        "evolution",
+        "civilization",
+        "decade",
     ]
     doc_score = sum(1 for w in doc_keywords if re.search(rf"\b{w}\b", text))
 
     # Storytelling patterns
-    story_keywords = [
-        "story", "once upon", "suddenly", "remember", "life", "journey", "memory"
-    ]
+    story_keywords = ["story", "once upon", "suddenly", "remember", "life", "journey", "memory"]
     story_score = sum(1 for w in story_keywords if re.search(rf"\b{w}\b", text))
 
     scores = {
@@ -359,12 +400,14 @@ def classify_content_gemini(
                 key_pool.set_current_key(next_key)
                 logger.warning(
                     "Content classification with model %s failed: 429 rate limit. Switching to next API key (%s)...",
-                    model, key_pool.mask_key(next_key)
+                    model,
+                    key_pool.mask_key(next_key),
                 )
                 continue
             raise
 
     from app.translation.providers.gemini_flash import extract_json, response_text
+
     data = extract_json(response_text(response))
 
     category = str(data.get("category", "online_course")).strip().lower()
@@ -408,7 +451,9 @@ def classify_video_content(
             ctx = classify_content_gemini(transcript_text, api_key=api_key, gender=gender, model=model)
             logger.info(
                 "Gemini content classification: category=%s, voice=%s, tone=%s",
-                ctx.category, ctx.recommended_voice, ctx.tone_and_style
+                ctx.category,
+                ctx.recommended_voice,
+                ctx.tone_and_style,
             )
             return ctx
         except Exception as exc:

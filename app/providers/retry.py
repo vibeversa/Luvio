@@ -70,8 +70,7 @@ class RetryLoop:
 
         if not candidates:
             raise GeminiError(
-                f"All {self.label_lower} models have exhausted quota for this session: "
-                f"{', '.join(exhausted_copy)}"
+                f"All {self.label_lower} models have exhausted quota for this session: {', '.join(exhausted_copy)}"
             )
         return candidates
 
@@ -162,9 +161,7 @@ class RetryLoop:
 
     def _raise_exhausted_or_failed(self) -> None:
         error_details = "; ".join(f"{m}: {err}" for m, err in self.errors)
-        raise GeminiError(
-            f"All {self.label_lower} models failed: {error_details}"
-        ) from self.last_exc
+        raise GeminiError(f"All {self.label_lower} models failed: {error_details}") from self.last_exc
 
     def run(self, fn: Callable[[str, str], T]) -> T:
         """Run synchronous callback with retry and model fallback."""

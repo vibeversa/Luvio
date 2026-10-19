@@ -31,8 +31,7 @@ def check_no_runner_import(file_path: Path) -> None:
     imported = get_imports_from_file(file_path)
 
     forbidden = [
-        imp for imp in imported
-        if imp == "app.orchestration.runner" or imp.startswith("app.orchestration.runner.")
+        imp for imp in imported if imp == "app.orchestration.runner" or imp.startswith("app.orchestration.runner.")
     ]
     assert not forbidden, (
         f"{file_path} violates architectural boundary by importing runner directly: {forbidden}. "

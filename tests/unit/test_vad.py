@@ -5,11 +5,10 @@ from app.vad import VadConfig, segment_pcm
 
 def _tone(seconds: float, *, rate: int = 16000, loud: bool = True) -> bytes:
     import math
+
     n = int(seconds * rate)
     amp = 5000 if loud else 0
-    return struct.pack(f"<{n}h", *(
-        int(amp * math.sin(2 * math.pi * 440 * i / rate)) for i in range(n)
-    ))
+    return struct.pack(f"<{n}h", *(int(amp * math.sin(2 * math.pi * 440 * i / rate)) for i in range(n)))
 
 
 class TestVad:

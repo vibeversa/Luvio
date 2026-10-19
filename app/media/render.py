@@ -45,9 +45,7 @@ def audio_language_tag(language: str | None) -> str | None:
     return LANGUAGE_TAGS.get(code)
 
 
-def metadata_args(
-    *, title: str | None = None, audio_language: str | None = None
-) -> list[str]:
+def metadata_args(*, title: str | None = None, audio_language: str | None = None) -> list[str]:
     """FFmpeg output options for final MP4 metadata (PLAN section 53)."""
     args: list[str] = []
     if title:
@@ -72,9 +70,7 @@ def wav_peak(path: Path) -> int:
     count = len(frames) // 2
     if count == 0:
         return 0
-    return max(
-        (abs(s) for s in struct.unpack(f"<{count}h", frames[: count * 2])), default=0
-    )
+    return max((abs(s) for s in struct.unpack(f"<{count}h", frames[: count * 2])), default=0)
 
 
 def render_final(
@@ -120,9 +116,7 @@ def render_final(
     if validate:
         source_info = probe_media(input_video)
         final_info = probe_media(output_path)
-        issues = check_final_video(
-            source_info, final_info, duration_tolerance_s=duration_tolerance_s
-        )
+        issues = check_final_video(source_info, final_info, duration_tolerance_s=duration_tolerance_s)
         if issues:
             raise MuxError(f"final video failed gates: {', '.join(issues)}")
     return output_path

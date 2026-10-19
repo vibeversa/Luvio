@@ -71,10 +71,7 @@ def detect_speech_onset_ms(
     else:
         all_samples = struct.unpack(f"<{sample_count * channels}h", raw[: sample_count * channels * 2])
         # Average channels to mono
-        samples = [
-            sum(all_samples[i * channels : (i + 1) * channels]) // channels
-            for i in range(sample_count)
-        ]
+        samples = [sum(all_samples[i * channels : (i + 1) * channels]) // channels for i in range(sample_count)]
 
     frame_size = int(frame_ms * rate / 1000)
     if frame_size <= 0:
@@ -161,17 +158,12 @@ def calculate_segment_placements(
             continue
 
         # 1. Acoustic voice onset detection
-        acoustic_onset = detect_speech_onset_ms(
-            source_audio_path, seg.start_ms, seg.end_ms
-        )
+        acoustic_onset = detect_speech_onset_ms(source_audio_path, seg.start_ms, seg.end_ms)
 
         # 2. Check word timestamps from transcript if available
         word_onset = 0
         if words:
-            seg_words = [
-                w for w in words
-                if (seg.start_ms - 100) <= w.start_ms < seg.end_ms
-            ]
+            seg_words = [w for w in words if (seg.start_ms - 100) <= w.start_ms < seg.end_ms]
             if seg_words:
                 word_onset = max(0, seg_words[0].start_ms - seg.start_ms)
 
@@ -184,7 +176,11 @@ def calculate_segment_placements(
             placements[seg.id] = seg.start_ms + shift_ms
             logger.info(
                 "Segment %s delayed onset sync: shift +%d ms (onset=%d ms, window=%d ms, tts=%d ms)",
-                seg.id, shift_ms, chosen_onset, window_ms, fitted_ms
+                seg.id,
+                shift_ms,
+                chosen_onset,
+                window_ms,
+                fitted_ms,
             )
         else:
             placements[seg.id] = seg.start_ms

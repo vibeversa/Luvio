@@ -188,9 +188,7 @@ class TestJobResult:
     def test_jobresult_with_stats(self) -> None:
         """JobResult can include stats."""
         stream_stats = StreamStats(bytes_read=1000, chunks_read=5, duration_seconds=0.5)
-        translation_stats = TranslationStats(
-            chunks_sent=5, chunks_received=5, input_bytes=1000, output_bytes=1200
-        )
+        translation_stats = TranslationStats(chunks_sent=5, chunks_received=5, input_bytes=1000, output_bytes=1200)
         result = JobResult(
             success=True,
             input_path="input.mp4",

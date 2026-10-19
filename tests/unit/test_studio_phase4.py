@@ -27,6 +27,7 @@ from app.tts.chunking import TTSChunk, plan_chunks
 
 import wave
 
+
 def _make_valid_wav(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as w:
@@ -90,9 +91,7 @@ def _create_sample_project(job_dir: Path, job_id: str) -> DubbingProject:
         source_media=str(job_dir / "source.mp4"),
         segments=segments,
     )
-    (job_dir / "project.json").write_text(
-        json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    (job_dir / "project.json").write_text(json.dumps(project.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Create dummy TTS chunk wav and key files
     chunks = plan_chunks(segments)
@@ -127,7 +126,10 @@ class TestStudioPhase4:
             assert impact_s1["chunk_id"] == chunks[0].chunk_id
             assert impact_s1["segment_count"] == len(chunks[0].segments)
             assert impact_s1["quota_cost"] == 1
-            assert "consumes 1 TTS quota call" in impact_s1["warning"] or "consume 1 TTS quota call" in impact_s1["warning"]
+            assert (
+                "consumes 1 TTS quota call" in impact_s1["warning"]
+                or "consume 1 TTS quota call" in impact_s1["warning"]
+            )
 
             impact_s3 = app.get_segment_chunk_impact("job_impact", "s3")
             assert impact_s3["segment_id"] == "s3"
@@ -221,9 +223,7 @@ class TestStudioPhase4:
                 action="accept",
             ).to_dict(),
         ]
-        (job_dir / "mix" / "segment-timing.json").write_text(
-            json.dumps(timings), encoding="utf-8"
-        )
+        (job_dir / "mix" / "segment-timing.json").write_text(json.dumps(timings), encoding="utf-8")
 
         # Set low confidence error & override for s1
         manifest = v2manifest.load_manifest(job_dir)
@@ -301,10 +301,7 @@ class TestStudioPhase4:
         )
         ctx.project = project
 
-        split_dict = {
-            s.id: job_dir / "alignment" / "segments" / f"{s.id}.wav"
-            for s in project.segments
-        }
+        split_dict = {s.id: job_dir / "alignment" / "segments" / f"{s.id}.wav" for s in project.segments}
         for p in split_dict.values():
             _make_valid_wav(p)
 
@@ -313,15 +310,19 @@ class TestStudioPhase4:
         manifest.completed_stages = ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL"]
         v2manifest.save_manifest(job_dir, manifest)
 
-        with patch("app.alignment.transcriber.transcribe_target_audio", return_value=mock_words), \
-             patch("app.alignment.matcher.align_segments", return_value=mock_timings), \
-             patch("app.media.segment_audio.concat_wavs", return_value=job_dir / "combined.wav"), \
-             patch("app.media.segment_audio.split_all_chunks", return_value=split_dict), \
-             patch("app.media.mixing.wav_duration_ms", return_value=80000), \
-             patch("app.media.extract.extract_source_audio", return_value=_make_valid_wav(job_dir / "mix" / "background.wav")), \
-             patch("app.media.mixing.mix_final", return_value=_make_valid_wav(job_dir / "mix" / "mixed.wav")), \
-             patch("app.media.render.render_final", return_value=_make_valid_wav(job_dir / "output" / "final.mp4")):
-
+        with (
+            patch("app.alignment.transcriber.transcribe_target_audio", return_value=mock_words),
+            patch("app.alignment.matcher.align_segments", return_value=mock_timings),
+            patch("app.media.segment_audio.concat_wavs", return_value=job_dir / "combined.wav"),
+            patch("app.media.segment_audio.split_all_chunks", return_value=split_dict),
+            patch("app.media.mixing.wav_duration_ms", return_value=80000),
+            patch(
+                "app.media.extract.extract_source_audio",
+                return_value=_make_valid_wav(job_dir / "mix" / "background.wav"),
+            ),
+            patch("app.media.mixing.mix_final", return_value=_make_valid_wav(job_dir / "mix" / "mixed.wav")),
+            patch("app.media.render.render_final", return_value=_make_valid_wav(job_dir / "output" / "final.mp4")),
+        ):
             with pytest.raises(AlignmentQualityError) as exc_info:
                 await run_studio_job(base_dir, "job_gate", ctx)
             assert "s1(0.35)" in str(exc_info.value)
@@ -338,8 +339,15 @@ class TestStudioPhase4:
             # Let downstream stages be treated as completed so runner stops after ALIGNED
             manifest = v2manifest.load_manifest(job_dir)
             manifest.completed_stages = [
-                "SOURCE_READY", "TRANSCRIBED", "SEGMENTED", "TRANSLATED", "TTS_PARTIAL",
-                "TIMED", "MIXED", "RENDERED", "COMPLETED"
+                "SOURCE_READY",
+                "TRANSCRIBED",
+                "SEGMENTED",
+                "TRANSLATED",
+                "TTS_PARTIAL",
+                "TIMED",
+                "MIXED",
+                "RENDERED",
+                "COMPLETED",
             ]
             v2manifest.save_manifest(job_dir, manifest)
 
@@ -347,9 +355,7 @@ class TestStudioPhase4:
 
             updated = v2manifest.load_manifest(job_dir)
             assert "ALIGNED" in updated.completed_stages
-            reloaded_proj = DubbingProject.from_dict(
-                json.loads((job_dir / "project.json").read_text(encoding="utf-8"))
-            )
+            reloaded_proj = DubbingProject.from_dict(json.loads((job_dir / "project.json").read_text(encoding="utf-8")))
             s1_seg = next(s for s in reloaded_proj.segments if s.id == "s1")
             assert s1_seg.alignment_confidence == pytest.approx(0.35, 0.01)
 
@@ -498,5 +504,3 @@ class TestStudioServerPhase4:
         assert reloaded.failed_stage is None
         # Manual override should be removed so it can be re-evaluated
         assert len(reloaded.manual_overrides) == 0
-
-

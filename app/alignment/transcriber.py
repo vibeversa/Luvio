@@ -18,9 +18,7 @@ MODEL_ID = "gemini-3.5-transcribe"
 
 
 class TargetSTTProvider(Protocol):
-    async def transcribe(
-        self, audio_path: Path, *, language: str | None = None
-    ) -> list[WordTimestamp]: ...
+    async def transcribe(self, audio_path: Path, *, language: str | None = None) -> list[WordTimestamp]: ...
 
 
 async def transcribe_target_audio(

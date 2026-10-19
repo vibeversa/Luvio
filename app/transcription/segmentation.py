@@ -97,8 +97,10 @@ def build_segments(
     raw: list[DubbingSegment] = []
     seg_id = 1
     cur = _Partial(
-        words=[], start_ms=ordered[0].start_ms,
-        end_ms=ordered[0].start_ms, speaker=ordered[0].speaker,
+        words=[],
+        start_ms=ordered[0].start_ms,
+        end_ms=ordered[0].start_ms,
+        speaker=ordered[0].speaker,
     )
 
     def push_word(w: WordTimestamp) -> None:
@@ -126,8 +128,10 @@ def build_segments(
             head = cur.words[:split_at]
             tail = cur.words[split_at:]
             head_seg = _Partial(
-                words=head, start_ms=head[0].start_ms,
-                end_ms=head[-1].end_ms, speaker=head[0].speaker,
+                words=head,
+                start_ms=head[0].start_ms,
+                end_ms=head[-1].end_ms,
+                speaker=head[0].speaker,
             )
             saved = cur
             cur = head_seg
@@ -164,22 +168,31 @@ def build_segments(
     while i < len(raw):
         seg = raw[i]
         dur = seg.end_ms - seg.start_ms
-        nxt_same = (i + 1 < len(raw) and raw[i + 1].speaker_id == seg.speaker_id)
+        nxt_same = i + 1 < len(raw) and raw[i + 1].speaker_id == seg.speaker_id
         gap_to_nxt = (raw[i + 1].start_ms - seg.end_ms) if i + 1 < len(raw) else 999999
         gap_from_prev = (seg.start_ms - merged[-1].end_ms) if merged else 999999
         if dur < MIN_MERGE_MS and len(raw) > 1 and nxt_same and gap_to_nxt <= silence_threshold_ms:
             nxt = raw[i + 1]
             seg = DubbingSegment(
-                id=seg.id, start_ms=seg.start_ms, end_ms=max(nxt.end_ms, seg.start_ms + 100),
+                id=seg.id,
+                start_ms=seg.start_ms,
+                end_ms=max(nxt.end_ms, seg.start_ms + 100),
                 speaker_id=seg.speaker_id,
                 source_text=(seg.source_text + " " + nxt.source_text).strip(),
                 status=SegmentStatus.TRANSCRIBED,
             )
             i += 2
-        elif dur < MIN_MERGE_MS and merged and merged[-1].speaker_id == seg.speaker_id and gap_from_prev <= silence_threshold_ms:
+        elif (
+            dur < MIN_MERGE_MS
+            and merged
+            and merged[-1].speaker_id == seg.speaker_id
+            and gap_from_prev <= silence_threshold_ms
+        ):
             prev = merged.pop()
             seg = DubbingSegment(
-                id=prev.id, start_ms=prev.start_ms, end_ms=max(seg.end_ms, prev.start_ms + 100),
+                id=prev.id,
+                start_ms=prev.start_ms,
+                end_ms=max(seg.end_ms, prev.start_ms + 100),
                 speaker_id=prev.speaker_id,
                 source_text=(prev.source_text + " " + seg.source_text).strip(),
                 status=SegmentStatus.TRANSCRIBED,

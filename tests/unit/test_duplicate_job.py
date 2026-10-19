@@ -68,8 +68,12 @@ def _make_job(tmp_path: Path, job_id: str = "original", *, completed=None):
     output.write_bytes(b"\x00original-render" * 64)
 
     job_dir, manifest = v2manifest.create_job(
-        base_dir, job_id=job_id, input_path=source, output_path=output,
-        source_language="en", target_language="fa",
+        base_dir,
+        job_id=job_id,
+        input_path=source,
+        output_path=output,
+        source_language="en",
+        target_language="fa",
     )
 
     _write_wav(job_dir / "source" / "audio.wav")
@@ -89,18 +93,30 @@ def _make_job(tmp_path: Path, job_id: str = "original", *, completed=None):
 
     segments = [
         DubbingSegment(
-            id=f"S{i:04d}", start_ms=i * 1000, end_ms=i * 1000 + 900,
-            speaker_id="spk_1", source_text=f"source {i}", target_text=f"هدف {i}",
+            id=f"S{i:04d}",
+            start_ms=i * 1000,
+            end_ms=i * 1000 + 900,
+            speaker_id="spk_1",
+            source_text=f"source {i}",
+            target_text=f"هدف {i}",
             generated_audio_path="tts/chunk-chunk-001.wav",
-            target_audio_start_ms=i * 1000, target_audio_end_ms=i * 1000 + 950,
-            alignment_confidence=0.9, status=SegmentStatus.TIMED,
+            target_audio_start_ms=i * 1000,
+            target_audio_end_ms=i * 1000 + 950,
+            alignment_confidence=0.9,
+            status=SegmentStatus.TIMED,
         )
         for i in (1, 2)
     ]
-    save_project(job_dir, DubbingProject(
-        project_id=job_id, source_media=str(source),
-        source_language="en", target_language="fa", segments=segments,
-    ))
+    save_project(
+        job_dir,
+        DubbingProject(
+            project_id=job_id,
+            source_media=str(source),
+            source_language="en",
+            target_language="fa",
+            segments=segments,
+        ),
+    )
 
     manifest.completed_stages = list(completed or [s.value for s in STAGE_ORDER])
     manifest.status = "COMPLETED"
@@ -109,8 +125,12 @@ def _make_job(tmp_path: Path, job_id: str = "original", *, completed=None):
     # later save_manifest() with this stale object would drop the override.
     v2manifest.save_manifest(job_dir, manifest)
     v2manifest.add_manual_override(
-        job_dir, stage="ALIGNED", segment_id="S0001",
-        original_confidence=0.2, approved_by="human", reason="Audited by ear",
+        job_dir,
+        stage="ALIGNED",
+        segment_id="S0001",
+        original_confidence=0.2,
+        approved_by="human",
+        reason="Audited by ear",
     )
     return base_dir, job_dir, manifest
 
@@ -252,9 +272,7 @@ class TestCopyIsSelfContained:
             # _prepare_duplicate does the forking. The real StudioApplication is
             # only needed for its genuine delete_job(); actually starting a run
             # is not what is under test, and would spend real quota.
-            _plan, _req, copy_id, _copied = stub._prepare_duplicate(
-                "original", {"target_language": "es"}
-            )
+            _plan, _req, copy_id, _copied = stub._prepare_duplicate("original", {"target_language": "es"})
 
         with StudioApplication(base_dir=base_dir) as app:
             copy_manifest = v2manifest.load_manifest(base_dir / "jobs" / copy_id)
@@ -286,7 +304,9 @@ class TestOnlyNeededDataIsCopied:
 
         copy_dir = base_dir / "jobs" / "original-copy"
         assert set(report["copied_artifacts"]) == {
-            "source/audio.wav", "transcript/words.json", "transcript/segments.json",
+            "source/audio.wav",
+            "transcript/words.json",
+            "transcript/segments.json",
             "project.json",
         }
         # The downstream artifacts are neither copied nor needed: the re-run
@@ -328,16 +348,16 @@ class TestOnlyNeededDataIsCopied:
             assert stage in copy_manifest.completed_stages
 
     def test_a_failed_original_duplicates_only_what_it_completed(self, tmp_path: Path):
-        base_dir, _, _ = _make_job(
-            tmp_path, completed=["SOURCE_READY", "TRANSCRIBED", "SEGMENTED"]
-        )
+        base_dir, _, _ = _make_job(tmp_path, completed=["SOURCE_READY", "TRANSCRIBED", "SEGMENTED"])
         with _StubApp(base_dir=base_dir) as app:
             report = app.duplicate_job("original", {"target_language": "es"})
         copy_manifest = v2manifest.load_manifest(base_dir / "jobs" / "original-copy")
         assert copy_manifest.completed_stages == ["SOURCE_READY", "TRANSCRIBED", "SEGMENTED"]
         # Source/Transcribe/Segment are reused, which is the whole point.
         assert set(report["copied_artifacts"]) == {
-            "source/audio.wav", "transcript/words.json", "transcript/segments.json",
+            "source/audio.wav",
+            "transcript/words.json",
+            "transcript/segments.json",
             "project.json",
         }
         # The original never completed these, so there is nothing to inherit.
@@ -401,7 +421,9 @@ class TestDuplicateNaming:
             second = app.duplicate_job("original", {"target_language": "fr"})
             third = app.duplicate_job("original", {"target_language": "de"})
         assert [first["new_job_id"], second["new_job_id"], third["new_job_id"]] == [
-            "original-copy", "original-copy-2", "original-copy-3",
+            "original-copy",
+            "original-copy-2",
+            "original-copy-3",
         ]
 
     def test_a_requested_name_is_honoured(self, tmp_path: Path):
@@ -502,9 +524,7 @@ class TestDuplicateGuards:
     def test_from_stage_later_than_the_change_is_overridden(self, tmp_path: Path):
         base_dir, _, _ = _make_job(tmp_path)
         with _StubApp(base_dir=base_dir) as app:
-            report = app.duplicate_job(
-                "original", {"target_language": "es"}, from_stage="MIXED"
-            )
+            report = app.duplicate_job("original", {"target_language": "es"}, from_stage="MIXED")
         assert report["from_stage"] == "TRANSLATED"
         assert report["ignored_from_stage"] is True
 
@@ -722,9 +742,7 @@ class TestDuplicateEndpoints:
         base_dir, job_dir, _ = _make_job(tmp_path, job_id="api_prev")
         before = _snapshot(job_dir)
 
-        status, body = _post(
-            base_url, "/api/jobs/api_prev/duplicate-preview", {"target_language": "es"}
-        )
+        status, body = _post(base_url, "/api/jobs/api_prev/duplicate-preview", {"target_language": "es"})
         assert status == 200
         assert body["status"] == "would_duplicate"
         assert body["new_job_id"] == "api_prev-copy"
@@ -842,9 +860,16 @@ class TestCliDuplicateMode:
         monkeypatch.setattr(application.StudioApplication, "preview_duplicate", spy_preview)
         monkeypatch.setattr(application.StudioApplication, "duplicate_job_sync", spy_sync)
 
-        args = build_parser().parse_args([
-            "--duplicate", "cli_dup", "--target-lang", "es", "--job-dir", str(base_dir),
-        ])
+        args = build_parser().parse_args(
+            [
+                "--duplicate",
+                "cli_dup",
+                "--target-lang",
+                "es",
+                "--job-dir",
+                str(base_dir),
+            ]
+        )
         _run_duplicate_mode(args, load_config())
 
         assert [c[0] for c in calls] == ["preview", "run"]
@@ -870,9 +895,16 @@ class TestCliDuplicateMode:
             "duplicate_job_sync",
             lambda *a, **k: pytest.fail("must not run when the preview is a no-op"),
         )
-        args = build_parser().parse_args([
-            "--duplicate", "cli_noop", "--target-lang", "fa", "--job-dir", str(base_dir),
-        ])
+        args = build_parser().parse_args(
+            [
+                "--duplicate",
+                "cli_noop",
+                "--target-lang",
+                "fa",
+                "--job-dir",
+                str(base_dir),
+            ]
+        )
         with pytest.raises(SystemExit):
             _run_duplicate_mode(args, load_config())
         assert _snapshot(job_dir) == before

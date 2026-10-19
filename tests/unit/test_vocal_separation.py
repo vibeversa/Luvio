@@ -66,8 +66,10 @@ def test_demucs_separate_run_tracked_success(tmp_path: Path):
         (stem_dir / "vocals.wav").write_bytes(b"RIFF separated vocals")
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="Processed", stderr="")
 
-    with patch.object(sep, "is_available", return_value=True), \
-         patch.object(SubprocessManager, "run_tracked", side_effect=fake_run_tracked) as mock_run:
+    with (
+        patch.object(sep, "is_available", return_value=True),
+        patch.object(SubprocessManager, "run_tracked", side_effect=fake_run_tracked) as mock_run,
+    ):
         res = sep.separate(in_wav, out_dir)
 
     assert mock_run.call_count == 1
@@ -110,8 +112,10 @@ def test_demucs_separate_run_tracked_failure(tmp_path: Path):
                 raise TypeError(f"Popen.__init__() got an unexpected keyword argument '{kw}'")
         return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="demucs failed with out of memory")
 
-    with patch.object(sep, "is_available", return_value=True), \
-         patch.object(SubprocessManager, "run_tracked", side_effect=fake_run_tracked) as mock_run:
+    with (
+        patch.object(sep, "is_available", return_value=True),
+        patch.object(SubprocessManager, "run_tracked", side_effect=fake_run_tracked) as mock_run,
+    ):
         res = sep.separate(in_wav, out_dir)
 
     assert mock_run.call_count == 1

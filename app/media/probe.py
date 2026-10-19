@@ -22,8 +22,10 @@ def probe_media(path: Path) -> MediaInfo:
         raise InputMediaError(f"Input file does not exist: {path}")
     cmd = [
         str(find_ffprobe()),
-        "-v", "quiet",
-        "-print_format", "json",
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
         "-show_format",
         "-show_streams",
         str(path),
@@ -83,9 +85,7 @@ def validate_source(path: Path, *, max_duration_s: float = 1800.0) -> MediaInfo:
     if info.duration_seconds > max_duration_s:
         from app.errors import DurationExceededError
 
-        raise DurationExceededError(
-            f"Duration {info.duration_seconds:.1f}s exceeds limit {max_duration_s:.1f}s"
-        )
+        raise DurationExceededError(f"Duration {info.duration_seconds:.1f}s exceeds limit {max_duration_s:.1f}s")
     return info
 
 

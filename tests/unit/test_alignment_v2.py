@@ -28,8 +28,7 @@ from app.media import segment_audio
 
 def _words(texts: list[str], start: int = 0, step: int = 400) -> list[WordTimestamp]:
     return [
-        WordTimestamp(word=t, start_ms=start + i * step, end_ms=start + i * step + 300)
-        for i, t in enumerate(texts)
+        WordTimestamp(word=t, start_ms=start + i * step, end_ms=start + i * step + 300) for i, t in enumerate(texts)
     ]
 
 
@@ -86,9 +85,7 @@ def test_paraphrase_stays_monotonic():
     words = _words(["the", "quick", "fox", "very", "jumps", "lazily"])
     timings = align_segments(texts, words)
     assert len(timings) == 2
-    assert timings[0].end_ms <= timings[1].start_ms or (
-        timings[0].end_ms <= timings[1].end_ms
-    )
+    assert timings[0].end_ms <= timings[1].start_ms or (timings[0].end_ms <= timings[1].end_ms)
     assert timings[0].start_ms < timings[0].end_ms
     assert timings[1].start_ms < timings[1].end_ms
     assert timings[1].confidence > 0.5
@@ -182,9 +179,7 @@ def test_concat_and_split_roundtrip(tmp_path: Path):
     b = _tone(tmp_path / "chunk-002.wav", 2.0)
     combined = segment_audio.concat_wavs([a, b], tmp_path / "combined.wav")
     assert segment_audio.wav_duration_ms(combined) == pytest.approx(3000, abs=5)
-    parts = segment_audio.split_wav(
-        combined, [("S0001", 0, 1000), ("S0002", 1000, 3000)], tmp_path / "segs"
-    )
+    parts = segment_audio.split_wav(combined, [("S0001", 0, 1000), ("S0002", 1000, 3000)], tmp_path / "segs")
     assert segment_audio.wav_duration_ms(parts["S0001"]) == pytest.approx(1000, abs=5)
     assert segment_audio.wav_duration_ms(parts["S0002"]) == pytest.approx(2000, abs=5)
 
@@ -198,9 +193,7 @@ def test_split_all_chunks_maps_global_to_local(tmp_path: Path):
         "S0001": SegmentAudioTiming("S0001", 0, 1000, 1.0),
         "S0002": SegmentAudioTiming("S0002", 1000, 2000, 1.0),
     }
-    out = segment_audio.split_all_chunks(
-        [(c1, ["S0001"]), (c2, ["S0002"])], timings, tmp_path / "segs"
-    )
+    out = segment_audio.split_all_chunks([(c1, ["S0001"]), (c2, ["S0002"])], timings, tmp_path / "segs")
     assert set(out) == {"S0001", "S0002"}
     assert all(p.exists() and p.stat().st_size > 44 for p in out.values())
 

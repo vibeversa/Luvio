@@ -70,10 +70,14 @@ class DemucsVocalSeparator:
 
         logger.info("Running Demucs vocal separation on %s...", audio_path.name)
         cmd = [
-            sys.executable, "-m", "demucs",
+            sys.executable,
+            "-m",
+            "demucs",
             "--two-stems=vocals",
-            "-n", self.model_name,
-            "-o", str(out_dir / "demucs_out"),
+            "-n",
+            self.model_name,
+            "-o",
+            str(out_dir / "demucs_out"),
             str(audio_path),
         ]
 

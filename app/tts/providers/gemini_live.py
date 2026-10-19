@@ -39,11 +39,7 @@ class GeminiLiveTTSProvider:
     ) -> None:
         self.key_pool = ApiKeyPool.ensure(api_key)
         self.model = model or MODEL_ID
-        self.fallback_models = (
-            list(fallback_models)
-            if fallback_models is not None
-            else list(DEFAULT_FALLBACK_MODELS)
-        )
+        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
         self.model_used = self.model
         self.requests_made = 0
         self.exhausted_models: set[str] = set()
@@ -68,9 +64,7 @@ class GeminiLiveTTSProvider:
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=voice.voice_name
-                    )
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice.voice_name)
                 ),
             ),
         )
@@ -82,9 +76,7 @@ class GeminiLiveTTSProvider:
             client = genai.Client(api_key=api_key)
             async with client.aio.live.connect(model=model, config=config) as session:
                 await session.send_client_content(
-                    turns=types.Content(
-                        role="user", parts=[types.Part(text=prompt)]
-                    ),
+                    turns=types.Content(role="user", parts=[types.Part(text=prompt)]),
                     turn_complete=True,
                 )
                 async for response in session.receive():

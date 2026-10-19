@@ -35,9 +35,7 @@ def words_to_segments(words: list[WordTimestamp]) -> list[DubbingSegment]:
 def save_segments(segments: list[DubbingSegment], path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps(
-            {"segments": [s.to_dict() for s in segments]}, indent=2, ensure_ascii=False
-        ),
+        json.dumps({"segments": [s.to_dict() for s in segments]}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
     return path

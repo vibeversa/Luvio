@@ -13,6 +13,7 @@ Everything is written through the app's own writers (`save_manifest`,
 here, so the fixture is self-contained: it does not copy from, or depend on,
 any existing job on disk.
 """
+
 import json
 import math
 import os
@@ -65,11 +66,11 @@ def timing_target(i, src_ms):
     accept <=5%, atempo 5-10%, rewrite 10-20%, regenerate >20%.
     """
     if i == 4:
-        return "regenerate", int(src_ms * 1.34)   # hard overflow
+        return "regenerate", int(src_ms * 1.34)  # hard overflow
     if i == 2:
-        return "atempo", int(src_ms * 1.08)       # gentle stretch
+        return "atempo", int(src_ms * 1.08)  # gentle stretch
     if i == 1:
-        return "rewrite", int(src_ms * 1.15)      # mid-severity
+        return "rewrite", int(src_ms * 1.15)  # mid-severity
     return "accept", int(src_ms * 1.01)
 
 
@@ -92,16 +93,12 @@ def write_tone_wav(path, seconds, freq=220.0, rate=8000, cap_seconds=20.0):
         w.setframerate(rate)
         # One period of the tone, tiled to length: no per-sample Python loop.
         period = max(1, int(rate / freq))
-        cycle = b"".join(
-            struct.pack("<h", int(1200 * math.sin(2 * math.pi * k / period)))
-            for k in range(period)
-        )
+        cycle = b"".join(struct.pack("<h", int(1200 * math.sin(2 * math.pi * k / period))) for k in range(period))
         repeats = n // period + 1
         w.writeframes((cycle * repeats)[: n * 2])
 
 
-def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=90000,
-          approved_segments=()):
+def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=90000, approved_segments=()):
     job_dir = BASE / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -173,8 +170,7 @@ def build(job_id, status, completed, failed_stage=None, error=None, duration_ms=
         tr.parent.mkdir(parents=True, exist_ok=True)
         tr.write_text(
             json.dumps(
-                {f"S{i + 1:04d}": {"target_text": fa, "target_language": "fa"}
-                 for i, fa in enumerate(FA)},
+                {f"S{i + 1:04d}": {"target_text": fa, "target_language": "fa"} for i, fa in enumerate(FA)},
                 ensure_ascii=False,
                 indent=2,
             ),

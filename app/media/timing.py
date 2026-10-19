@@ -57,11 +57,7 @@ class SegmentTiming:
             target_ms=int(data["target_ms"]),
             deviation=float(data["deviation"]),
             action=str(data["action"]),
-            forced_ratio=(
-                None
-                if data.get("forced_ratio") is None
-                else float(data["forced_ratio"])
-            ),
+            forced_ratio=(None if data.get("forced_ratio") is None else float(data["forced_ratio"])),
         )
 
 
@@ -115,9 +111,7 @@ def regenerate_ids(timings: list[SegmentTiming]) -> list[str]:
 def save_timings(timings: list[SegmentTiming], path: Path) -> Path:
     """Persist segment-timing.json (PLAN section 33 artifact)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps([t.to_dict() for t in timings], indent=2), encoding="utf-8"
-    )
+    path.write_text(json.dumps([t.to_dict() for t in timings], indent=2), encoding="utf-8")
     return path
 
 
@@ -189,9 +183,17 @@ def fit_segments_atempo(
             chain = _build_atempo_chain(ratio)
             cmd = [
                 str(ffmpeg_path),
-                "-nostdin", "-loglevel", "error",
-                "-i", str(src), "-filter:a", chain,
-                "-y", "-f", "wav", str(dst),
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-filter:a",
+                chain,
+                "-y",
+                "-f",
+                "wav",
+                str(dst),
             ]
             result = SubprocessManager.run_tracked(cmd)
             if result.returncode != 0:

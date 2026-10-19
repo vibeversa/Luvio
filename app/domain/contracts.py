@@ -15,9 +15,7 @@ from app.domain.models import DubbingProject, DubbingSegment, VoiceProfile, Word
 class SourceTranscriber(Protocol):
     """One STT request per source file (<=30 min)."""
 
-    async def transcribe(
-        self, audio_path: Path, *, language: str | None = None
-    ) -> list[WordTimestamp]: ...
+    async def transcribe(self, audio_path: Path, *, language: str | None = None) -> list[WordTimestamp]: ...
 
 
 class ScriptTranslator(Protocol):
@@ -29,9 +27,7 @@ class ScriptTranslator(Protocol):
 class RepairTranslator(Protocol):
     """Flash-Lite exception path: one repair request for all flagged segments."""
 
-    async def repair(
-        self, segments: list[DubbingSegment], *, context: str = ""
-    ) -> list[DubbingSegment]: ...
+    async def repair(self, segments: list[DubbingSegment], *, context: str = "") -> list[DubbingSegment]: ...
 
 
 class TTSChunkSynthesizer(Protocol):
@@ -48,9 +44,7 @@ class TTSChunkSynthesizer(Protocol):
 class TargetTranscriber(Protocol):
     """Second STT pass on generated audio (one request per <=30 min)."""
 
-    async def transcribe_generated(
-        self, audio_path: Path, *, language: str
-    ) -> list[WordTimestamp]: ...
+    async def transcribe_generated(self, audio_path: Path, *, language: str) -> list[WordTimestamp]: ...
 
 
 class MediaProber(Protocol):
