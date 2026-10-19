@@ -1,3 +1,6 @@
+> [!NOTE]
+> This document is superseded by the actual Phase 2 implementation on `feat/robustness-hardening`.
+
 # Audit: Phase 1 Unreviewed Changes & Deviation Analysis
 
 ## 1. Overview of Deviation & Affected Files

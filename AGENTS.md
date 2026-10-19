@@ -393,10 +393,39 @@ Coverage: `tests/unit/test_studio_delete_confirm_server.py` (endpoint, no
 browser) and `tests/unit/test_studio_delete_confirm.py` (the client rule and
 its wiring).
 
+## Robustness and error handling
+
+### API key eviction policy
+- In-process eviction only (`ApiKeyPool.invalidate_key(key)`); never modifies `.env` or disk files.
+- What evicts:
+  - HTTP 401 / `UNAUTHENTICATED` always evicts.
+  - HTTP 400 / `INVALID_ARGUMENT` evicts ONLY when structured error reason indicates an invalid key (`API_KEY_INVALID`, `API_KEY_EXPIRED`, `API_KEY_REVOKED`, `API_KEY_DISABLED`) or the error message contains an explicit invalid key phrase (e.g. `"api key not valid"`, `"api_key_invalid"`, `"api key expired"`, `"api key has been disabled"`, `"api key was reported as leaked"`). Plain 400 without key-specific reason never evicts.
+  - HTTP 403 / `PERMISSION_DENIED` does NOT evict by default (treated as a candidate model or regional limit). It evicts ONLY if the error message explicitly indicates the key is leaked, disabled, or revoked.
+- What never evicts: HTTP 429 / `RESOURCE_EXHAUSTED` (handled strictly by key rotation and QuotaPlanner, never evicts).
+- Empty-pool behavior: When all keys in the pool are evicted or when accessing an empty pool, `AuthenticationError("All API keys in the pool were rejected as invalid")` is raised immediately instead of an `IndexError` or generic error.
+
+### Transient retry semantics & numeric defaults
+- Semantics: RETRIES (additional attempts after initial failure), not total attempts.
+- Triggers: Transient errors per `is_transient_error()`: HTTP 500, 502, 503, 504, status tokens `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED`, transport connection drops/timeouts (`httpx.TransportError`, `httpx.TimeoutException`, `ConnectionError`, `SessionError`). 429 is never retried as transient.
+- Numeric defaults:
+  - `DEFAULT_MAX_RETRIES_PER_PAIR = 2` (at most 2 retries per (model, key) pair).
+  - `DEFAULT_MAX_TOTAL_TRANSIENT_RETRIES = 5` (at most 5 transient retries total across all models and keys per `run()` / `run_async()` call).
+  - `DEFAULT_INITIAL_DELAY = 1.0` seconds.
+  - `DEFAULT_BACKOFF_FACTOR = 2.0`.
+  - `DEFAULT_MAX_DELAY = 30.0` seconds.
+  - `DEFAULT_JITTER_RATIO = 0.5` (jitter up to 50% added to base delay).
+- Fallback & cap behavior: When per-pair retries are exhausted (2 retries) or total cap is reached (5 retries), the loop gives up on that model and falls through to the next candidate model. Once the total cap of 5 is reached, remaining models are tried with zero further retries.
+- Per-call reset: Total transient retry counter resets to 0 at the start of each `run()` / `run_async()` call, even on reused `RetryLoop` instances.
+
+### Subprocess credential redaction allowlist
+- `redact_cmd(cmd)` in `app/util/process_manager.py` sanitizes command lines in both `--flag value` and `--flag=value` formats before passing them to logs, `CompletedProcess.args`, `CalledProcessError.cmd`, and `TimeoutExpired.cmd`.
+- Redaction allowlist: `--api-key`, `--token`, `--password`, `--username`, `--video-password`, `--ap-password`, `--ap-username`, `--cookies`, `--cookies-from-browser`, `--header`, `--add-header`, `--proxy`.
+- Explicit allowlist only: no substring heuristics or short flags (flags like `--keyframe-interval` and `-p 8765` are preserved intact). Returns a new list without mutating the input.
+
 ## Code style
 
 - Linter and formatter: configured via `.ruff.toml` (`line-length = 120`, `target-version = "py311"`, selected rules: `E, F, W, I, UP`, ignoring `E501`). Format with `ruff format .` and check with `ruff check .`.
-- Type checking: configured via `[tool.mypy]` in `pyproject.toml` (`python_version = "3.11"`). Modules in `app/` with pre-existing typing gaps are tracked as baseline overrides (`[[tool.mypy.overrides]]` with `ignore_errors = true`) to be resolved incrementally over time. Check with `mypy app/`.
+- Type checking: configured via `[tool.mypy]` in `pyproject.toml` (`python_version = "3.11"`). Modules in `app/` with pre-existing typing gaps are tracked as baseline overrides (`[[tool.mypy.overrides]]` with `ignore_errors = true`) to be resolved incrementally over time (reduced from 12 to 10 overrides after resolving `app.providers.retry` and `app.util.process_manager`). Check with `mypy app/`.
 - Repository formatting commits are recorded in `.git-blame-ignore-revs`. Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to make `git blame` ignore bulk style revisions.
 - Use `pytest` for tests; `pytest-asyncio` with `asyncio_mode = "auto"` is configured, so async tests need no explicit decorator for async test functions.
 - Test file naming convention: `test_*.py`.

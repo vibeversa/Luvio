@@ -82,7 +82,7 @@ An audit of `tests/` identified exactly **5 unit tests** that assert a model fai
 1. **Existing Config**: `.ruff.toml` does **not** exist in `youtube-dub` (verified via `git ls-files .ruff.toml`). `mypy` is not installed in `.venv` and not listed in `pyproject.toml` dev extras.
 2. **Ruff Metrics (Proposed: `E, F, W, I, B, UP` @ 120)**:
    - **Formatter Impact**: `101 files would be reformatted, 67 files already formatted` (out of 168 files).
-   - **Linter Violations**: **382 total violations** (314 auto-fixable, 68 non-auto-fixable).
+   - **Linter Violations**: **167 total violations** after formatting (was 382 unformatted; 314 auto-fixable, 68 non-auto-fixable).
      - Breakdown: `W`: 140 (136 `W293` blank line whitespace), `I`: 72 (`I001` unsorted imports), `E`: 59 (51 `E501` line > 120, 8 `E402`), `F`: 57 (44 `F401` unused imports, 6 `F841`, 4 `F541`), `UP`: 37 (`UP035`, `UP037`, `UP041`), `B`: 17 (`B905` zip without strict, `B904`).
      - **Draft Changes In Working Tree**: 12 of the 382 violations reside inside the unreviewed Phase 1 changes (e.g. `UP035`, `F821` missing `Sequence` import in `process_manager.py`).
 3. **Mypy Metrics**: Running `mypy app/ --ignore-missing-imports` produced **37 errors** across `app/`. Exactly 4 of these errors are in the unreviewed draft changes; baseline `HEAD` has only **33 errors** across 5 files. A baseline configuration will allow `mypy` to pass immediately.
@@ -102,7 +102,7 @@ git checkout master
 
 ---
 
-### Phase 1: Tooling Baseline (Ruff & Mypy)
+### Phase 1: Tooling Baseline (Ruff & Mypy) [DONE]
 *Scope*: Establish linting, formatting, and static typing standards on a clean tree so all subsequent ported code is verified under automated rules.
 
 - **Files to Modify / Create**:
@@ -128,14 +128,14 @@ git checkout master
   - `.git-blame-ignore-revs` (new): Record the SHA of the dedicated formatting commit.
 - **Ordered Execution & Commits**:
   1. *Commit 1 (Config & Dev Dependencies)*: Add `.ruff.toml`, update `pyproject.toml`, and install dev dependencies via `pip install -e ".[dev]"`.
-  2. *Commit 2 (Dedicated Formatting Commit)*: Run `ruff format .` (reformatting 101 files, zero logic changes). Verify all 657 baseline tests pass. Add this commit SHA to `.git-blame-ignore-revs`.
+  2. *Commit 2 (Dedicated Formatting Commit)*: Run `ruff format .` (reformatting 101 files, zero logic changes). Verify all 658 baseline tests pass. Add this commit SHA to `.git-blame-ignore-revs`.
   3. *Commit 3 (Safe Auto-Fixes)*: Run `ruff check --select I,W,UP --fix .` (resolving unsorted imports, blank line whitespace, and pyupgrade idioms).
   4. *Commit 4 (Mypy Baseline)*: Add `[tool.mypy]` baseline section ensuring `python -m mypy app/` passes cleanly.
 - **Tests & Verification**:
   - `python -m ruff check .`
   - `python -m ruff format --check .`
   - `python -m mypy app/`
-  - `python -m pytest -m "not integration"` (all 657 tests green).
+  - `python -m pytest -m "not integration"` (all 658 tests green).
 - **AGENTS.md Updates**:
   - Replace line 398 (*"No explicit linter/formatter config file exists"*) with `.ruff.toml` and `pyproject.toml` guidelines.
   - Document pre-commit checks: `ruff check .`, `ruff format --check .`, `mypy app/`, and `pytest -m "not integration"`.
@@ -241,8 +241,8 @@ git checkout master
 
 ---
 
-### Phase 5: TTS Bounded Concurrency (Optional & Opt-In)
-*Scope*: Introduce thread-safe, indexed chunk concurrency for TTS synthesis, strictly opt-in and gated by real baseline verification.
+### Phase 5: TTS Bounded Concurrency (Optional & Opt-In) [SKIPPED FOR NOW]
+*Scope*: Introduce thread-safe, indexed chunk concurrency for TTS synthesis, strictly opt-in and gated by real baseline verification. (Skipped for now).
 
 - **Explicit Decision Point & Baseline Requirement**:
   - A mock-latency fixture cannot measure real Gemini rate-limit (429) behavior.
