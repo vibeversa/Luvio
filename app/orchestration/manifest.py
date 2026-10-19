@@ -34,6 +34,7 @@ class JobManifest:
     input_path: str = ""
     input_sha256: str = ""
     output_path: str = ""
+    source_url: str | None = None
     pipeline_version: str = MANIFEST_VERSION
     source_language: str = "en"
     target_language: str = "fa"
@@ -69,6 +70,7 @@ class JobManifest:
             input_path=str(data.get("input_path", "")),
             input_sha256=str(data.get("input_sha256", "")),
             output_path=str(data.get("output_path", "")),
+            source_url=data.get("source_url"),
             pipeline_version=str(data.get("pipeline_version", MANIFEST_VERSION)),
             source_language=str(data.get("source_language", "en")),
             target_language=str(data.get("target_language", "fa")),
@@ -116,6 +118,7 @@ def create_job(
     job_id: str | None = None,
     input_path: Path | None = None,
     output_path: Path | None = None,
+    source_url: str | None = None,
     source_language: str = "en",
     target_language: str = "fa",
     models: dict[str, str] | None = None,
@@ -131,6 +134,7 @@ def create_job(
         input_path=str(p_in) if p_in else "",
         input_sha256=sha256_file(p_in) if p_in and p_in.exists() else "",
         output_path=str(p_out) if p_out else "",
+        source_url=source_url,
         source_language=source_language,
         target_language=target_language,
         models=models or JobManifest(job_id=jid).models,

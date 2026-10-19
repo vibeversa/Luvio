@@ -58,8 +58,9 @@ logger = logging.getLogger("app.studio.application")
 
 @dataclass
 class StudioJobRequest:
-    input_path: Path | str
+    input_path: Path | str | None = None
     output_path: Path | str | None = None
+    source_url: str | None = None
     job_dir: Path | str | None = None
     job_id: str | None = None
     source_language: str = "auto"
@@ -82,7 +83,8 @@ class StudioJobRequest:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        d["input_path"] = str(self.input_path)
+        d["input_path"] = str(self.input_path) if self.input_path is not None else None
+        d["source_url"] = self.source_url
         d["output_path"] = str(self.output_path) if self.output_path else None
         d["job_dir"] = str(self.job_dir) if self.job_dir else None
         return d
@@ -114,10 +116,12 @@ class StudioApplication:
         base_dir: Path | str | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
         config: Any | None = None,
+        downloader_runner: Any | None = None,
     ) -> None:
         self.base_dir = Path(base_dir) if base_dir else Path(".dub")
         self.loop = loop
         self.config = config or load_config()
+        self.downloader_runner = downloader_runner
         self._active_tasks: dict[str, Any] = {}
         self._cancel_tokens: dict[str, CancellationToken] = {}
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
@@ -142,6 +146,29 @@ class StudioApplication:
             self.close()
         except Exception:
             pass
+
+    def download_source(
+        self,
+        url: str,
+        target_path: Path | str,
+        *,
+        job_id: str | None = None,
+        cancel_token: CancellationToken | None = None,
+        timeout: float = 600.0,
+        runner: Any | None = None,
+    ) -> Path:
+        """Download source video from URL using app.media.download.download_media_url."""
+        from app.media.download import DEFAULT_DOWNLOAD_TIMEOUT, download_media_url
+
+        effective_timeout = timeout if timeout is not None else DEFAULT_DOWNLOAD_TIMEOUT
+        return download_media_url(
+            url=url,
+            target_dir_or_path=target_path,
+            job_id=job_id,
+            cancel_token=cancel_token,
+            timeout=effective_timeout,
+            runner=runner or self.downloader_runner,
+        )
 
     def _on_manifest_stage_transition(self, job_dir: Path, stage: str, manifest: v2manifest.JobManifest) -> None:
         job_id = manifest.job_id
@@ -866,18 +893,45 @@ class StudioApplication:
         }
 
     def _build_context(self, req: StudioJobRequest) -> tuple[Path, str, StudioContext]:
-        input_path = Path(req.input_path).resolve()
-        if not input_path.exists():
-            raise FileNotFoundError(f"Input file not found: {input_path}")
+        if not req.input_path and not req.source_url:
+            raise ConfigurationError("StudioJobRequest must specify either 'input_path' or 'source_url'")
+        if req.input_path and req.source_url:
+            raise ConfigurationError("StudioJobRequest cannot specify both 'input_path' and 'source_url'")
 
-        clean_stem = re.sub(r'[<>:"/\\|?*]', "_", input_path.stem).strip() or "job"
-        job_id = sanitize_job_id(req.job_id) if req.job_id else clean_stem
-        base_dir = Path(req.job_dir).resolve() if req.job_dir else self.base_dir.resolve()
-        output_path = (
-            Path(req.output_path).resolve()
-            if req.output_path
-            else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
-        )
+        if req.source_url:
+            from app.studio.ingest import prepare_source_url_job
+
+            base_dir = Path(req.job_dir).resolve() if req.job_dir else self.base_dir.resolve()
+            job_dir, job_id, norm_url, target_input, skip_dl = prepare_source_url_job(
+                source_url=req.source_url,
+                base_dir=base_dir,
+                job_id=sanitize_job_id(req.job_id) if req.job_id else None,
+                output_path=Path(req.output_path).resolve() if req.output_path else None,
+                source_language=req.source_language or "auto",
+                target_language=req.target_language or "fa",
+                resume=req.resume,
+            )
+            req.source_url = None if skip_dl else norm_url
+            input_path = target_input
+            output_path = (
+                Path(req.output_path).resolve()
+                if req.output_path
+                else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
+            )
+        else:
+            assert req.input_path is not None
+            input_path = Path(req.input_path).resolve()
+            if not input_path.exists():
+                raise FileNotFoundError(f"Input file not found: {input_path}")
+
+            clean_stem = re.sub(r'[<>:"/\\|?*]', "_", input_path.stem).strip() or "job"
+            job_id = sanitize_job_id(req.job_id) if req.job_id else clean_stem
+            base_dir = Path(req.job_dir).resolve() if req.job_dir else self.base_dir.resolve()
+            output_path = (
+                Path(req.output_path).resolve()
+                if req.output_path
+                else (input_path.parent / f"{input_path.stem}_dubbed.mp4")
+            )
 
         voice = resolve_voice(req.voice, gender=req.gender)
         ffmpeg_path = find_ffmpeg()
@@ -936,7 +990,7 @@ class StudioApplication:
         if existing and not existing.done():
             raise ConfigurationError(f"Job {job_id} is already currently running")
 
-        coro = self._run_job_wrapper(base_dir, job_id, ctx, resume=req.resume)
+        coro = self._run_job_wrapper(base_dir, job_id, ctx, resume=req.resume, source_url=req.source_url)
 
         try:
             current_loop = asyncio.get_running_loop()
@@ -1427,6 +1481,7 @@ class StudioApplication:
             # recognises the copy as belonging to the same source video.
             input_sha256=manifest.input_sha256 or v2manifest.sha256_file(copy_input),
             output_path=str(copy_output),
+            source_url=getattr(manifest, "source_url", None),
             source_language=str(plan.merged.get("source_language") or manifest.source_language),
             target_language=str(plan.merged.get("target_language") or manifest.target_language),
             source_duration_ms=manifest.source_duration_ms,
@@ -1808,17 +1863,49 @@ class StudioApplication:
     async def run_job_async(self, req: StudioJobRequest) -> Path:
         """Run job as an awaitable coroutine to completion (returns final video path)."""
         base_dir, job_id, ctx = self._build_context(req)
-        return await self._run_job_wrapper(base_dir, job_id, ctx, resume=req.resume)
+        return await self._run_job_wrapper(base_dir, job_id, ctx, resume=req.resume, source_url=req.source_url)
 
     def run_job_sync(self, req: StudioJobRequest) -> Path:
         """Run job synchronously to completion (for CLI use)."""
         return asyncio.run(self.run_job_async(req))
 
-    async def _run_job_wrapper(self, base_dir: Path, job_id: str, ctx: StudioContext, resume: bool) -> Path:
+    async def _run_job_wrapper(
+        self,
+        base_dir: Path,
+        job_id: str,
+        ctx: StudioContext,
+        resume: bool,
+        source_url: str | None = None,
+    ) -> Path:
         from app.util.process_manager import JobPausedError
 
         self.emit_event(job_id, {"type": "job_started", "job_id": job_id})
         try:
+            if source_url:
+                job_dir = v2manifest.job_dir_for(base_dir, job_id)
+                need_download = True
+                if ctx.input_path.exists():
+                    try:
+                        probe_media(ctx.input_path)
+                        need_download = False
+                    except Exception:
+                        need_download = True
+
+                if need_download:
+                    from app.studio.ingest import execute_source_download
+                    from app.util.async_subprocess import run_blocking
+
+                    await run_blocking(
+                        execute_source_download,
+                        normalized_url=source_url,
+                        target_input_path=ctx.input_path,
+                        job_dir=job_dir,
+                        job_id=job_id,
+                        cancel_token=ctx.cancel_token,
+                        runner=self.downloader_runner,
+                        emit_event_fn=self.emit_event,
+                    )
+
             final = await run_studio_job(base_dir, job_id, ctx, resume=resume)
             self.emit_event(job_id, {"type": "job_completed", "job_id": job_id, "final": str(final)})
             return final
