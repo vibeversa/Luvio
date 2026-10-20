@@ -485,9 +485,15 @@
       </div>
 
       <div class="field">
+        <label class="label" for="input-source-url">YouTube / URL</label>
+        <input class="input" type="text" id="input-source-url" name="source_url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
+        <span class="field-hint">Download video directly via yt-dlp. Mutually exclusive with local file path.</span>
+      </div>
+
+      <div class="field">
         <label class="label" for="input-path">Source Video Path</label>
         <div class="input-with-action">
-          <input class="input" type="text" id="input-path" name="input_path" placeholder="videos/youtube_short_1.mp4" required autocomplete="off">
+          <input class="input" type="text" id="input-path" name="input_path" placeholder="videos/youtube_short_1.mp4" autocomplete="off">
           <button type="button" class="btn" id="btn-pick-file">Browse…</button>
         </div>
         <input type="file" id="file-upload-input" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v" hidden>

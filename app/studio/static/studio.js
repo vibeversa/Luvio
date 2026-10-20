@@ -730,16 +730,22 @@ async function submitNewJob(e) {
   const errEl = $("new-job-error");
   errEl.hidden = true;
 
-  const inputPath = $("input-path").value.trim();
-  if (!inputPath) {
-    errEl.textContent = "A source video path is required.";
+  const inputPath = $("input-path") ? $("input-path").value.trim() : "";
+  const sourceUrl = $("input-source-url") ? $("input-source-url").value.trim() : "";
+
+  if (sourceUrl && inputPath) {
+    errEl.textContent = "Provide either a source video path or a URL, not both.";
+    errEl.hidden = false;
+    return;
+  }
+  if (!sourceUrl && !inputPath) {
+    errEl.textContent = "A source video path or a URL is required.";
     errEl.hidden = false;
     return;
   }
 
   const title = $("job-title-input").value.trim();
   const payload = {
-    input_path: inputPath,
     output_path: $("output-path").value.trim() || null,
     // The title becomes the job directory name, so mirror the server's
     // sanitisation here to surface problems before the round-trip.
@@ -757,6 +763,12 @@ async function submitNewJob(e) {
     resume: $("resume-job-check").checked,
   };
 
+  if (sourceUrl) {
+    payload.source_url = sourceUrl;
+  } else {
+    payload.input_path = inputPath;
+  }
+
   const btn = $("btn-start-job");
   btn.disabled = true;
   const label = btn.textContent;
@@ -772,6 +784,7 @@ async function submitNewJob(e) {
     if (!res.ok || !data.job) throw new Error(data.error || `HTTP ${res.status}`);
     closeModal();
     $("job-title-input").value = "";
+    if ($("input-source-url")) $("input-source-url").value = "";
     $("new-job-form").reset();
     applySettingsToJobForm();
     toast(`Job ${data.job.job_id} started`);
