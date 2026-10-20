@@ -1573,6 +1573,22 @@ details[open] .artifacts-summary .summary-arrow { transform: rotate(90deg); }
 .toast.is-error { border-color: rgba(239, 68, 68, 0.5); }
 .toast.is-error svg { color: var(--red); }
 
+/* --- Download indicator -------------------------------------------------- */
+.download-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--blue);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+
 /* --- Scrollbars ---------------------------------------------------------- */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }

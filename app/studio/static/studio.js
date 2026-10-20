@@ -111,6 +111,9 @@ let rerunVoice = "fa-narrator-01";
 let rerunBaseline = null;
 let rerunPreviewTimer = null;
 let thumbObserver = null;
+let downloadTimer = null;
+let downloadSeconds = 0;
+let isDownloading = false;
 
 /* --------------------------------------------------------------- helpers -- */
 const $ = (id) => document.getElementById(id);
@@ -164,6 +167,7 @@ function jobState(job) {
   if (job.status === "FAILED") return "failed";
   if (job.status === "PAUSED") return "paused";
   if (job.status === "CANCELLED") return "cancelled";
+  if (job.status === "DOWNLOADING") return "running";
   if (job.is_running) return "running";
   if ((job.completed_stages || []).length > 0) return "stopped";
   return "pending";
@@ -718,7 +722,13 @@ function applySettingsToJobForm() {
 function openModal() {
   $("new-job-modal").hidden = false;
   $("new-job-error").hidden = true;
-  setTimeout(() => $("input-path").focus(), 30);
+  if (isDownloading && $("btn-start-job")) {
+    $("btn-start-job").disabled = true;
+  }
+  setTimeout(() => {
+    if ($("input-source-url")) $("input-source-url").focus();
+    else if ($("input-path")) $("input-path").focus();
+  }, 30);
 }
 
 function closeModal() {
@@ -729,6 +739,12 @@ async function submitNewJob(e) {
   e.preventDefault();
   const errEl = $("new-job-error");
   errEl.hidden = true;
+
+  if (isDownloading) {
+    errEl.textContent = "A download is currently in progress. Please wait or cancel.";
+    errEl.hidden = false;
+    return;
+  }
 
   const inputPath = $("input-path") ? $("input-path").value.trim() : "";
   const sourceUrl = $("input-source-url") ? $("input-source-url").value.trim() : "";
@@ -1226,6 +1242,51 @@ function renderStepperPlaceholder() {
   $("job-actions").innerHTML = "";
 }
 
+function startDownloadIndicator(jobId) {
+  if (jobId && activeJobId && jobId !== activeJobId) return;
+  isDownloading = true;
+  downloadSeconds = 0;
+  const ind = $("download-indicator");
+  if (downloadTimer) {
+    clearInterval(downloadTimer);
+    downloadTimer = null;
+  }
+  if (ind) {
+    ind.hidden = false;
+    ind.textContent = `Downloading… (${downloadSeconds}s)`;
+  }
+  downloadTimer = setInterval(() => {
+    downloadSeconds++;
+    const el = $("download-indicator");
+    if (el) {
+      el.textContent = `Downloading… (${downloadSeconds}s)`;
+    }
+  }, 1000);
+
+  const startBtn = $("btn-start-job");
+  if (startBtn) startBtn.disabled = true;
+
+  if (currentJob && (!jobId || currentJob.job_id === jobId)) {
+    renderActions(currentJob, "running");
+  }
+}
+
+function stopDownloadIndicator() {
+  isDownloading = false;
+  if (downloadTimer) {
+    clearInterval(downloadTimer);
+    downloadTimer = null;
+  }
+  downloadSeconds = 0;
+  const ind = $("download-indicator");
+  if (ind) {
+    ind.hidden = true;
+    ind.textContent = "";
+  }
+  const startBtn = $("btn-start-job");
+  if (startBtn) startBtn.disabled = false;
+}
+
 function connectSSE(jobId) {
   if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1240,12 +1301,76 @@ function connectSSE(jobId) {
     activeEventSource.addEventListener("snapshot", (e) => {
       try {
         const payload = JSON.parse(e.data);
-        if (payload.data) updateJobView(payload.data);
+        if (payload.data) {
+          updateJobView(payload.data);
+          if (payload.data.status === "DOWNLOADING") {
+            startDownloadIndicator(payload.data.job_id);
+          } else if (payload.data.status === "FAILED") {
+            stopDownloadIndicator();
+          }
+        }
       } catch (err) { console.error("snapshot parse failed:", err); }
     });
+
+    activeEventSource.addEventListener("download_started", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (!payload.job_id || payload.job_id === activeJobId) {
+          startDownloadIndicator(payload.job_id || jobId);
+        }
+      } catch (_) {
+        startDownloadIndicator(jobId);
+      }
+    });
+
+    activeEventSource.addEventListener("download_completed", (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (!payload.job_id || payload.job_id === activeJobId) {
+          stopDownloadIndicator();
+          onChange();
+        }
+      } catch (_) {
+        stopDownloadIndicator();
+        onChange();
+      }
+    });
+
+    activeEventSource.addEventListener("job_failed", (e) => {
+      stopDownloadIndicator();
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.error && currentJob) {
+          currentJob.status = "FAILED";
+          currentJob.error = payload.error;
+          updateJobView(currentJob);
+        }
+      } catch (_) {}
+      onChange();
+    });
+
     ["stage_completed", "stage_paused", "job_paused", "stage_failed", "stages_invalidated", "job_rerun"]
       .forEach((evt) => {
-        activeEventSource.addEventListener(evt, onChange);
+        activeEventSource.addEventListener(evt, (e) => {
+          if (e && e.data) {
+            try {
+              const d = JSON.parse(e.data);
+              if (d.type === "download_started" || d.event === "download_started") {
+                startDownloadIndicator(d.job_id || jobId);
+                return;
+              }
+              if (d.type === "download_completed" || d.event === "download_completed") {
+                stopDownloadIndicator();
+                onChange();
+                return;
+              }
+              if (d.type === "job_failed" || d.event === "job_failed" || d.status === "FAILED" || (d.data && d.data.status === "FAILED")) {
+                stopDownloadIndicator();
+              }
+            } catch (_) {}
+          }
+          onChange();
+        });
       });
     // A re-run also rewrites project.json (target language, cleared target
     // text), so the segment list has to be re-read, not just the header.
@@ -1269,6 +1394,25 @@ function connectSSE(jobId) {
         if (payload.job_id === activeJobId) { resetJobView(); loadJobList(); setView("dashboard"); }
       } catch (err) { console.error("job_deleted parse failed:", err); }
     });
+
+    activeEventSource.onmessage = (e) => {
+      if (e && e.data) {
+        try {
+          const d = JSON.parse(e.data);
+          const t = d.type || d.event;
+          if (t === "download_started") {
+            startDownloadIndicator(d.job_id || jobId);
+          } else if (t === "download_completed") {
+            stopDownloadIndicator();
+            onChange();
+          } else if (t === "job_failed" || d.status === "FAILED" || (d.data && d.data.status === "FAILED")) {
+            stopDownloadIndicator();
+            if (d.data) updateJobView(d.data);
+            else onChange();
+          }
+        } catch (_) {}
+      }
+    };
 
     activeEventSource.onerror = () => {
       setLive("polling");
@@ -1306,6 +1450,14 @@ function updateJobView(job) {
   currentJob = job;
   const state = jobState(job);
   const p = stageProgress(job);
+
+  if (job.status === "DOWNLOADING") {
+    startDownloadIndicator(job.job_id);
+  } else if (job.status === "FAILED") {
+    stopDownloadIndicator();
+  } else if (job.status === "COMPLETED" || (job.completed_stages && job.completed_stages.length > 0)) {
+    stopDownloadIndicator();
+  }
 
   $("job-title").textContent = job.job_id || basename(job.input_path);
   $("job-id").textContent = basename(job.input_path);
@@ -1556,6 +1708,10 @@ function onJobActionClick(btn, job) {
     return;
   }
   if (action === "cancel") {
+    if (isDownloading) {
+      handleJobAction(action, job);
+      return;
+    }
     armConfirm(btn, "Confirm cancel?",
       `Cancels \"${job.job_id}\". Completed stages stay cached on disk. Click again to confirm, or press Escape.`);
     return;
@@ -1581,8 +1737,10 @@ function renderActions(job, state) {
   const btns = [];
 
   if (state === "running") {
-    btns.push(`<button type="button" class="btn btn-warning" data-action="pause">${icon(ICONS.pause)}Pause</button>`);
-    btns.push(`<button type="button" class="btn btn-danger" data-action="cancel">${icon(ICONS.x)}Cancel</button>`);
+    if (!isDownloading) {
+      btns.push(`<button type="button" class="btn btn-warning" data-action="pause">${icon(ICONS.pause)}Pause</button>`);
+    }
+    btns.push(`<button type="button" class="btn btn-danger" data-action="cancel" id="btn-cancel-job">${icon(ICONS.x)}Cancel</button>`);
   } else if (state === "paused" || state === "stopped") {
     btns.push(`<button type="button" class="btn btn-success" data-action="resume">${icon(ICONS.play)}Resume</button>`);
     btns.push(`<button type="button" class="btn btn-danger" data-action="cancel">${icon(ICONS.x)}Cancel</button>`);
@@ -2505,6 +2663,7 @@ function resetJobView() {
   if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   disarmConfirm();
+  stopDownloadIndicator();
   activeJobId = null;
   currentJob = null;
   currentSegments = [];
@@ -2558,3 +2717,4 @@ async function deleteJob(jobId, confirmation) {
     toast(`Delete failed: ${err.message}`, "error");
   }
 }
+
