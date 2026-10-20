@@ -26,6 +26,7 @@ class PipelineState(str, Enum):
     stage already listed in the manifest's completed_stages.
     """
 
+    DOWNLOADING = "DOWNLOADING"
     SOURCE_READY = "SOURCE_READY"
     TRANSCRIBED = "TRANSCRIBED"
     SEGMENTED = "SEGMENTED"

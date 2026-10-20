@@ -158,6 +158,10 @@ def execute_source_download(
             },
         )
 
+    manifest = v2manifest.load_manifest(job_dir)
+    manifest.status = PipelineState.DOWNLOADING.value
+    v2manifest.save_manifest(job_dir, manifest)
+
     try:
         final_input = download_media_url(
             normalized_url,
@@ -169,6 +173,7 @@ def execute_source_download(
         )
 
         manifest = v2manifest.load_manifest(job_dir)
+        manifest.status = PipelineState.SOURCE_READY.value
         manifest.input_path = str(final_input)
         manifest.input_sha256 = v2manifest.sha256_file(final_input)
         manifest.source_url = normalized_url
