@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.errors import FFmpegNotFoundError, MuxError
+from app.errors import FFmpegNotFoundError
 from app.ffmpeg import find_ffmpeg, mux_video_and_audio, probe_media
 
 
@@ -25,12 +25,6 @@ def _check_ffmpeg_and_libvpx() -> Path:
     return ffmpeg_path
 
 
-# One-line comment: this pins current behavior for URL-ingested WebM sources.
-@pytest.mark.xfail(
-    strict=True,
-    reason="FFmpeg MP4 container does not support VP8 stream-copy without transcoding",
-    raises=MuxError,
-)
 def test_mux_video_and_audio_webm_vp8_copy() -> None:
     """Pins behavior when muxing VP8-encoded WebM into MP4 via stream copy."""
     ffmpeg_path = _check_ffmpeg_and_libvpx()
@@ -85,6 +79,7 @@ def test_mux_video_and_audio_webm_vp8_copy() -> None:
         # Pins current behavior for URL-ingested WebM sources.
         mux_video_and_audio(ffmpeg_path, input_webm, dubbed_audio, output_mp4)
 
-        # If ffmpeg accepts VP8-in-MP4, verify video stream in output
+        # Verify output exists and has a video stream
+        assert output_mp4.exists()
         info = probe_media(output_mp4)
         assert info.has_video is True
