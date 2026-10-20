@@ -291,6 +291,30 @@ URL_HARNESS = textwrap.dedent(
 
         out.cancel_disabled = cancelBtn.disabled;
         out.cancel_fetches = issuedFetches.map(f => f.method + ' ' + f.url);
+      } else if (action === 'double_download_started') {
+        const jid = req.job_id || 'test-job-42';
+        selectJob(jid);
+        const es = MockEventSource.latest;
+        es.emit('download_started', JSON.stringify({ job_id: jid }));
+
+        const ind = getElem('download-indicator');
+        out.text_after_first = ind.textContent;
+        out.active_intervals_after_first = intervalCallbacks.length;
+
+        const advanceTicks = req.ticks || 3;
+        for (let i = 0; i < advanceTicks; i++) {
+          intervalCallbacks.forEach(x => x.cb());
+        }
+        out.text_after_advance = ind.textContent;
+
+        // Emit download_started AGAIN for the same job
+        es.emit('download_started', JSON.stringify({ job_id: jid }));
+        out.text_after_second = ind.textContent;
+        out.active_intervals_after_second = intervalCallbacks.length;
+
+        // Advance intervals once more
+        intervalCallbacks.forEach(x => x.cb());
+        out.text_after_final_tick = ind.textContent;
       }
 
       console.log(JSON.stringify(out));
@@ -401,3 +425,21 @@ def test_cancel_button_clickable_during_download_and_issues_cancel() -> None:
     assert res["cancel_disabled"] is False
     assert "POST /api/jobs/test-job-42/cancel" in res["cancel_fetches"]
     assert res["cancel_fetches"][0] == "POST /api/jobs/test-job-42/cancel"
+
+
+@requires_node
+def test_double_download_started_does_not_reset_timer_or_spawn_second_interval() -> None:
+    """Same-job download_started repeated call is idempotent, keeping timer and single interval."""
+    payload = {
+        "action": "double_download_started",
+        "job_id": "test-job-42",
+        "ticks": 3,
+    }
+    res = _run_node(URL_HARNESS, str(STUDIO_JS), _write_payload(payload))
+    assert "(0s)" in res["text_after_first"]
+    assert "(3s)" in res["text_after_advance"]
+    assert res["text_after_second"] == res["text_after_advance"]
+    assert "(0s)" not in res["text_after_second"]
+    assert "(4s)" in res["text_after_final_tick"]
+    assert res["active_intervals_after_first"] == 1
+    assert res["active_intervals_after_second"] == 1

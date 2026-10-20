@@ -114,6 +114,7 @@ let thumbObserver = null;
 let downloadTimer = null;
 let downloadSeconds = 0;
 let isDownloading = false;
+let downloadJobId = null;
 
 /* --------------------------------------------------------------- helpers -- */
 const $ = (id) => document.getElementById(id);
@@ -1244,13 +1245,15 @@ function renderStepperPlaceholder() {
 
 function startDownloadIndicator(jobId) {
   if (jobId && activeJobId && jobId !== activeJobId) return;
-  isDownloading = true;
-  downloadSeconds = 0;
-  const ind = $("download-indicator");
+  if (isDownloading && downloadJobId === jobId) return;
   if (downloadTimer) {
     clearInterval(downloadTimer);
     downloadTimer = null;
   }
+  isDownloading = true;
+  downloadJobId = jobId;
+  downloadSeconds = 0;
+  const ind = $("download-indicator");
   if (ind) {
     ind.hidden = false;
     ind.textContent = `Downloading… (${downloadSeconds}s)`;
@@ -1273,6 +1276,7 @@ function startDownloadIndicator(jobId) {
 
 function stopDownloadIndicator() {
   isDownloading = false;
+  downloadJobId = null;
   if (downloadTimer) {
     clearInterval(downloadTimer);
     downloadTimer = null;
