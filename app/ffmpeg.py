@@ -184,6 +184,19 @@ def stretch_audio_to_duration(
 PAD_TOLERANCE_SECONDS: float = 0.5  # Normal atempo/TTS rounding noise (<500ms), not real desync
 
 
+def _is_codec_incompatibility(error_text: str) -> bool:
+    """Return True if error text indicates a codec-in-container incompatibility."""
+    lowered = error_text.lower()
+    return "codec not currently supported in container" in lowered or "could not find tag for codec" in lowered
+
+
+def _run_ffmpeg(cmd: list[str]) -> None:
+    """Execute FFmpeg command and raise MuxError on failure."""
+    result = SubprocessManager.run_tracked(cmd)
+    if result.returncode != 0:
+        raise MuxError(f"FFmpeg mux failed: {result.stderr}")
+
+
 def mux_video_and_audio(
     ffmpeg_path: Path,
     input_video_path: Path,
@@ -198,6 +211,8 @@ def mux_video_and_audio(
     rounding noise (<= PAD_TOLERANCE_SECONDS), stream-copy is preferred to avoid
     an expensive full video re-encode. If audio is materially longer (> PAD_TOLERANCE_SECONDS),
     the video stream is padded with frozen last frames.
+
+    Falls back to libx264 re-encode when stream-copy rejects the codec (e.g. VP8-in-MP4 from yt-dlp).
     """
     if input_video_path.resolve() == output_path.resolve():
         raise InputMediaError("Input and output paths cannot be the same")
@@ -258,9 +273,11 @@ def mux_video_and_audio(
                 *(extra_args or []),  # Optional output options (e.g. metadata)
                 str(temp_output),  # Temporary output path
             ]
+            _run_ffmpeg(cmd)
         else:
             # Video is already at least as long as audio — stream-copy is
             # safe and avoids an unnecessary re-encode.
+            # Falls back to libx264 because VP8-in-MP4 (a real yt-dlp fallback for some sources) is rejected by FFmpeg's mp4 muxer.
             cmd = [
                 str(ffmpeg_path),
                 "-nostdin",
@@ -286,12 +303,46 @@ def mux_video_and_audio(
                 *(extra_args or []),
                 str(temp_output),
             ]
+            try:
+                _run_ffmpeg(cmd)
+            except MuxError as e:
+                if not _is_codec_incompatibility(str(e)):
+                    raise
+                retry_needed = True
+            else:
+                retry_needed = False
 
-        # Execute FFmpeg command
-        result = SubprocessManager.run_tracked(cmd)
-
-        if result.returncode != 0:
-            raise MuxError(f"FFmpeg mux failed: {result.stderr}")
+            if retry_needed:
+                fallback_cmd = [
+                    str(ffmpeg_path),
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(input_video_path),
+                    "-i",
+                    str(dubbed_audio_path),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "20",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    audio_bitrate,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-y",
+                    "-f",
+                    "mp4",
+                    *(extra_args or []),
+                    str(temp_output),
+                ]
+                _run_ffmpeg(fallback_cmd)
 
         # Verify output has both video and audio
         output_info = probe_media(temp_output)

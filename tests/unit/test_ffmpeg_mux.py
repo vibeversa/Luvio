@@ -102,6 +102,60 @@ class TestMuxVideoAndAudio:
                     with pytest.raises(MuxError):
                         mux_video_and_audio(Path("/fake/ffmpeg"), input_video, dubbed_audio, output)
 
+    def test_stream_copy_codec_incompatibility_retries_with_libx264(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            input_video = tmp_path / "input.mp4"
+            dubbed_audio = tmp_path / "audio.wav"
+            output = tmp_path / "output.mp4"
+            input_video.touch()
+            dubbed_audio.touch()
+            temp_output = output.with_suffix(output.suffix + ".tmp")
+            temp_output.touch()
+            with patch("app.ffmpeg._run_ffmpeg") as mock_run:
+                mock_run.side_effect = [
+                    MuxError("FFmpeg mux failed: codec not currently supported in container"),
+                    None,
+                ]
+                with patch("app.ffmpeg.probe_media", side_effect=[_media(10.0), _media(10.0), _media(10.0)]):
+                    mux_video_and_audio(Path("/fake/ffmpeg"), input_video, dubbed_audio, output)
+
+                assert mock_run.call_count == 2
+                first_argv = mock_run.call_args_list[0][0][0]
+                second_argv = mock_run.call_args_list[1][0][0]
+
+                copy_idx = first_argv.index("-c:v")
+                assert first_argv[copy_idx : copy_idx + 2] == ["-c:v", "copy"]
+
+                reencode_idx = second_argv.index("-c:v")
+                assert second_argv[reencode_idx : reencode_idx + 6] == [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "20",
+                ]
+
+                assert first_argv[:copy_idx] == second_argv[:reencode_idx]
+                assert first_argv[copy_idx + 2 :] == second_argv[reencode_idx + 6 :]
+
+    def test_non_codec_mux_error_is_reraised_without_retry(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            input_video = tmp_path / "input.mp4"
+            dubbed_audio = tmp_path / "audio.wav"
+            output = tmp_path / "output.mp4"
+            input_video.touch()
+            dubbed_audio.touch()
+            with patch("app.ffmpeg._run_ffmpeg") as mock_run:
+                mock_run.side_effect = MuxError("Permission denied")
+                with patch("app.ffmpeg.probe_media", side_effect=[_media(10.0), _media(10.0)]):
+                    with pytest.raises(MuxError, match="Permission denied"):
+                        mux_video_and_audio(Path("/fake/ffmpeg"), input_video, dubbed_audio, output)
+
+                assert mock_run.call_count == 1
+
 
 class TestVerifyOutputMedia:
     def test_detects_missing_video(self):
