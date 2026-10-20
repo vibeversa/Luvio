@@ -448,6 +448,7 @@ its wiring).
 - Subprocess execution logs, manifest status/error strings, and HTTP error responses never expose raw `yt-dlp` output or unscrubbed URLs.
 - `redact_url(url)` preserves the scheme, host, path, and YouTube `v` parameter while replacing sensitive query tokens and parameters with `***` (e.g., `token=***`).
 - `scrub_text(text)` finds any embedded URLs in process stdout/stderr and applies URL redaction to ensure no signed streaming URLs or credentials leak to logs or the UI.
+- Newer yt-dlp versions may require a JavaScript runtime for some YouTube extractors (`--js-runtimes`). `build_ytdlp_command` uses `--ignore-config`, so per-user config cannot enable it automatically. If this becomes a real problem, the change is either an explicit `--js-runtimes` in `build_ytdlp_command` or a controlled env var, decided in a separate change.
 
 ## Code style
 

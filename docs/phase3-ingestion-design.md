@@ -6,7 +6,7 @@
 - **CLI**: `app/cli.py` parses `--input/-i` and `--output/-o`. `main()` checks `args.input.exists()`, probes with `probe_media(args.input)`, enforces `media_info.duration_seconds <= config.max_duration_seconds`, and invokes `_run_studio_mode`. `_run_studio_mode` creates `StudioJobRequest(input_path=args.input, output_path=args.output, ...)` and executes `app.run_job_sync(req)`.
 - **Studio Web Server**: `app/studio/server.py` handles:
   - `POST /api/upload`: streams raw file bytes into `<base_dir>/uploads/<sanitized_name>` via `unique_upload_path` and returns `{"path": ..., "filename": ..., "size": ...}`.
-  - Native file picker: `pick_file_dialog_detailed` executes native file picker dialog in an isolated helper subprocess via Tkinter (Python module helper, no HTTP route; moved to `app/studio/dialog.py`).
+  - Native file picker: `app/studio/server.py:450` implements `POST /api/pick-file`; the static UI intentionally does not call it (`studio.js` binds `#btn-pick-file` to the hidden file input). The route is a candidate for removal in a future chore.
   - `POST /api/jobs`: reads JSON body requiring `input_path` or `source_url`, constructs `StudioJobRequest(...)`, and calls `self.studio_app.start_job(req)` returning HTTP 202 Accepted.
 - **StudioApplication**: `start_job` calls `_build_context(req)`, checks that `input_path` exists, creates a `CancellationToken`, sets up `default_studio_context`, creates background task running `_run_job_wrapper`, and polls `get_status` up to 10s for the manifest to appear. `run_job_sync` is a synchronous runner wrapper using `asyncio.run(self.run_job_async(req))`.
 - **Runner (`run_studio_job` in `app/orchestration/runner.py`)**: loads or creates the manifest via `v2manifest.create_job(Path(base_dir), job_id=job_id, input_path=ctx.input_path, ...)`. Validates `manifest.input_sha256 == sha256_file(ctx.input_path)` when resuming. First pipeline stage `h_source_ready` validates source via `validate_source(ctx.input_path)` and extracts audio.
@@ -71,7 +71,7 @@
 - Raises `ProbeError` if ffprobe exits non-zero (non-media file or invalid format) or if ffprobe output JSON fails to parse.
 
 ### 1.8 `yt-dlp` binary and flags
-- `yt-dlp` is NOT installed on PATH in this environment (`shutil.which("yt-dlp")` returns `None`).
+- yt-dlp 2026.08.19 is on PATH in the current environment.
 - Flags built by `build_ytdlp_command`:
   - `--ignore-config`: unverified (binary not installed)
   - `--no-playlist`: unverified (binary not installed)
