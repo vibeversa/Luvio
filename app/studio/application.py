@@ -22,7 +22,7 @@ from typing import Any
 
 from app.config import SETTABLE_FIELDS, load_config
 from app.domain.enums import STAGE_ORDER, PipelineState
-from app.errors import ConfigurationError
+from app.errors import ConfigurationError, to_failure_dict
 from app.ffmpeg import find_ffmpeg, probe_media
 from app.media.download import DEFAULT_DOWNLOAD_TIMEOUT
 from app.orchestration import manifest as v2manifest
@@ -1955,6 +1955,13 @@ class StudioApplication:
                 logger.info("Job %s cancelled", job_id)
             raise
         except Exception as exc:
+            try:
+                job_dir = v2manifest.job_dir_for(base_dir, job_id)
+                manifest = v2manifest.load_manifest(job_dir)
+                manifest.failure = to_failure_dict(exc)
+                v2manifest.save_manifest(job_dir, manifest)
+            except Exception as manifest_exc:
+                logger.warning("Failed to persist failure metadata for job %s: %s", job_id, manifest_exc)
             self.emit_event(job_id, {"type": "job_failed", "job_id": job_id, "error": str(exc)})
             logger.exception("Job %s failed: %s", job_id, exc)
             raise

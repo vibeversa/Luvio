@@ -299,7 +299,9 @@ def to_failure_dict(exc: BaseException) -> dict[str, Any]:
 
     Falls back to the unknown_* defaults when the exception is not an AppError.
     """
-    cls = exc if isinstance(exc, type) else type(exc)
+    cause = getattr(exc, "__cause__", None)
+    target = cause if isinstance(cause, ApplicationError) else exc
+    cls = target if isinstance(target, type) else type(target)
     return {
         "code": getattr(cls, "code", ApplicationError.code),
         "retryable": getattr(cls, "retryable", ApplicationError.retryable),

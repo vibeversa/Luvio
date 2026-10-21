@@ -57,6 +57,8 @@ class JobManifest:
     manual_overrides: list[dict[str, Any]] = field(default_factory=list)
     failed_stage: str | None = None
     error: str | None = None
+    # Populated when the job fails; shape is {"code", "retryable", "suggested_actions", "message"} from app.errors.to_failure_dict. Older manifests have failure=None.
+    failure: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -65,6 +67,7 @@ class JobManifest:
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> JobManifest:
+        failure_val = data.get("failure")
         return JobManifest(
             job_id=str(data["job_id"]),
             input_path=str(data.get("input_path", "")),
@@ -84,6 +87,7 @@ class JobManifest:
             manual_overrides=list(data.get("manual_overrides", [])),
             failed_stage=data.get("failed_stage"),
             error=data.get("error"),
+            failure=dict(failure_val) if isinstance(failure_val, dict) else None,
             created_at=float(data.get("created_at", 0.0)),
             updated_at=float(data.get("updated_at", 0.0)),
         )

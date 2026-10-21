@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.enums import PipelineState
-from app.errors import ConfigurationError, InputMediaError, MediaDownloadError
+from app.errors import ConfigurationError, InputMediaError, MediaDownloadError, to_failure_dict
 from app.media.download import (
     DEFAULT_DOWNLOAD_TIMEOUT,
     download_media_url,
@@ -204,6 +204,7 @@ def execute_source_download(
         manifest.status = PipelineState.FAILED.value
         manifest.failed_stage = PipelineState.SOURCE_READY.value
         manifest.error = scrubbed
+        manifest.failure = to_failure_dict(exc)
         manifest.completed_stages = []
         v2manifest.save_manifest(job_dir, manifest)
 
