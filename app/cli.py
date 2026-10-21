@@ -108,6 +108,14 @@ Examples:
         help="Resume an existing job from its last completed stage (reuses cached artifacts)",
     )
     job_group.add_argument(
+        "--validate",
+        metavar="JOB_ID",
+        default=None,
+        help="Validate the integrity of an existing job directory and its manifest.\n"
+        "Standalone mode; mutually exclusive with --input, --output, --url, --rerun,\n"
+        "--duplicate, and pipeline-stage flags.",
+    )
+    job_group.add_argument(
         "--force-stage",
         default=None,
         help="Re-run from this stage onwards (e.g. TRANSLATED, TTS_PARTIAL, MIXED);\n"
@@ -330,9 +338,102 @@ def _exit_for_error(e: Exception) -> NoReturn:
         sys.exit(ExitCode.INTERNAL_ERROR)
 
 
+def _run_validate_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    conflicts: list[str] = []
+    if args.input is not None:
+        conflicts.append("--input/-i")
+    if args.output is not None:
+        conflicts.append("--output/-o")
+    if getattr(args, "url", None) is not None:
+        conflicts.append("--url")
+    if getattr(args, "rerun", None) is not None:
+        conflicts.append("--rerun")
+    if getattr(args, "duplicate", None) is not None:
+        conflicts.append("--duplicate")
+    if getattr(args, "resume", False):
+        conflicts.append("--resume")
+    if getattr(args, "force_stage", None) is not None:
+        conflicts.append("--force-stage")
+    if getattr(args, "from_stage", None) is not None:
+        conflicts.append("--from-stage")
+    if getattr(args, "new_name", None) is not None:
+        conflicts.append("--as")
+    if getattr(args, "studio", False):
+        conflicts.append("--studio")
+    if getattr(args, "source_lang", None) is not None:
+        conflicts.append("--source-lang")
+    if getattr(args, "target_lang", None) is not None:
+        conflicts.append("--target-lang")
+    if getattr(args, "context", None) is not None:
+        conflicts.append("--context")
+    if getattr(args, "voice", None) is not None:
+        conflicts.append("--voice")
+    if getattr(args, "gender", None) is not None:
+        conflicts.append("--gender")
+    if getattr(args, "tts_strategy", None) is not None:
+        conflicts.append("--tts-strategy")
+    if getattr(args, "bed_db", None) is not None:
+        conflicts.append("--bed-db")
+    if getattr(args, "dialogue_db", None) is not None:
+        conflicts.append("--dialogue-db")
+    if getattr(args, "vocal_removal", None) is not None:
+        conflicts.append("--vocal-removal")
+    if getattr(args, "mute_speech", None):
+        conflicts.append("--mute-speech")
+    if getattr(args, "translation_model", None) is not None:
+        conflicts.append("--translation-model")
+    if getattr(args, "transcribe_model", None) is not None:
+        conflicts.append("--transcribe-model")
+    if getattr(args, "tts_model", None) is not None:
+        conflicts.append("--tts-model")
+    if getattr(args, "repair_model", None) is not None:
+        conflicts.append("--repair-model")
+    if getattr(args, "api_keys", None) is not None:
+        conflicts.append("--api-key")
+
+    if conflicts:
+        parser.error(f"--validate is mutually exclusive with {', '.join(conflicts)}")
+
+    import logging
+
+    logger = logging.getLogger("app.cli")
+
+    from app.studio.application import StudioApplication
+
+    job_id = args.validate
+    base_dir = getattr(args, "job_dir", None)
+    try:
+        with StudioApplication(base_dir=base_dir) as app:
+            report = app.validate_job(job_id)
+    except Exception as exc:
+        logger.exception("Unexpected error validating job %s: %s", job_id, exc)
+        print(f"Error validating job {job_id}: {exc}", file=sys.stderr)
+        sys.exit(ExitCode.INTERNAL_ERROR)
+
+    for check in report.checks:
+        if check.ok:
+            print(f"  [OK]   {check.name}")
+        else:
+            detail_str = f" — {check.detail}" if check.detail else ""
+            print(f"  [FAIL] {check.name}{detail_str}")
+
+    if report.ok:
+        print(f"Job {job_id}: OK")
+        sys.exit(ExitCode.SUCCESS)
+    else:
+        passed = sum(1 for c in report.checks if c.ok)
+        total = len(report.checks)
+        print(f"Job {job_id}: {passed}/{total} checks passed")
+        sys.exit(ExitCode.INPUT_ERROR)
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
+
+    if getattr(args, "validate", None) is not None:
+        _run_validate_mode(parser, args)
+        return
 
     if getattr(args, "studio", False):
         from app.studio.server import run_studio_server

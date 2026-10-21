@@ -450,6 +450,9 @@ its wiring).
 - `scrub_text(text)` finds any embedded URLs in process stdout/stderr and applies URL redaction to ensure no signed streaming URLs or credentials leak to logs or the UI.
 - Newer yt-dlp versions may require a JavaScript runtime for some YouTube extractors (`--js-runtimes`). `build_ytdlp_command` uses `--ignore-config`, so per-user config cannot enable it automatically. If this becomes a real problem, the change is either an explicit `--js-runtimes` in `build_ytdlp_command` or a controlled env var, decided in a separate change.
 
+### Structured failure metadata
+- Structured failure metadata is written to `manifest.failure` via `app.errors.to_failure_dict`. The legacy `exc.code` attribute on `ApplicationError` subclasses is NOT the source of truth for the structured code; new code must use `to_failure_dict(exc)` or `manifest.failure`.
+
 ## Code style
 
 - Linter and formatter: configured via `.ruff.toml` (`line-length = 120`, `target-version = "py311"`, selected rules: `E, F, W, I, UP`, ignoring `E501`). Format with `ruff format .` and check with `ruff check .`.
