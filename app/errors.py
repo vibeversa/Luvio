@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import builtins
+from typing import Any, ClassVar
 
 
 class ApplicationError(Exception):
     """Base class for all application errors."""
 
+    code: ClassVar[str] = "unknown_error"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ()
+
     def __init__(self, message: str, code: str = "APPLICATION_ERROR") -> None:
-        self.code = code
+        self.code = code  # type: ignore[misc]
         self.message = message
         super().__init__(self.message)
 
@@ -17,8 +22,15 @@ class ApplicationError(Exception):
         return f"[{self.code}] {self.message}"
 
 
+AppError = ApplicationError
+
+
 class ConfigurationError(ApplicationError):
     """Configuration or environment variable error."""
+
+    code: ClassVar[str] = "configuration_error"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_api_key", "check_env_vars")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="CONFIGURATION_ERROR")
@@ -27,6 +39,10 @@ class ConfigurationError(ApplicationError):
 class InputMediaError(ApplicationError):
     """Input media file not found or inaccessible."""
 
+    code: ClassVar[str] = "input_invalid"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path",)
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="INPUT_MEDIA_ERROR")
 
@@ -34,24 +50,36 @@ class InputMediaError(ApplicationError):
 class YtDlpNotFoundError(InputMediaError):
     """yt-dlp executable not found in PATH."""
 
+    code: ClassVar[str] = "ytdlp_not_found"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("install_ytdlp", "check_path")
+
     def __init__(
         self,
         message: str = "yt-dlp not found on PATH. Please install yt-dlp and ensure it is in your system PATH.",
     ) -> None:
         super().__init__(message)
-        self.code = "YTDLP_NOT_FOUND"
+        self.code = "YTDLP_NOT_FOUND"  # type: ignore[misc]
 
 
 class UrlValidationError(InputMediaError):
     """Source URL failed validation."""
 
+    code: ClassVar[str] = "url_validation_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path", "verify_url")
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
-        self.code = "INVALID_URL"
+        self.code = "INVALID_URL"  # type: ignore[misc]
 
 
 class MediaDownloadError(ApplicationError):
     """Failed to download source media from URL."""
+
+    code: ClassVar[str] = "media_download_failed"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "verify_download")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="DOWNLOAD_ERROR")
@@ -60,12 +88,20 @@ class MediaDownloadError(ApplicationError):
 class DurationExceededError(ApplicationError):
     """Media duration exceeds configured maximum."""
 
+    code: ClassVar[str] = "duration_exceeded"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_duration_limit", "trim_media")
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="DURATION_EXCEEDED_ERROR")
 
 
 class FFmpegError(ApplicationError):
     """FFmpeg execution error."""
+
+    code: ClassVar[str] = "ffmpeg_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_media_integrity", "reinstall_ffmpeg")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="FFMPEG_ERROR")
@@ -74,12 +110,20 @@ class FFmpegError(ApplicationError):
 class FFmpegNotFoundError(FFmpegError):
     """FFmpeg executable not found in PATH."""
 
+    code: ClassVar[str] = "ffmpeg_not_found"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("install_ffmpeg", "check_path")
+
     def __init__(self, message: str = "FFmpeg not found") -> None:
         super().__init__(message)
 
 
 class ProbeError(ApplicationError):
     """Media probing failed."""
+
+    code: ClassVar[str] = "probe_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path", "verify_media_format")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="PROBE_ERROR")
@@ -88,12 +132,20 @@ class ProbeError(ApplicationError):
 class AudioExtractionError(ApplicationError):
     """Audio extraction from media failed."""
 
+    code: ClassVar[str] = "audio_extraction_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path", "verify_audio_stream")
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="AUDIO_EXTRACTION_ERROR")
 
 
 class MuxError(ApplicationError):
     """Audio/video muxing failed."""
+
+    code: ClassVar[str] = "mux_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "check_disk_space")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="MUX_ERROR")
@@ -102,12 +154,20 @@ class MuxError(ApplicationError):
 class GeminiError(ApplicationError):
     """Gemini API error."""
 
+    code: ClassVar[str] = "gemini_error"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry",)
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="GEMINI_ERROR")
 
 
 class AuthenticationError(GeminiError):
     """Authentication with Gemini API failed."""
+
+    code: ClassVar[str] = "authentication_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_api_key", "rotate_api_keys")
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -116,12 +176,20 @@ class AuthenticationError(GeminiError):
 class InvalidModelError(GeminiError):
     """Invalid model specified or model not available."""
 
+    code: ClassVar[str] = "invalid_model"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_model_name", "update_configuration")
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
 
 
 class RateLimitError(GeminiError):
     """Rate limit exceeded for Gemini API."""
+
+    code: ClassVar[str] = "rate_limit_exceeded"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "wait_for_quota", "rotate_api_keys")
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -130,12 +198,20 @@ class RateLimitError(GeminiError):
 class QuotaExceededError(GeminiError):
     """Quota exceeded for Gemini API."""
 
+    code: ClassVar[str] = "quota_exhausted"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("wait_for_quota", "rotate_api_keys")
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
 
 
 class SessionError(GeminiError):
     """Live session error."""
+
+    code: ClassVar[str] = "session_error"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry",)
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -144,12 +220,20 @@ class SessionError(GeminiError):
 class ConnectionError(GeminiError):
     """Connection error to Gemini API."""
 
+    code: ClassVar[str] = "connection_failed"
+    retryable: ClassVar[bool] = True
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "check_network")
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
 
 
 class InvalidAudioError(ApplicationError):
     """Invalid audio format or content."""
+
+    code: ClassVar[str] = "invalid_audio"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path", "verify_audio_format")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="INVALID_AUDIO_ERROR")
@@ -158,12 +242,20 @@ class InvalidAudioError(ApplicationError):
 class OutputError(ApplicationError):
     """Output file write error."""
 
+    code: ClassVar[str] = "output_error"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_output_path", "check_disk_space")
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="OUTPUT_ERROR")
 
 
 class InternalError(ApplicationError):
     """Unexpected internal error."""
+
+    code: ClassVar[str] = "internal_error"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry",)
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="INTERNAL_ERROR")
@@ -172,12 +264,20 @@ class InternalError(ApplicationError):
 class TimingOverflowError(ApplicationError):
     """Segment timing exceeds safe limits even after repair/stretch."""
 
+    code: ClassVar[str] = "timing_overflow"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "adjust_timing_parameters")
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="TIMING_OVERFLOW_ERROR")
 
 
 class AlignmentQualityError(ApplicationError):
     """Alignment quality or confidence below threshold."""
+
+    code: ClassVar[str] = "alignment_quality_failed"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "manual_override")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="ALIGNMENT_QUALITY_ERROR")
@@ -186,8 +286,26 @@ class AlignmentQualityError(ApplicationError):
 class TranscriptionTimingError(ApplicationError):
     """Transcription missing required word timestamps."""
 
+    code: ClassVar[str] = "transcription_timing_missing"
+    retryable: ClassVar[bool] = False
+    suggested_actions: ClassVar[tuple[str, ...]] = ("retry", "use_fallback_transcriber")
+
     def __init__(self, message: str) -> None:
         super().__init__(message, code="TRANSCRIPTION_TIMING_ERROR")
+
+
+def to_failure_dict(exc: BaseException) -> dict[str, Any]:
+    """Return {"code", "retryable", "suggested_actions", "message"} for any exception.
+
+    Falls back to the unknown_* defaults when the exception is not an AppError.
+    """
+    cls = exc if isinstance(exc, type) else type(exc)
+    return {
+        "code": getattr(cls, "code", ApplicationError.code),
+        "retryable": getattr(cls, "retryable", ApplicationError.retryable),
+        "suggested_actions": getattr(cls, "suggested_actions", ApplicationError.suggested_actions),
+        "message": str(exc),
+    }
 
 
 def is_429_or_quota_error(exc: Exception) -> bool:
