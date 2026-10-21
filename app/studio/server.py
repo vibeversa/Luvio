@@ -128,20 +128,6 @@ def unique_upload_path(upload_dir: Path, filename: str) -> Path:
         counter += 1
 
 
-# Timeout (seconds) for the native OS file dialog.
-PICK_FILE_TIMEOUT_S = 120
-
-
-def pick_file_dialog_detailed(timeout: int = PICK_FILE_TIMEOUT_S) -> tuple[str | None, str | None]:
-    """Open native OS file picker in a helper subprocess (delegates to StudioApplication)."""
-    return StudioApplication.pick_file_dialog_detailed(timeout=timeout)
-
-
-def pick_file_dialog() -> str | None:
-    """Open native OS file picker via Tkinter in a helper subprocess."""
-    return StudioApplication.pick_file_dialog()
-
-
 def verify_host_and_origin(
     headers: Any,
     server_address: tuple[str, int],
@@ -455,25 +441,6 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/upload":
             self._handle_upload(query)
-            return
-
-        if path == "/api/pick-file":
-            try:
-                selected, error = pick_file_dialog_detailed()
-            except Exception as exc:
-                logger.exception("File picker failed: %s", exc)
-                self._send_json(
-                    {"path": None, "error": str(exc)},
-                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-                return
-            if error:
-                self._send_json(
-                    {"path": None, "error": error},
-                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-                return
-            self._send_json({"path": selected, "cancelled": selected is None})
             return
 
         if path == "/api/jobs":
