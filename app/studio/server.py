@@ -328,6 +328,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path.startswith("/api/jobs/"):
             parts = [p for p in path.split("/") if p]
+            if len(parts) == 4 and parts[3] == "validate":  # /api/jobs/<job_id>/validate
+                job_id = parts[2]
+                try:
+                    report = self.studio_app.validate_job(job_id)
+                    self._send_json(report.to_dict(), status=HTTPStatus.OK)
+                except FileNotFoundError as exc:
+                    self._send_error_json(str(exc), status=HTTPStatus.NOT_FOUND, code="job_not_found")
+                except Exception as exc:
+                    logger.exception("Error validating job %s: %s", job_id, exc)
+                    self._send_error_json(str(exc), status=HTTPStatus.INTERNAL_SERVER_ERROR, code="validate_failed")
+                return
+
             if len(parts) == 3:  # /api/jobs/<job_id>
                 job_id = parts[2]
                 try:

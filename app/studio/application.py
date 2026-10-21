@@ -18,7 +18,10 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.orchestration.validator import ValidationReport
 
 from app.config import SETTABLE_FIELDS, load_config
 from app.domain.enums import STAGE_ORDER, PipelineState
@@ -337,6 +340,12 @@ class StudioApplication:
                         logger.warning("Error reading job status for %s: %s", child.name, exc)
         results.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
         return results
+
+    def validate_job(self, job_id: str) -> ValidationReport:
+        """Read-only integrity check. Delegates to app.orchestration.validator."""
+        from app.orchestration.validator import validate_job_dir
+
+        return validate_job_dir(self.base_dir / "jobs" / job_id)
 
     def get_status(self, job_id: str, base_dir: Path | None = None) -> dict[str, Any]:
         """Read and return full status snapshot of a job, verifying artifacts defensively."""
