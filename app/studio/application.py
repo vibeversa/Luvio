@@ -400,6 +400,7 @@ class StudioApplication:
             "all_stages": stage_states,
             "failed_stage": manifest.failed_stage,
             "error": manifest.error,
+            "failure": manifest.failure,
             "input_path": manifest.input_path,
             "output_path": getattr(manifest, "output_path", ""),
             "source_language": manifest.source_language,
