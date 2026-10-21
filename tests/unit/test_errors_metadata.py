@@ -51,7 +51,7 @@ def test_to_failure_dict_with_app_error() -> None:
     assert failure["code"] == "url_validation_failed"
     assert failure["retryable"] is False
     assert isinstance(failure["suggested_actions"], tuple)
-    assert failure["suggested_actions"] == ("check_input_path", "verify_url")
+    assert failure["suggested_actions"] == ("verify_url", "check_url_format")
     assert failure["message"] == str(exc)
 
 

@@ -67,7 +67,7 @@ class UrlValidationError(InputMediaError):
 
     code: ClassVar[str] = "url_validation_failed"
     retryable: ClassVar[bool] = False
-    suggested_actions: ClassVar[tuple[str, ...]] = ("check_input_path", "verify_url")
+    suggested_actions: ClassVar[tuple[str, ...]] = ("verify_url", "check_url_format")
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -101,7 +101,7 @@ class FFmpegError(ApplicationError):
 
     code: ClassVar[str] = "ffmpeg_failed"
     retryable: ClassVar[bool] = False
-    suggested_actions: ClassVar[tuple[str, ...]] = ("check_media_integrity", "reinstall_ffmpeg")
+    suggested_actions: ClassVar[tuple[str, ...]] = ("check_media_integrity", "check_disk_space")
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="FFMPEG_ERROR")
@@ -255,7 +255,7 @@ class InternalError(ApplicationError):
 
     code: ClassVar[str] = "internal_error"
     retryable: ClassVar[bool] = False
-    suggested_actions: ClassVar[tuple[str, ...]] = ("retry",)
+    suggested_actions: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="INTERNAL_ERROR")
