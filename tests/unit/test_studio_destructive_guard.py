@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -134,9 +135,9 @@ HARNESS = textwrap.dedent(
 def run_scenario(scenario: str) -> dict:
     """Execute one guard scenario under Node and return its JSON result."""
     assert NODE is not None
-    harness_path = REPO / "tests" / "_destructive_guard_harness.js"
-    harness_path.write_text(HARNESS, encoding="utf-8")
-    try:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        harness_path = Path(tmp_dir) / "_destructive_guard_harness.js"
+        harness_path.write_text(HARNESS, encoding="utf-8")
         proc = subprocess.run(
             [NODE, str(harness_path), str(GUARD), scenario],
             capture_output=True,
@@ -144,8 +145,6 @@ def run_scenario(scenario: str) -> dict:
             timeout=60,
             cwd=str(REPO),
         )
-    finally:
-        harness_path.unlink(missing_ok=True)
 
     assert proc.returncode == 0, f"node harness failed for {scenario}:\n{proc.stderr}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
