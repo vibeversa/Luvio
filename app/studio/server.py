@@ -333,8 +333,6 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 try:
                     report = self.studio_app.validate_job(job_id)
                     self._send_json(report.to_dict(), status=HTTPStatus.OK)
-                except FileNotFoundError as exc:
-                    self._send_error_json(str(exc), status=HTTPStatus.NOT_FOUND, code="job_not_found")
                 except Exception as exc:
                     logger.exception("Error validating job %s: %s", job_id, exc)
                     self._send_error_json(str(exc), status=HTTPStatus.INTERNAL_SERVER_ERROR, code="validate_failed")
