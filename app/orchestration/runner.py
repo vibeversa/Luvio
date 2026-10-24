@@ -222,6 +222,8 @@ class StudioContext:
     project: DubbingProject | None = None
     cancel_token: Any = None
     job_id: str = ""
+    cookies_path: str | None = None
+    cookies_from_browser: str | None = None
 
 
 def default_studio_context(
@@ -253,6 +255,8 @@ def default_studio_context(
     cancel_token: Any = None,
     job_id: str = "",
     voice_pinned: bool = False,
+    cookies_path: str | None = None,
+    cookies_from_browser: str | None = None,
 ) -> StudioContext:
     """Build a context with the real V2 provider stack (PLAN section 60)."""
     from app.transcription.providers.gemini_transcribe import GeminiTranscribeProvider
@@ -324,6 +328,8 @@ def default_studio_context(
         cancel_token=cancel_token,
         job_id=job_id,
         voice_pinned=voice_pinned,
+        cookies_path=cookies_path,
+        cookies_from_browser=cookies_from_browser,
     )
 
 

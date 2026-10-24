@@ -44,6 +44,20 @@ class TestLoadConfig:
         assert config.chunk_ms == 100
         assert config.output_audio_bitrate == "128k"
         assert config.log_level == "INFO"
+        assert config.cookies_path == ""
+        assert config.cookies_from_browser == ""
+
+    def test_cookies_settings_loaded(self) -> None:
+        """Cookies path and browser options are parsed from environment."""
+        config = load_config(
+            {
+                "GOOGLE_API_KEY": "test-key",
+                "DUB_COOKIES_PATH": "/path/to/cookies.txt",
+                "DUB_COOKIES_FROM_BROWSER": "chrome",
+            }
+        )
+        assert config.cookies_path == "/path/to/cookies.txt"
+        assert config.cookies_from_browser == "chrome"
 
     def test_custom_values_from_env(self) -> None:
         """Custom values loaded from environment."""

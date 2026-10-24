@@ -25,10 +25,16 @@ demucs = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-exclude = ["tests*", "fixtures*"]
+include = ["app*"]
+exclude = ["tests*", "fixtures*", "scripts*"]
+
+[tool.setuptools.package-data]
+"app.studio" = ["static/*"]
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

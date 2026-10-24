@@ -131,6 +131,24 @@ class TestCommandBuilder:
         assert cmd[-2] == "--"
         assert cmd[-1] == "https://example.com/video.mp4"
 
+    def test_cookies_from_browser_flag_added(self, tmp_path: Path) -> None:
+        cmd = build_ytdlp_command(
+            "yt-dlp",
+            "https://example.com/video.mp4",
+            tmp_path,
+            cookies_from_browser="chrome",
+        )
+        assert "--cookies-from-browser" in cmd
+        assert cmd[cmd.index("--cookies-from-browser") + 1] == "chrome"
+        assert cmd[-2] == "--"
+        assert cmd[-1] == "https://example.com/video.mp4"
+
+    def test_cookies_from_browser_env_used(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv("DUB_COOKIES_FROM_BROWSER", "firefox")
+        cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
+        assert "--cookies-from-browser" in cmd
+        assert cmd[cmd.index("--cookies-from-browser") + 1] == "firefox"
+
     def test_js_runtimes_flag_added_when_node_found(self, tmp_path: Path) -> None:
         with patch("shutil.which", side_effect=lambda name: "/usr/bin/node" if name == "node" else None):
             cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
@@ -277,6 +295,25 @@ class TestDownloadMediaUrl:
             assert "secret" not in str(exc_info.value)
             assert not target_file.exists()
             assert len(list(target_file.parent.glob(".tmp_dl_*"))) == 0
+
+    def test_bot_verification_error_includes_actionable_guidance(self, tmp_path: Path) -> None:
+        target_file = tmp_path / "uploads" / "bot_fail.mp4"
+
+        def bot_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            raw_err = "ERROR: [youtube] CscI8qAW7tM: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication."
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=raw_err)
+
+        with patch("shutil.which", return_value="C:\\bin\\yt-dlp.exe"):
+            with pytest.raises(MediaDownloadError) as exc_info:
+                download_media_url(
+                    "https://www.youtube.com/shorts/CscI8qAW7tM",
+                    target_file,
+                    runner=bot_runner,
+                )
+            msg = str(exc_info.value)
+            assert "YouTube Bot Verification" in msg
+            assert "cookies.txt" in msg
+            assert not target_file.exists()
 
     def test_no_output_file_cleans_up_and_errors(self, tmp_path: Path) -> None:
         target_file = tmp_path / "uploads" / "nofile.mp4"

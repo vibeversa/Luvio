@@ -22,6 +22,23 @@ class TestCliUrlParsingAndValidation:
         assert args.output == Path("dubbed.mp4")
         assert args.input is None
 
+    def test_parser_parses_cookies_flags(self):
+        parser = build_parser()
+        args = parser.parse_args(
+            [
+                "--url",
+                "https://www.youtube.com/watch?v=abc12345",
+                "--output",
+                "dubbed.mp4",
+                "--cookies",
+                "my_cookies.txt",
+                "--cookies-from-browser",
+                "chrome",
+            ]
+        )
+        assert args.cookies == "my_cookies.txt"
+        assert args.cookies_from_browser == "chrome"
+
     def test_mutually_exclusive_with_input(self, monkeypatch):
         test_args = ["app.cli", "--input", "in.mp4", "--url", "https://example.com/v.mp4", "--output", "out.mp4"]
         monkeypatch.setattr("sys.argv", test_args)

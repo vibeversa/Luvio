@@ -626,6 +626,10 @@ function syncSettingsForm() {
   set("cfg-log-level", sys.log_level);
   $("cfg-mute-speech").checked = !!media.mute_speech;
 
+  const ing = settingsCache.ingestion || {};
+  set("cfg-cookies-path", ing.cookies_path || "");
+  set("cfg-cookies-from-browser", ing.cookies_from_browser || "");
+
   document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
     p.classList.toggle("is-selected", p.dataset.voice === def.default_voice);
   });
@@ -673,6 +677,8 @@ function collectSettings() {
     context: $("cfg-context").value,
     log_level: $("cfg-log-level").value,
     default_voice: voicePill ? voicePill.dataset.voice : "fa-narrator-01",
+    cookies_path: $("cfg-cookies-path") ? $("cfg-cookies-path").value.trim() : "",
+    cookies_from_browser: $("cfg-cookies-from-browser") ? $("cfg-cookies-from-browser").value.trim() : "",
   };
 }
 
@@ -779,6 +785,11 @@ async function submitNewJob(e) {
     mute_speech: $("mute-speech").checked,
     resume: $("resume-job-check").checked,
   };
+
+  const cookiesPath = $("job-cookies-path") ? $("job-cookies-path").value.trim() : "";
+  const cookiesFromBrowser = $("job-cookies-from-browser") ? $("job-cookies-from-browser").value.trim() : "";
+  if (cookiesPath) payload.cookies_path = cookiesPath;
+  if (cookiesFromBrowser) payload.cookies_from_browser = cookiesFromBrowser;
 
   if (sourceUrl) {
     payload.source_url = sourceUrl;

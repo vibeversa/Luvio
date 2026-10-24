@@ -428,6 +428,31 @@
             </div>
           </section>
 
+          <!-- Ingestion & YouTube Authentication -->
+          <section class="panel settings-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Media Ingestion &amp; YouTube Authentication</div>
+                <div class="settings-card-sub">Resolve YouTube anti-bot verification and downloader cookies</div>
+              </div>
+            </div>
+            <div class="settings-fields">
+              <div class="field">
+                <label class="label" for="cfg-cookies-path">Cookies File Path</label>
+                <input class="input" type="text" id="cfg-cookies-path" data-field="cookies_path" placeholder="e.g. cookies.txt or .dub/cookies.txt">
+                <span class="field-hint">Path to Netscape-format <code>cookies.txt</code> exported from a browser logged into YouTube · <code>DUB_COOKIES_PATH</code></span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-cookies-from-browser">Cookies From Browser</label>
+                <input class="input" type="text" id="cfg-cookies-from-browser" data-field="cookies_from_browser" placeholder="e.g. chrome, firefox, edge, brave">
+                <span class="field-hint">Extract cookies from local browser when installed locally · <code>DUB_COOKIES_FROM_BROWSER</code></span>
+              </div>
+            </div>
+          </section>
+
           <!-- Guardrails -->
           <section class="panel settings-card">
             <div class="settings-card-head">
@@ -591,6 +616,15 @@
             <div class="field">
               <label class="label" for="dialogue-db">Dialogue Boost (dB)</label>
               <input class="input" type="number" id="dialogue-db" name="dialogue_db" step="0.5">
+            </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="job-cookies-path">Cookies File Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
+              <input class="input" type="text" id="job-cookies-path" name="cookies_path" placeholder="Defaults to cookies.txt or Settings" autocomplete="off">
+            </div>
+            <div class="field">
+              <label class="label" for="job-cookies-from-browser">Cookies From Browser <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
+              <input class="input" type="text" id="job-cookies-from-browser" name="cookies_from_browser" placeholder="e.g. chrome, firefox" autocomplete="off">
             </div>
           </div>
           <label class="checkbox">

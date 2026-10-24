@@ -51,6 +51,18 @@ Examples:
     req_group.add_argument("--input", "-i", type=Path, default=None, help="Path to input MP4 video file")
     req_group.add_argument("--url", default=None, help="URL of source video to download and dub (requires yt-dlp)")
     req_group.add_argument("--output", "-o", type=Path, default=None, help="Path to output dubbed MP4 video file")
+    req_group.add_argument(
+        "--cookies",
+        dest="cookies",
+        default=None,
+        help="Path to cookies.txt (Netscape format) for yt-dlp authentication",
+    )
+    req_group.add_argument(
+        "--cookies-from-browser",
+        dest="cookies_from_browser",
+        default=None,
+        help="Extract cookies from browser (e.g. chrome, firefox, edge, brave) for yt-dlp authentication",
+    )
 
     studio_group = parser.add_argument_group("Web Studio UI Options")
     studio_group.add_argument(
@@ -636,6 +648,8 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         tts_model=args.tts_model or config.tts_model,
         repair_model=args.repair_model or config.repair_model,
         api_keys=args.api_keys if args.api_keys else config.google_api_keys,
+        cookies_path=getattr(args, "cookies", None),
+        cookies_from_browser=getattr(args, "cookies_from_browser", None),
     )
     if args.resume:
         print("Resuming job (completed stages reuse cached artifacts)")

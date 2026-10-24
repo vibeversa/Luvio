@@ -101,6 +101,33 @@ class TestStudioUrlIngest:
         assert "source_url" not in manifest.params
         assert len(runner.calls) == 1
 
+    def test_cookies_forwarded_to_downloader(self, tmp_path: Path, dummy_media_info: MediaInfo) -> None:
+        runner = make_fake_runner()
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        cookie_file = tmp_path / "custom_cookies.txt"
+        cookie_file.write_text("# Netscape HTTP Cookie File", encoding="utf-8")
+
+        with (
+            StudioApplication(base_dir=tmp_path, downloader_runner=runner) as app,
+            patch("app.media.download.probe_media", return_value=dummy_media_info),
+            patch("app.studio.ingest.probe_media", return_value=dummy_media_info),
+            patch("app.studio.application.run_studio_job") as mock_run_job,
+        ):
+            mock_run_job.return_value = tmp_path / "uploads" / "cookies_test_dubbed.mp4"
+
+            req = StudioJobRequest(
+                source_url=url,
+                job_id="cookies_test",
+                job_dir=tmp_path,
+                cookies_path=cookie_file,
+            )
+            app.run_job_sync(req)
+
+        assert len(runner.calls) == 1
+        cmd = runner.calls[0]
+        assert "--cookies" in cmd
+        assert cmd[cmd.index("--cookies") + 1] == str(cookie_file.resolve())
+
     def test_input_path_ownership_and_delete(self, tmp_path: Path, dummy_media_info: MediaInfo) -> None:
         runner = make_fake_runner()
         with (

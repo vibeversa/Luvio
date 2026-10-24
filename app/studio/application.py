@@ -84,6 +84,8 @@ class StudioJobRequest:
     tts_model: str | None = None
     repair_model: str | None = None
     api_keys: list[str] | str | None = None
+    cookies_path: Path | str | None = None
+    cookies_from_browser: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -91,6 +93,8 @@ class StudioJobRequest:
         d["source_url"] = self.source_url
         d["output_path"] = str(self.output_path) if self.output_path else None
         d["job_dir"] = str(self.job_dir) if self.job_dir else None
+        d["cookies_path"] = str(self.cookies_path) if self.cookies_path else None
+        d["cookies_from_browser"] = self.cookies_from_browser
         return d
 
 
@@ -841,6 +845,10 @@ class StudioApplication:
                 "gender": cfg.gender,
                 "context": cfg.context,
             },
+            "ingestion": {
+                "cookies_path": cfg.cookies_path,
+                "cookies_from_browser": cfg.cookies_from_browser,
+            },
             "system": {"log_level": cfg.log_level},
             "editable_fields": sorted(SETTABLE_FIELDS.keys()),
         }
@@ -1005,6 +1013,8 @@ class StudioApplication:
             # A named voice is a choice; only the narrator default defers to
             # gender detection and content classification.
             voice_pinned=not is_generic_voice_request(req.voice),
+            cookies_path=str(req.cookies_path) if req.cookies_path else getattr(self.config, "cookies_path", None),
+            cookies_from_browser=req.cookies_from_browser or getattr(self.config, "cookies_from_browser", None),
         )
         return base_dir, job_id, ctx
 
@@ -1932,6 +1942,11 @@ class StudioApplication:
                     from app.studio.ingest import execute_source_download
                     from app.util.async_subprocess import run_blocking
 
+                    cookies_path = getattr(ctx, "cookies_path", None) or getattr(self.config, "cookies_path", None)
+                    cookies_from_browser = getattr(ctx, "cookies_from_browser", None) or getattr(
+                        self.config, "cookies_from_browser", None
+                    )
+
                     await run_blocking(
                         execute_source_download,
                         normalized_url=source_url,
@@ -1941,6 +1956,8 @@ class StudioApplication:
                         cancel_token=ctx.cancel_token,
                         runner=self.downloader_runner,
                         emit_event_fn=self.emit_event,
+                        cookies_path=cookies_path,
+                        cookies_from_browser=cookies_from_browser,
                     )
 
             final = await run_studio_job(base_dir, job_id, ctx, resume=resume)

@@ -486,6 +486,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     transcribe_model=body.get("transcribe_model"),
                     tts_model=body.get("tts_model"),
                     repair_model=body.get("repair_model"),
+                    cookies_path=body.get("cookies_path"),
+                    cookies_from_browser=body.get("cookies_from_browser"),
                 )
                 status = self.studio_app.start_job(req)
                 self._send_json({"status": "started", "job": status}, status=HTTPStatus.ACCEPTED)

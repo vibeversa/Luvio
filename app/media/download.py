@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.parse
 import uuid
 from collections.abc import Callable
@@ -32,11 +33,21 @@ _URL_REGEX = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 
 
 def find_ytdlp() -> Path:
-    """Locate yt-dlp binary on system PATH.
+    """Locate yt-dlp binary on system PATH or active environment.
 
     Raises YtDlpNotFoundError if yt-dlp is not found.
     """
-    found = shutil.which("yt-dlp")
+    search_dirs: list[str] = []
+    if sys.executable:
+        search_dirs.append(str(Path(sys.executable).parent))
+    venv_bin = Path(__file__).resolve().parent.parent.parent / ".venv" / "bin"
+    if venv_bin.is_dir():
+        search_dirs.append(str(venv_bin))
+
+    env_path = os.environ.get("PATH", "")
+    full_path = os.pathsep.join(search_dirs + ([env_path] if env_path else []))
+
+    found = shutil.which("yt-dlp", path=full_path)
     if not found:
         raise YtDlpNotFoundError(
             "yt-dlp not found on PATH. Please install yt-dlp and ensure it is in your system PATH."
@@ -168,13 +179,48 @@ def find_cookies_file() -> Path | None:
     """Find cookies file if specified in environment or present in standard locations."""
     env_path = os.environ.get("DUB_COOKIES_PATH") or os.environ.get("DUB_COOKIES_FILE")
     if env_path:
-        p = Path(env_path)
+        p = Path(env_path).expanduser()
         if p.is_file():
             return p.resolve()
-    for candidate in (Path(".dub/cookies.txt"), Path("cookies.txt")):
+    for candidate in (
+        Path(".dub/cookies.txt"),
+        Path("cookies.txt"),
+        Path.home() / ".dub" / "cookies.txt",
+    ):
         if candidate.is_file():
             return candidate.resolve()
     return None
+
+
+def find_cookies_browser() -> str | None:
+    """Find browser name or profile for yt-dlp cookies extraction if configured."""
+    browser = os.environ.get("DUB_COOKIES_FROM_BROWSER") or os.environ.get("DUB_COOKIES_BROWSER")
+    if browser and browser.strip():
+        return browser.strip()
+    return None
+
+
+def _format_download_error(scrubbed_err: str, returncode: int) -> str:
+    base = f"yt-dlp download failed with exit code {returncode}: {scrubbed_err}"
+    if any(
+        token in scrubbed_err
+        for token in (
+            "confirm you’re not a bot",
+            "confirm you're not a bot",
+            "Use --cookies-from-browser",
+            "Use --cookies",
+            "Sign in to confirm",
+        )
+    ):
+        base += (
+            "\n\n[Action Required: YouTube Bot Verification]\n"
+            "YouTube detected automated requests and requires authentication for this video.\n"
+            "To fix this, provide cookies:\n"
+            "1. Export your YouTube cookies (e.g. using the 'Get cookies.txt LOCALLY' browser extension) into 'cookies.txt' or '.dub/cookies.txt' in the project folder.\n"
+            "2. Or set DUB_COOKIES_PATH=/path/to/cookies.txt in Web Studio Settings (.env).\n"
+            "3. Or set DUB_COOKIES_FROM_BROWSER=chrome (or firefox, edge, brave) in Web Studio Settings (.env)."
+        )
+    return base
 
 
 def build_ytdlp_command(
@@ -183,6 +229,7 @@ def build_ytdlp_command(
     work_dir: str | Path,
     *,
     cookies_path: str | Path | None = None,
+    cookies_from_browser: str | None = None,
 ) -> list[str]:
     """Pure function returning argv list for yt-dlp execution."""
     out_template = str(Path(work_dir) / "%(title).100s.%(ext)s")
@@ -203,6 +250,10 @@ def build_ytdlp_command(
     resolved_cookies = Path(cookies_path).resolve() if cookies_path else find_cookies_file()
     if resolved_cookies and resolved_cookies.is_file():
         cmd.extend(["--cookies", str(resolved_cookies)])
+    else:
+        browser = (cookies_from_browser.strip() if cookies_from_browser else None) or find_cookies_browser()
+        if browser:
+            cmd.extend(["--cookies-from-browser", browser])
 
     node_bin = shutil.which("node")
     if node_bin:
@@ -221,6 +272,7 @@ def download_media_url(
     timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
     runner: Callable[..., Any] | None = None,
     cookies_path: str | Path | None = None,
+    cookies_from_browser: str | None = None,
 ) -> Path:
     """Download media from a URL via yt-dlp into a private temp directory and atomically move to target.
 
@@ -243,7 +295,13 @@ def download_media_url(
     work_dir = parent_dir / f".tmp_dl_{uuid.uuid4().hex}"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = build_ytdlp_command(binary, valid_url, work_dir, cookies_path=cookies_path)
+    cmd = build_ytdlp_command(
+        binary,
+        valid_url,
+        work_dir,
+        cookies_path=cookies_path,
+        cookies_from_browser=cookies_from_browser,
+    )
     effective_runner = runner or SubprocessManager.run_tracked
 
     logger.info("Executing yt-dlp download for %s into %s", redact_url(valid_url), work_dir)
@@ -265,15 +323,17 @@ def download_media_url(
         except subprocess.CalledProcessError as exc:
             stderr_text = getattr(exc, "stderr", None) or getattr(exc, "output", None) or f"exit code {exc.returncode}"
             scrubbed_err = scrub_text(str(stderr_text))
-            raise MediaDownloadError(f"yt-dlp download failed with exit code {exc.returncode}: {scrubbed_err}") from exc
+            raise MediaDownloadError(_format_download_error(scrubbed_err, exc.returncode)) from exc
         except Exception as exc:
+            if isinstance(exc, (MediaDownloadError, JobCancelledError)):
+                raise
             raise MediaDownloadError(f"yt-dlp execution failed: {scrub_text(str(exc))}") from exc
 
         retcode = getattr(res, "returncode", 0)
         if retcode != 0:
             stderr_text = getattr(res, "stderr", None) or getattr(res, "stdout", None) or f"exit code {retcode}"
             scrubbed_err = scrub_text(str(stderr_text))
-            raise MediaDownloadError(f"yt-dlp download failed with exit code {retcode}: {scrubbed_err}")
+            raise MediaDownloadError(_format_download_error(scrubbed_err, retcode))
 
         # Check produced files in work directory
         produced = [p for p in work_dir.iterdir() if p.is_file()]

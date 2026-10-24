@@ -146,6 +146,8 @@ def execute_source_download(
     timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
     runner: Any | None = None,
     emit_event_fn: Callable[[str, dict[str, Any]], None] | None = None,
+    cookies_path: str | Path | None = None,
+    cookies_from_browser: str | None = None,
 ) -> Path:
     """Download source video, compute sha256, update manifest, and handle failure states."""
     if emit_event_fn:
@@ -170,6 +172,8 @@ def execute_source_download(
             cancel_token=cancel_token,
             timeout=timeout,
             runner=runner,
+            cookies_path=cookies_path,
+            cookies_from_browser=cookies_from_browser,
         )
 
         manifest = v2manifest.load_manifest(job_dir)
@@ -217,4 +221,6 @@ def execute_source_download(
                     "error": scrubbed,
                 },
             )
+        if isinstance(exc, MediaDownloadError):
+            raise
         raise MediaDownloadError(scrubbed) from exc

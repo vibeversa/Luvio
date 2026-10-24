@@ -72,6 +72,8 @@ class AppConfig:
     dialogue_db: float = 4.0
     subprocess_timeout: float = 3600.0
     default_voice: str = "fa-narrator-01"
+    cookies_path: str = ""
+    cookies_from_browser: str = ""
 
 
 # Keys the Studio Settings screen is allowed to read and persist back to .env.
@@ -100,6 +102,8 @@ SETTABLE_ENV_KEYS: tuple[str, ...] = (
     "DUB_MUTE_SPEECH",
     "DUB_BED_DB",
     "DUB_DIALOGUE_DB",
+    "DUB_COOKIES_PATH",
+    "DUB_COOKIES_FROM_BROWSER",
 )
 
 # Config field -> env key. Drives both the settings payload and the .env write.
@@ -126,6 +130,8 @@ SETTABLE_FIELDS: dict[str, str] = {
     "mute_speech": "DUB_MUTE_SPEECH",
     "bed_db": "DUB_BED_DB",
     "dialogue_db": "DUB_DIALOGUE_DB",
+    "cookies_path": "DUB_COOKIES_PATH",
+    "cookies_from_browser": "DUB_COOKIES_FROM_BROWSER",
 }
 
 _BOOL_FIELDS = {"mute_speech"}
@@ -345,6 +351,8 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         subprocess_timeout = 3600.0
 
     default_voice = env.get("DUB_VOICE", "fa-narrator-01").strip() or "fa-narrator-01"
+    cookies_path = env.get("DUB_COOKIES_PATH", "").strip() or env.get("DUB_COOKIES_FILE", "").strip()
+    cookies_from_browser = env.get("DUB_COOKIES_FROM_BROWSER", "").strip() or env.get("DUB_COOKIES_BROWSER", "").strip()
 
     return AppConfig(
         google_api_key=api_key,
@@ -372,4 +380,6 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         dialogue_db=dialogue_db,
         subprocess_timeout=subprocess_timeout,
         default_voice=default_voice,
+        cookies_path=cookies_path,
+        cookies_from_browser=cookies_from_browser,
     )
