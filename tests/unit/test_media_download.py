@@ -122,6 +122,23 @@ class TestCommandBuilder:
         assert cmd[-2] == "--"
         assert cmd[-1] == "--exec=whoami"
 
+    def test_cookies_flag_added_when_cookies_file_exists(self, tmp_path: Path) -> None:
+        cookie_file = tmp_path / "my_cookies.txt"
+        cookie_file.write_text("# Netscape HTTP Cookie File", encoding="utf-8")
+        cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path, cookies_path=cookie_file)
+        assert "--cookies" in cmd
+        assert cmd[cmd.index("--cookies") + 1] == str(cookie_file.resolve())
+        assert cmd[-2] == "--"
+        assert cmd[-1] == "https://example.com/video.mp4"
+
+    def test_js_runtimes_flag_added_when_node_found(self, tmp_path: Path) -> None:
+        with patch("shutil.which", side_effect=lambda name: "/usr/bin/node" if name == "node" else None):
+            cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
+            assert "--js-runtimes" in cmd
+            assert cmd[cmd.index("--js-runtimes") + 1] == "node:/usr/bin/node"
+            assert cmd[-2] == "--"
+            assert cmd[-1] == "https://example.com/video.mp4"
+
 
 class TestScrubbingHelpers:
     """URL and stderr redacting helpers."""

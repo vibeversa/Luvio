@@ -1143,8 +1143,13 @@ class StudioApplication:
         # fall back to the documented default rather than to nothing.
         voice = _str("voice", "fa-narrator-01")
 
+        recorded_url = getattr(manifest, "source_url", None)
+        input_exists = Path(manifest.input_path).exists() if manifest.input_path else False
+        use_source_url = bool(recorded_url and not input_exists)
+
         return StudioJobRequest(
-            input_path=manifest.input_path,
+            input_path=None if use_source_url else manifest.input_path,
+            source_url=recorded_url if use_source_url else None,
             output_path=_str("output_path", manifest.output_path) or None,
             job_id=job_id,
             job_dir=job_dir.parent.parent,

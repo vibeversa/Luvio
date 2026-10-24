@@ -164,14 +164,29 @@ def scrub_text(text: str) -> str:
     return _URL_REGEX.sub(_replace_match, text)
 
 
+def find_cookies_file() -> Path | None:
+    """Find cookies file if specified in environment or present in standard locations."""
+    env_path = os.environ.get("DUB_COOKIES_PATH") or os.environ.get("DUB_COOKIES_FILE")
+    if env_path:
+        p = Path(env_path)
+        if p.is_file():
+            return p.resolve()
+    for candidate in (Path(".dub/cookies.txt"), Path("cookies.txt")):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def build_ytdlp_command(
     binary: str | Path,
     url: str,
     work_dir: str | Path,
+    *,
+    cookies_path: str | Path | None = None,
 ) -> list[str]:
     """Pure function returning argv list for yt-dlp execution."""
     out_template = str(Path(work_dir) / "%(title).100s.%(ext)s")
-    return [
+    cmd = [
         str(binary),
         "--ignore-config",
         "--no-playlist",
@@ -183,9 +198,18 @@ def build_ytdlp_command(
         "--no-warnings",
         "-o",
         out_template,
-        "--",
-        str(url),
     ]
+
+    resolved_cookies = Path(cookies_path).resolve() if cookies_path else find_cookies_file()
+    if resolved_cookies and resolved_cookies.is_file():
+        cmd.extend(["--cookies", str(resolved_cookies)])
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        cmd.extend(["--js-runtimes", f"node:{node_bin}"])
+
+    cmd.extend(["--", url])
+    return cmd
 
 
 def download_media_url(
@@ -196,6 +220,7 @@ def download_media_url(
     cancel_token: CancellationToken | None = None,
     timeout: float = DEFAULT_DOWNLOAD_TIMEOUT,
     runner: Callable[..., Any] | None = None,
+    cookies_path: str | Path | None = None,
 ) -> Path:
     """Download media from a URL via yt-dlp into a private temp directory and atomically move to target.
 
@@ -218,7 +243,7 @@ def download_media_url(
     work_dir = parent_dir / f".tmp_dl_{uuid.uuid4().hex}"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = build_ytdlp_command(binary, valid_url, work_dir)
+    cmd = build_ytdlp_command(binary, valid_url, work_dir, cookies_path=cookies_path)
     effective_runner = runner or SubprocessManager.run_tracked
 
     logger.info("Executing yt-dlp download for %s into %s", redact_url(valid_url), work_dir)
