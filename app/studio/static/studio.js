@@ -527,6 +527,66 @@ function bindEvents() {
   });
   $("btn-save-settings").addEventListener("click", saveSettings);
   $("btn-reset-settings").addEventListener("click", loadSettings);
+
+  // Authentication mode switching in Settings
+  const cfgAuthPills = $("cfg-auth-mode-pills");
+  if (cfgAuthPills) {
+    cfgAuthPills.addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#cfg-auth-mode-pills .pill").forEach((p) => {
+        p.classList.toggle("is-selected", p === pill);
+      });
+      const mode = pill.dataset.authMode;
+      const isBrowser = mode === "browser";
+      if ($("cfg-auth-cookies-section")) $("cfg-auth-cookies-section").style.display = isBrowser ? "none" : "";
+      if ($("cfg-auth-browser-section")) $("cfg-auth-browser-section").style.display = isBrowser ? "" : "none";
+    });
+  }
+
+  const cfgBrowserPills = $("cfg-browser-pills");
+  if (cfgBrowserPills) {
+    cfgBrowserPills.addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#cfg-browser-pills .pill").forEach((p) => {
+        p.classList.toggle("is-selected", p === pill);
+      });
+      if ($("cfg-cookies-from-browser")) {
+        $("cfg-cookies-from-browser").value = pill.dataset.browser;
+      }
+    });
+  }
+
+  // Authentication mode switching in New Job modal
+  const jobAuthPills = $("job-auth-mode-pills");
+  if (jobAuthPills) {
+    jobAuthPills.addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#job-auth-mode-pills .pill").forEach((p) => {
+        p.classList.toggle("is-selected", p === pill);
+      });
+      const mode = pill.dataset.jobAuth;
+      const isBrowser = mode === "browser";
+      if ($("job-auth-cookies-row")) $("job-auth-cookies-row").style.display = isBrowser ? "none" : "";
+      if ($("job-auth-browser-row")) $("job-auth-browser-row").style.display = isBrowser ? "" : "none";
+    });
+  }
+
+  const jobBrowserPills = $("job-browser-pills");
+  if (jobBrowserPills) {
+    jobBrowserPills.addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      document.querySelectorAll("#job-browser-pills .pill").forEach((p) => {
+        p.classList.toggle("is-selected", p === pill);
+      });
+      if ($("job-cookies-from-browser")) {
+        $("job-cookies-from-browser").value = pill.dataset.browser;
+      }
+    });
+  }
 }
 
 function bindFileUpload() {
@@ -629,6 +689,16 @@ function syncSettingsForm() {
   const ing = settingsCache.ingestion || {};
   set("cfg-cookies-path", ing.cookies_path || "");
   set("cfg-cookies-from-browser", ing.cookies_from_browser || "");
+
+  const hasBrowser = Boolean(ing.cookies_from_browser);
+  document.querySelectorAll("#cfg-auth-mode-pills .pill").forEach((p) => {
+    p.classList.toggle("is-selected", hasBrowser ? p.dataset.authMode === "browser" : p.dataset.authMode === "cookies");
+  });
+  if ($("cfg-auth-cookies-section")) $("cfg-auth-cookies-section").style.display = hasBrowser ? "none" : "";
+  if ($("cfg-auth-browser-section")) $("cfg-auth-browser-section").style.display = hasBrowser ? "" : "none";
+  document.querySelectorAll("#cfg-browser-pills .pill").forEach((p) => {
+    p.classList.toggle("is-selected", p.dataset.browser === ing.cookies_from_browser);
+  });
 
   document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
     p.classList.toggle("is-selected", p.dataset.voice === def.default_voice);
@@ -786,10 +856,15 @@ async function submitNewJob(e) {
     resume: $("resume-job-check").checked,
   };
 
+  const jobAuthPill = document.querySelector("#job-auth-mode-pills .pill.is-selected");
+  const isJobBrowser = jobAuthPill && jobAuthPill.dataset.jobAuth === "browser";
   const cookiesPath = $("job-cookies-path") ? $("job-cookies-path").value.trim() : "";
   const cookiesFromBrowser = $("job-cookies-from-browser") ? $("job-cookies-from-browser").value.trim() : "";
-  if (cookiesPath) payload.cookies_path = cookiesPath;
-  if (cookiesFromBrowser) payload.cookies_from_browser = cookiesFromBrowser;
+  if (isJobBrowser && cookiesFromBrowser) {
+    payload.cookies_from_browser = cookiesFromBrowser;
+  } else if (!isJobBrowser && cookiesPath) {
+    payload.cookies_path = cookiesPath;
+  }
 
   if (sourceUrl) {
     payload.source_url = sourceUrl;
