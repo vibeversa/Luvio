@@ -34,6 +34,8 @@ pip-wheel-metadata/
 .env
 .env.local
 .env.*.local
+cookies.txt
+*cookies*.txt
 
 # IDEs and editors
 videos/

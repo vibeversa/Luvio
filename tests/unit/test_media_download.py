@@ -144,6 +144,7 @@ class TestCommandBuilder:
         assert cmd[-1] == "https://example.com/video.mp4"
 
     def test_cookies_from_browser_env_used(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("DUB_COOKIES_FROM_BROWSER", "firefox")
         cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
         assert "--cookies-from-browser" in cmd
@@ -154,6 +155,18 @@ class TestCommandBuilder:
             cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
             assert "--js-runtimes" in cmd
             assert cmd[cmd.index("--js-runtimes") + 1] == "node:/usr/bin/node"
+            assert "--remote-components" in cmd
+            assert cmd[cmd.index("--remote-components") + 1] == "ejs:github"
+            assert cmd[-2] == "--"
+            assert cmd[-1] == "https://example.com/video.mp4"
+
+    def test_js_runtimes_flag_added_when_deno_found(self, tmp_path: Path) -> None:
+        with patch("shutil.which", side_effect=lambda name: "/usr/bin/deno" if name == "deno" else None):
+            cmd = build_ytdlp_command("yt-dlp", "https://example.com/video.mp4", tmp_path)
+            assert "--js-runtimes" in cmd
+            assert cmd[cmd.index("--js-runtimes") + 1] == "deno:/usr/bin/deno"
+            assert "--remote-components" in cmd
+            assert cmd[cmd.index("--remote-components") + 1] == "ejs:github"
             assert cmd[-2] == "--"
             assert cmd[-1] == "https://example.com/video.mp4"
 

@@ -247,17 +247,28 @@ def build_ytdlp_command(
         out_template,
     ]
 
-    resolved_cookies = Path(cookies_path).resolve() if cookies_path else find_cookies_file()
-    if resolved_cookies and resolved_cookies.is_file():
-        cmd.extend(["--cookies", str(resolved_cookies)])
+    if cookies_path:
+        target_cookies = Path(cookies_path).resolve()
+        if target_cookies.is_file():
+            cmd.extend(["--cookies", str(target_cookies)])
+    elif cookies_from_browser and cookies_from_browser.strip():
+        cmd.extend(["--cookies-from-browser", cookies_from_browser.strip()])
     else:
-        browser = (cookies_from_browser.strip() if cookies_from_browser else None) or find_cookies_browser()
-        if browser:
-            cmd.extend(["--cookies-from-browser", browser])
+        ambient_cookies = find_cookies_file()
+        if ambient_cookies and ambient_cookies.is_file():
+            cmd.extend(["--cookies", str(ambient_cookies)])
+        else:
+            browser = find_cookies_browser()
+            if browser:
+                cmd.extend(["--cookies-from-browser", browser])
 
     node_bin = shutil.which("node")
     if node_bin:
-        cmd.extend(["--js-runtimes", f"node:{node_bin}"])
+        cmd.extend(["--js-runtimes", f"node:{node_bin}", "--remote-components", "ejs:github"])
+    else:
+        deno_bin = shutil.which("deno")
+        if deno_bin:
+            cmd.extend(["--js-runtimes", f"deno:{deno_bin}", "--remote-components", "ejs:github"])
 
     cmd.extend(["--", url])
     return cmd
