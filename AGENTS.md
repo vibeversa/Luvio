@@ -2,115 +2,197 @@
 
 ## Project overview
 
-`youtube-dub` is a Python CLI tool that dubs MP4 videos by translating audio to Persian using Gemini Live Translation. The entry point is `dub.py` (which imports `app.cli.main`). Source lives in `app/`, tests in `tests/`. The project is a single package (not a monorepo).
+`youtube-dub` is a Python CLI tool and Web Studio that dubs MP4 videos by translating original audio to Persian (or other configured languages) using Gemini Live Translation and Gemini models. The entry point is `dub.py` (which delegates to `app.cli.main`). Source code lives in `app/`, tests in `tests/`. The project is a single package with a modular domain architecture.
 
-## Setup / dev environment
+## Setup & dev environment
 
-- Requires Python 3.11+, FFmpeg, and yt-dlp installed and available in PATH (yt-dlp is required for --url and URL ingestion).
+- Requires Python 3.11+, FFmpeg, and yt-dlp installed and available in PATH (yt-dlp is required for `--url` video ingestion).
+- The project virtual environment is `.venv`. Always use `.venv` binaries or activate the environment (`source .venv/bin/activate` on Linux/macOS, `.\.venv\Scripts\Activate.ps1` on Windows) to prevent running against system Python.
 - Install the package in editable mode: `pip install -e .`
-- Install dev dependencies: `pip install -e ".[dev]"` (this adds pytest and pytest-asyncio).
-- Copy `.env.example` to `.env` and set `GOOGLE_API_KEY`. Other env vars have defaults.
-- The virtual environment is `.venv` — activate it before running anything: `.\.venv\Scripts\Activate.ps1` on Windows.
+- Install development dependencies: `pip install -e ".[dev]"` (includes `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `pip-tools`).
+- (Optional) Install Demucs for vocal stem separation: `pip install -e ".[demucs]"`.
+- Copy `.env.example` to `.env` and set `GOOGLE_API_KEY` (or `GOOGLE_API_KEYS` for a comma-separated key pool). Other env vars have defaults.
+
+## Development commands
+
+### Building & packaging
+- Editable install: `pip install -e .`
+- Build distribution packages (wheel & sdist): `python -m build`
+
+### Linting & formatting
+- Linting (Ruff): `ruff check app/ tests/` (or `make lint` for fast check on `app/`)
+- Format checking: `ruff format --check app/ tests/`
+- Auto-formatting: `ruff format app/ tests/`
+- Static type checking (Mypy): `mypy app/` (validates 77 source files against Python 3.11 with 10 baseline overrides configured in `pyproject.toml`)
+- Combined linter & test check: `make check`
+
+### Running tests
+- Test runner: `pytest` (configured in `pyproject.toml` with `asyncio_mode = "auto"`).
+- Run full offline test suite: `pytest -m "not integration"` (or `make test`)
+- Run single test file: `pytest tests/unit/test_config.py`
+- Run single test function: `pytest tests/unit/test_config.py::TestLoadConfig::test_missing_api_key_raises_configuration_error`
+- Run tests matching keyword: `pytest -k "test_name"`
+- Run tests with fail-fast: `pytest -x`
+- Run integration tests (external services; requires valid credentials): `pytest -m "integration"`
+
+## High-level architecture & system design
+
+The codebase is organized around a modular domain structure, a central application facade, a durable on-disk state machine, and a 10-stage segmented pipeline.
+
+### Architectural layers & facade pattern
+
+```
+[CLI: dub.py / app.cli]     [Web Studio HTTP Server: app/studio/server.py]
+            \                         /
+             v                       v
+      [StudioApplication Facade: app/studio/application.py]
+             /            |               \
+            v             v                v
+   [Orchestration]   [Domain Models]   [Subprocess & Safety]
+   - runner.py       - models.py       - process_manager.py
+   - manifest.py     - enums.py        - keys.py (ApiKeyPool)
+   - rerun.py                          - retry.py (RetryLoop)
+   - validator.py
+```
+
+- **Application Facade (`app/studio/application.py`)**: `StudioApplication` is the central operational boundary. Both the CLI (`app/cli.py`) and the Web Studio server (`app/studio/server.py`) interact exclusively through `StudioApplication` for job creation, pausing, resuming, cancelling, re-running, duplicating, validating, inspecting media, and updating settings.
+- **Architectural Boundary Enforcement**: `tests/unit/test_architecture_boundaries.py` enforces via AST parsing that `app/cli.py` and `app/studio/server.py` **never** import `app.orchestration.runner`, `subprocess`, `app.media.download`, or `app.util.process_manager` directly. All orchestration and process management flows through `StudioApplication`.
+- **Durable Job Directories**: Every job is stored in a self-contained directory (`--job-dir <dir>`, default `<output>.job` or `.dub/<job_id>`). Each job directory contains:
+  - `manifest.json` (`JobManifest`): Tracks pipeline execution lifecycle (`PipelineState`), `completed_stages`, intermediate `stage_artifacts` mapping, an immutable parameter snapshot (`params`), and structured error records (`failure`).
+  - `project.json` (`DubbingProject`): The semantic domain model storing source audio info, transcription words/segments, target translations, speaker/voice assignments, forced alignment maps, and manual QA overrides.
+  - Subdirectories caching stage artifacts: `source/`, `transcript/`, `tts/`, `alignment/`, `mix/`, `output/`.
+
+### The 10-stage segmented pipeline (`STAGE_ORDER`)
+
+The execution engine in `app/orchestration/runner.py` processes stages sequentially in `STAGE_ORDER`. Completed stages recorded in `manifest.completed_stages` are skipped on `--resume`:
+
+1. **`DOWNLOADING`** (URL jobs only): Ingests remote media via `yt-dlp` using `app/media/download.py` with sanitized credentials, ambient cookies, and temporary workdirs, atomically placing it at `<base>/uploads/<job_id>.mp4`.
+2. **`SOURCE_READY`**: `app/media/probe.py` extracts media stream metadata; `app/media/extract.py` extracts 16kHz mono PCM `source/audio.wav`. If vocal isolation is enabled (`--vocal-removal demucs` or `auto`), `app/media/separation.py` isolates speech from background music/ambience beds using Demucs.
+3. **`TRANSCRIBED`**: Source audio transcription via Gemini (`app/transcription/`), outputting word-level timestamps to `transcript/words.json`.
+4. **`SEGMENTED`**: Sentences/clauses are formed from words (`app/transcription/segmentation.py`). Video genre/context is classified (`app/content_classifier.py`), and speaker voice/gender are resolved or detected (`app/voice.py`). Saved to `transcript/segments.json` and `project.json`.
+5. **`TRANSLATED`**: Whole-script and segment-level translation to target language (Persian) with context-aware prompts and diacritics resolution (`app/translation/`).
+6. **`TTS_PARTIAL`**: Synthesizes speech chunks (`tts/chunk_*.wav`) using voice profiles and multi-key quota-aware retry loops (`app/tts/`, `app/keys.py`, `app/providers/retry.py`).
+7. **`ALIGNED`**: Forced alignment of synthesized target audio against translated text (`app/alignment/`).
+8. **`TIMED`**: Calculates segment fit against source speech windows (`app/media/timing.py`), applying duration stretching (`atempo`), rewrite suggestions, or regenerations to produce `mix/segment-timing.json`.
+9. **`MIXED`**: Background bed is ducked under dubbed dialogue (or muted with `--mute-speech`) using `app/media/mixing.py` to produce `mix/mixed.wav`.
+10. **`RENDERED`**: Multiplexes final audio with original video without re-encoding video stream via FFmpeg (`app/media/render.py`) into the final destination MP4.
+11. **`COMPLETED`**: Final status stamp in `manifest.json`.
+
+### Subprocess execution and cancel safety
+
+All external binaries (`ffmpeg`, `ffprobe`, `yt-dlp`) are managed via `SubprocessManager` (`app/util/process_manager.py`):
+- Jobs run with a contextual cancellation token (`current_cancel_token`); pausing or cancelling safely terminates active child processes.
+- Process arguments are scrubbed using `redact_cmd` to guarantee API keys, cookies, tokens, and credentials never enter logs, exception messages, or tracebacks.
 
 ## Usage
 
-Run the CLI with `python -m app.cli` or directly `python dub.py`.
+Run the CLI with `python dub.py` or `python -m app.cli`.
 
 ### Basic command
 
 ```bash
-python -m app.cli --input video.mp4 --output dubbed.mp4
-```
+# Standard studio dubbing from local video
+python dub.py --input video.mp4 --output dubbed.mp4
 
-This performs a standard studio dubbing pipeline: speech-to-text → translation → TTS → alignment → mixing → muxing.
+# Dubbing from a URL via yt-dlp
+python dub.py --url "https://www.youtube.com/watch?v=..." --output dubbed.mp4
+```
 
 ### All available flags
 
 #### Required arguments
-
-- **`--input` / `-i`** – Path to the input MP4 video file (mutually exclusive with `--url`; required unless `--rerun` or `--duplicate` is used).
-- **`--url`** – URL of source video to download via `yt-dlp` and dub (mutually exclusive with `--input`; requires `yt-dlp` on PATH; required unless `--rerun` or `--duplicate` is used).
+- **`--input` / `-i`** – Path to input MP4 video file (mutually exclusive with `--url`; required unless `--rerun`, `--duplicate`, or `--validate` is used).
+- **`--url`** – URL of source video to download via `yt-dlp` and dub (mutually exclusive with `--input`; required unless `--rerun`, `--duplicate`, or `--validate` is used).
   - Accepted URLs: only `http` and `https` schemes with a valid host.
   - Rejected URLs: `file:`, `ftp:`, `javascript:`, missing host, whitespace/control chars, leading dash, embedded credentials (`user:pass@`), `localhost`, and loopback/private/link-local/unspecified IP literals (`127.x`, `10.x`, `192.168.x`, `169.254.x`, `::1`, `0.0.0.0`); length capped at 2048. Fragments are stripped.
   - Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`.
-- **`--output` / `-o`** – Path to the output dubbed MP4 file (required for both `--input` and `--url`, unless `--rerun` or `--duplicate` is used).
+- **`--output` / `-o`** – Path to output dubbed MP4 file (required for `--input` and `--url`, unless `--rerun`, `--duplicate`, or `--validate` is used).
 
-#### Job management
+#### Authentication & download options (yt-dlp)
+- **`--cookies`** – Path to Netscape-format `cookies.txt` file for yt-dlp authentication.
+- **`--cookies-from-browser`** – Extract cookies from a local browser (e.g., `chrome`, `firefox`, `edge`, `brave`) for yt-dlp authentication.
+- **Cookie Resolution Precedence**:
+  1. CLI flags (`--cookies` / `--cookies-from-browser`)
+  2. Environment variables (`DUB_COOKIES_PATH` / `DUB_COOKIES_FILE`, `DUB_COOKIES_FROM_BROWSER` / `DUB_COOKIES_BROWSER`)
+  3. Default on-disk files (`.dub/cookies.txt`, `cookies.txt`, `~/.dub/cookies.txt`)
+  4. Ambient browser fallback if configured.
+- **JavaScript Runtimes for yt-dlp**: `build_ytdlp_command` automatically discovers `node` or `deno` on PATH and appends `--remote-components ejs:github` to satisfy YouTube challenge extractors.
 
-- **`--job-dir`** – Durable job directory for manifest and cached artifacts (default: `<output>.job`).
+#### Job management & validation
+- **`--job-dir`** – Durable job directory for manifest and cached artifacts (default: `<output>.job`, or `.dub` with `--rerun`).
 - **`--resume`** – Resume an existing job from its last completed stage, reusing cached artifacts.
-- **`--force-stage`** – Re-run from a specific stage (e.g., `TRANSLATED`, `TTS_PARTIAL`, `MIXED`); drops earlier stages from the cache.
-- **`--rerun <job-id>`** – Re-run an **existing** job with new parameters, reusing the stages those parameters do not affect. See [Re-running a job with new parameters](#re-running-a-job-with-new-parameters).
-- **`--duplicate <job-id>`** – Copy an **existing** job into a new one and re-run the copy, leaving the original completely untouched. See [Duplicating a job](#duplicating-a-job).
-- **`--from-stage`** – With `--rerun`/`--duplicate`, re-run from at least this stage. Never honoured if it is later than the stage the changed parameters already require.
-- **`--as <name>`** – With `--duplicate`, name the new job (default: `<job-id>-copy`, then `-copy-2`, …). Sanitised like a Studio job title.
+- **`--force-stage`** – Re-run from a specific stage (e.g., `TRANSLATED`, `TTS_PARTIAL`, `MIXED`); drops earlier stages from cache.
+- **`--rerun <job-id>`** – Re-run an **existing** job with new parameters, reusing stages those parameters do not affect.
+- **`--duplicate <job-id>`** – Copy an **existing** job into a new one and re-run the copy, leaving the original completely untouched.
+- **`--from-stage`** – With `--rerun`/`--duplicate`, re-run from at least this stage. Never honoured if later than the stage the changed parameters require.
+- **`--as <name>`** – With `--duplicate`, name the new job (default: `<job-id>-copy`).
+- **`--validate <job-id>`** – Standalone offline validation mode. Verifies manifest structure, project schema, audio media, and completed stage artifacts without executing pipeline stages or calling APIs. Mutually exclusive with pipeline run flags.
 
 #### Language & content context
-
 - **`--source-lang` / `--source-language`** – Override source language (default: `en` / detected).
 - **`--target-lang` / `--target-language`** – Override target language (default: `fa` / from config).
 - **`--context`** – Video content genre: `auto` (detect from transcript), `course`, `comedy`, `tech`, `documentary`, `story`, `vlog`.
 
 #### Voice & TTS options
-
-- **`--voice`** – TTS voice profile ID (default: `fa-narrator-01`). Options: `fa-narrator-01`, `narrator`, `fa-male-01`, `fa-female-01`, `male`, `female`, `puck`, `charon`, `fenrir`, `kore`, `aoede`. A named voice is used exactly as selected; only the narrator default is resolved from `--gender`.
+- **`--voice`** – TTS voice profile ID (default: `fa-narrator-01`). Options: `fa-narrator-01`, `narrator`, `fa-male-01`, `fa-female-01`, `male`, `female`, `puck`, `charon`, `fenrir`, `kore`, `aoede`. Named voices are used exactly as selected; only narrator defaults are resolved from `--gender`.
 - **`--gender`** – Speaker gender: `auto` (detect from source audio), `male`, `female`.
 - **`--tts-strategy`** – TTS quota routing: `quality` (best quality), `balanced` (default), `throughput` (speed).
 
 #### Audio processing & mixing
-
-- **`--bed-db`** – Background bed attenuation in dB under dubbed speech (studio mode, default: `-28.0`).
-- **`--dialogue-db`** – Dubbed dialogue volume boost in dB (studio mode, default: `4.0`).
+- **`--bed-db`** – Background bed attenuation in dB under dubbed speech (default: `-28.0`).
+- **`--dialogue-db`** – Dubbed dialogue volume boost in dB (default: `4.0`).
 - **`--vocal-removal`** – Vocal isolation strategy: `auto` (use Demucs if installed), `demucs` (isolate vocals), `none` (keep original audio).
 - **`--mute-speech`** – Mute original audio under speech windows completely instead of ducking.
 
 #### Model overrides
-
 - **`--translation-model`** – Override primary translation model (default: `gemini-3.8-flash`).
 - **`--transcribe-model`** – Override primary transcription model (default: `gemini-3.5-transcribe`).
 - **`--tts-model`** – Override primary TTS model (default: `gemini-3.1-flash-tts-preview`).
 - **`--repair-model`** – Override primary repair model (default: `gemini-3.5-flash-lite`).
 
 #### API key options
-
 - **`--api-key` / `--api-keys`** – Google API Key or comma-separated pool of keys (overrides `GOOGLE_API_KEY` / `GOOGLE_API_KEYS` in `.env`).
+
+#### Web Studio options
+- **`--studio`** – Launch the local Web Studio UI server (default: `http://127.0.0.1:8765`).
+- **`--port <port>`** – Port for Web Studio server (default: `8765`).
+- **`--no-browser`** – Do not open browser automatically.
 
 ### Example invocations
 
 ```bash
 # Standard studio dubbing
-python -m app.cli --input video.mp4 --output dubbed.mp4
+python dub.py --input video.mp4 --output dubbed.mp4
 
 # Dubbing with male voice and tech context
-python -m app.cli --input video.mp4 --output dubbed.mp4 --gender male --context tech
+python dub.py --input video.mp4 --output dubbed.mp4 --gender male --context tech
 
-# Dubbing with Demucs vocal removal and custom bed
-python -m app.cli --input video.mp4 --output dubbed.mp4 --vocal-removal demucs --bed-db -28.0
+# Dubbing with Demucs vocal removal and custom bed attenuation
+python dub.py --input video.mp4 --output dubbed.mp4 --vocal-removal demucs --bed-db -28.0
+
+# Ingesting from URL with browser cookies
+python dub.py --url "https://www.youtube.com/watch?v=..." --output dubbed.mp4 --cookies-from-browser chrome
 
 # Resuming an interrupted studio job
-python -m app.cli --input video.mp4 --output dubbed.mp4 --resume
+python dub.py --input video.mp4 --output dubbed.mp4 --resume
 
 # Re-running a finished job into another language, reusing Source/Transcribe/Segment
-python -m app.cli --rerun my-video --target-lang es
+python dub.py --rerun my-video --target-lang es
 
-# Re-running with a different voice, keeping the translation too
-python -m app.cli --rerun my-video --voice kore
+# Re-running with a different voice, keeping the translation
+python dub.py --rerun my-video --voice kore
+
+# Validating offline job integrity
+python dub.py --validate my-video --job-dir .dub
 ```
 
 ## Re-running a job with new parameters
 
-`--resume` is blind to parameters: the cache is keyed on stage completion alone,
-so `--resume --target-lang es` on a finished Persian job hands back the Persian
-translation. Re-running exists to fix that, and it works in three steps.
+`--resume` is blind to parameters: the cache is keyed on stage completion alone, so `--resume --target-lang es` on a finished Persian job returns the Persian translation. Re-running fixes that in three steps:
 
-**1. The job records what it was asked for.** `JobManifest.params` is a snapshot
-of the re-runnable parameters, written by `run_studio_job()` at the start of
-every run (new, resumed or re-run). Manifests written before this field existed
-fall back to the languages and output path they do carry, via
-`manifest_params()`; everything else counts as genuinely unknown.
+**1. The job records what it was asked for.** `JobManifest.params` is a snapshot of the re-runnable parameters, written by `run_studio_job()` at the start of every run. Manifests written before this field existed fall back to the languages and output path they carry via `manifest_params()`.
 
-**2. Each parameter maps to the earliest stage it can influence.**
-`RERUN_PARAM_STAGE` in `app/orchestration/rerun.py` is the whole policy:
+**2. Each parameter maps to the earliest stage it influences.** `RERUN_PARAM_STAGE` in `app/orchestration/rerun.py` is the mapping policy:
 
 | Change | Re-runs from | Keeps |
 |---|---|---|
@@ -121,151 +203,36 @@ fall back to the languages and output path they do carry, via
 | `--bed-db`, `--dialogue-db`, `--vocal-removal`, `--mute-speech` | `MIXED` | …and TTS/Align/Time |
 | `--output` | `RENDERED` | everything but the mux |
 
-`plan_rerun()` takes the **earliest** stage across all changed parameters.
-Because the map is monotonic in `STAGE_ORDER`, one rule composes correctly: a
-`--context` change also lands on TTS, because `SEGMENTED` is upstream of it and
-`h_segmented` is what swaps in the context-matched voice.
+`plan_rerun()` takes the **earliest** stage across all changed parameters. Because the map is monotonic in `STAGE_ORDER`, a `--context` change also lands on TTS, because `SEGMENTED` is upstream of it and `h_segmented` swaps in the context-matched voice.
 
-**3. The derived files are deleted, not just un-marked.** This is the part that
-is easy to get wrong. `prune_stages()` only rewrites `completed_stages`, but
-`h_aligned` reloads `alignment/target-transcript.json` when it exists and
-`h_timed` reuses `mix/segment-timing.json`. Re-running into a new language with
-only the manifest pruned aligns the new audio against the previous language's
-words and produces a confidently wrong result. `invalidate_stage_artifacts()`
-deletes each pruned stage's outputs, and `reset_project_derived()` clears
-`target_text` / audio / alignment fields in `project.json` and restamps
-`project.target_language` — otherwise `is_stage_complete("TRANSLATED")` passes on
-stale text and the translator is never asked again.
-
-`project.json`, `transcript/words.json` and `source/audio.wav` are never
-touched: the segmentation and the source timeline survive every re-run.
+**3. Derived files are deleted, not just un-marked.** `prune_stages()` rewrites `completed_stages`, but downstream stages reload on-disk artifacts when they exist (e.g. `alignment/target-transcript.json`). `invalidate_stage_artifacts()` deletes each pruned stage's outputs, and `reset_project_derived()` clears `target_text`, audio, and alignment fields in `project.json` and restamps `project.target_language`. `project.json`, `transcript/words.json`, and `source/audio.wav` survive every re-run.
 
 ### Rules callers must respect
 
-- **"Not supplied" must stay distinguishable from "supplied the same value".**
-  Every re-runnable CLI flag therefore defaults to `None`, not to its documented
-  value, and `_run_studio_mode` applies the real default for a brand new job.
-  Without this, passing the recorded value through unchanged would look like a
-  change and re-translate the whole script. The Studio's re-run form does the
-  same thing by diffing against the values the form was prefilled with.
-- **A re-run with nothing changed is refused**, not silently paid for. It has to
-  be asked for explicitly with `--from-stage`.
-- **`--from-stage` fails closed.** A requested stage *later* than a change
-  requires is ignored in favour of the earlier one, and the response says so
-  (`ignored_from_stage`). Honouring it would keep the old translation and re-mix
-  it — a Persian video the user believes is Spanish.
-- **`resume_job()` reads the recorded params too.** It used to rebuild the
-  request from just the input path and two languages, which silently reset voice,
-  gender, context and mixing knobs to their dataclass defaults — a resume of a
-  `--voice puck` job came back as `fa-narrator-01`. Both paths now go through
-  `_request_from_manifest()`.
-- **A re-run is not gated by `confirm`.** It is recoverable: the stages it
-  invalidates are rebuilt from the cached Source/Transcribe/Segment artifacts.
-  Only delete is irreversible, so only delete takes the type-to-confirm gate.
-  It does overwrite the rendered output and spend quota, so the Studio's Re-run
-  button uses the ordinary two-click `armConfirm` pattern.
-- **`preview_rerun()` must stay side-effect free.** The Studio form calls it on
-  every field change, so it deletes nothing, starts nothing, and does not log as
-  if it re-ran. `preview_rerun` and `rerun_job` must return the same plan;
-  `test_preview_reports_the_same_plan_as_the_real_rerun` pins that.
-
-### Where the logic lives
-
-| File | Role |
-|---|---|
-| `app/orchestration/rerun.py` | `RERUN_PARAM_STAGE`, `plan_rerun()`, `invalidate_stage_artifacts()`, `reset_project_derived()` — pure policy, no HTTP |
-| `app/studio/application.py` | `preview_rerun()`, `rerun_job()`, `rerun_job_sync()`, `_request_from_manifest()` |
-| `app/orchestration/manifest.py` | the `params` field, written by `run_studio_job()` |
-
-`app/cli.py` and `app/studio/server.py` reach all of it through
-`StudioApplication`, per the architecture boundary test.
+- **"Not supplied" must stay distinguishable from "supplied the same value".** Every re-runnable CLI flag defaults to `None`, and `_run_studio_mode` applies the real default for a brand new job.
+- **A re-run with nothing changed is refused** unless explicitly asked with `--from-stage`.
+- **`--from-stage` fails closed.** A requested stage *later* than a change requires is ignored in favour of the earlier one (`ignored_from_stage`).
+- **`resume_job()` reads recorded params.** Both paths rebuild requests through `_request_from_manifest()`.
+- **A re-run is not gated by `confirm`** because it is recoverable (rebuilt from cached Source/Transcribe/Segment artifacts). Only destructive deletion requires `confirm`.
+- **`preview_rerun()` must stay side-effect free.** Called on every UI field change; deletes nothing and spends no quota.
 
 ## Duplicating a job
 
-`--duplicate <job-id>` is a fork: it copies a job into a **new** job and runs the
-re-run there. The original is never written to — not its manifest, not its
-artifacts, not its source video, not its rendered output. Every parameter, stage
-and guard from [Re-running a job](#re-running-a-job-with-new-parameters) applies
-unchanged, because a duplicate *is* a re-run; the only difference is which
-directory it happens in.
+`--duplicate <job-id>` copies a job into a **new** job directory and runs the re-run there. The original is never modified.
 
 ```bash
-python -m app.cli --duplicate my-video --target-lang es              # -> my-video-copy
-python -m app.cli --duplicate my-video --as my-video-spanish --voice kore
+python dub.py --duplicate my-video --target-lang es              # -> my-video-copy
+python dub.py --duplicate my-video --as my-video-spanish --voice kore
 ```
 
-### Only the reusable half is copied
+### Reusable artifact copying & media path isolation
 
-`kept_artifact_paths()` is the mirror image of the invalidation list: it copies
-the artifacts of the stages *before* the re-run point and skips the rest. Copying
-`tts/`, `alignment/`, `mix/` and `output/` only to have them pruned again would
-waste both the copy and the disk. `project.json` is always copied — it carries the
-segment list and the immutable source timeline. A copy re-running from
-`TRANSLATED` therefore inherits exactly `source/audio.wav`,
-`transcript/words.json`, `transcript/segments.json` and `project.json`.
-
-Note that `_STAGE_ARTIFACTS` records `tts`, `alignment` and `mix` as whole
-directories, so the copy loop must use `shutil.copytree` for those, not
-`copy2`.
-
-### HARD RULE: a duplicate must be self-contained in its media paths
-
-This is the one part of duplication that is genuinely subtle, and it is a
-correctness rule, not a style preference.
-
-`delete_job()` deletes, unconditionally:
-
-- `manifest.input_path` — the source video (`app/studio/application.py`)
-- any file in `<base>/uploads` whose stem is the job id **or whose name matches
-  `manifest.input_path`**
-- `manifest.output_path`
-- every `<input_stem>_dubbed.{mp4,mkv,webm,mov,avi}` next to the source
-
-So a copy that simply pointed at the original's media would turn *"delete my
-experiment"* into *"delete the original's source video and output"*. Deleting the
-copy must cost the original nothing — that is the entire point of a fork.
-
-`_fork_media_paths()` therefore gives every copy:
-
-- **its own source video** at `<base>/uploads/<copy-id><ext>`, created with
-  `os.link()` where the filesystem allows it and `shutil.copy2()` otherwise. A
-  hard link is free and unlink-safe: removing one name leaves the other's bytes
-  intact. The fallback is a real copy, so correctness never depends on the
-  filesystem.
-- **its own output path**, always distinct, because `run_studio_job` copies the
-  rendered result to it and would otherwise overwrite the original's video.
-
-There is a second, quieter trap here. A copy's request is built from the
-*original's* merged parameters, which still record the original's
-`output_path`; unless that is replaced, the copy's request wins and the render
-lands on the original's file. `plan.merged["output_path"]` is overwritten with
-the forked path in `_prepare_duplicate()`. Two tests pin this:
-`test_the_copys_request_never_carries_the_originals_output_path`, and
-`test_a_duplicate_does_not_overwrite_the_originals_output` in
-`tests/unit/test_rerun_pipeline.py`, which compares the original's output bytes
-before and after a real run.
-
-#### Media ownership for URL jobs
-
-Jobs ingested from a source URL follow the exact same ownership model:
-- The downloaded source video is placed at `<base>/uploads/<job_id>.mp4`, ensuring this job exclusively refers to it (note: the container may be WebM/MKV if yt-dlp selected those streams, but ffprobe and FFmpeg inspect headers rather than extensions).
-- `delete_job()` unlinks `<base>/uploads/<job_id>.mp4` alongside any matching upload stems and `<input_stem>_dubbed.*` targets.
-- Duplicating a URL job gives the copy its own media paths via `_fork_media_paths()` (hard-link or copy to `<copy_id>.mp4`). Deleting the duplicate never removes the original's source or output, and vice versa.
-- Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`:
-  - `--resume`: skips download if the input exists, passes `probe_media`, and matches the recorded URL; fails with an error if the URL differs or the file is missing (never silently downloads over existing files).
-  - `--rerun` and `--duplicate`: NEVER invoke `yt-dlp` or download. They operate strictly on the existing cached source and artifacts.
-
-### What else the copy inherits
-
-- `manual_overrides` — the approved-alignment decisions. They are QA effort, and
-  a fork exists to try something new while keeping that judgement.
-- `completed_stages` / `stage_artifacts`, **filtered** to the kept stages, so the
-  copy only claims stages it actually has files for. A copy of a job that failed
-  at `ALIGNED` is not marked failed: `status` reflects the last kept stage and
-  `failed_stage`/`error` are cleared, while the original keeps its failure.
-- `input_sha256` — same bytes, so the runner's input-hash check accepts the copy.
-- The original's *requested* parameters, so a voice-only duplicate keeps the
-  voice rather than resetting to a default.
+- `kept_artifact_paths()` copies only artifacts of stages *before* the re-run point.
+- **HARD RULE: A duplicate must be self-contained in its media paths.** `delete_job()` deletes `manifest.input_path`, upload stems, and `manifest.output_path`. A copy pointing at the original's files would delete the original when the copy is deleted.
+- `_fork_media_paths()` gives every copy:
+  - **Its own source video** at `<base>/uploads/<copy-id><ext>`, using `os.link()` (hard link) where supported and falling back to `shutil.copy2()`.
+  - **Its own distinct output path**, overwriting `plan.merged["output_path"]` so renders do not overwrite original output.
+- **Media ownership for URL jobs**: Downloaded source videos at `<base>/uploads/<job_id>.mp4` are forked to `<copy_id>.mp4`. Deleting either job never unlinks the other's files. Downloads never repeat on `--resume`, `--rerun`, or `--duplicate`.
 
 ## Web Studio
 
@@ -276,221 +243,150 @@ python -m app.studio              # http://127.0.0.1:8765
 python -m app.studio --port 9000 --job-dir .dub
 ```
 
-The frontend is plain HTML/CSS/JS in `app/studio/static/` — no build step, no bundler, no preprocessor. `app/studio/server.py` (stdlib `ThreadingHTTPServer`) serves `/static/*` straight from disk, so `studio.css` and `studio.js` keep their names.
+Frontend: Plain HTML/CSS/JS in `app/studio/static/` (no build step or bundler). `app/studio/server.py` (`ThreadingHTTPServer`) serves assets and API endpoints.
 
 ### HTTP routes
 
 | Route | Purpose |
 |-------|---------|
-| `GET /api/jobs` | All job statuses, read from on-disk manifests |
+| `GET /api/jobs` | All job statuses from on-disk manifests |
 | `GET /api/jobs/<id>` | Full job snapshot (stages, artifacts, models, errors) |
-| `GET /api/jobs/<id>/segments` | Per-segment transcript, alignment and timing data |
+| `GET /api/jobs/<id>/segments` | Per-segment transcript, alignment, and timing data |
+| `GET /api/jobs/<id>/validate` | Offline job integrity report (manifest, project, audio, artifacts) |
 | `GET /api/jobs/<id>/events` | SSE stage stream (snapshot first, then live events) |
 | `GET /media/<id>/<artifact>` | Artifact streaming with HTTP Range support |
-| `POST /api/jobs` | Start a job (accepts either `input_path` or `source_url`; exactly one required) |
-| `POST /api/jobs/<id>/rerun` | Re-run with new parameters; the body is the override set (see above). Recoverable, so no `confirm` |
-| `POST /api/jobs/<id>/rerun-preview` | Same body, but read-only: reports the plan without deleting or starting anything |
-| `POST /api/jobs/<id>/duplicate` | Fork into a new job and re-run the copy. Body is the override set plus optional `new_job_id` |
-| `POST /api/jobs/<id>/duplicate-preview` | Same body, read-only: also reports the new job's id and what would be copied |
+| `POST /api/jobs` | Start a job (accepts `input_path` or `source_url`; exactly one required) |
+| `POST /api/jobs/<id>/rerun` | Re-run with new parameters (recoverable, no confirm required) |
+| `POST /api/jobs/<id>/rerun-preview` | Read-only rerun plan preview |
+| `POST /api/jobs/<id>/duplicate` | Fork into a new job and re-run copy |
+| `POST /api/jobs/<id>/duplicate-preview` | Read-only duplicate plan preview |
 | `POST /api/jobs/<id>/{pause,resume,cancel}` | Job lifecycle |
-| `POST /api/jobs/<id>/delete?confirm=<id>` | Irreversible — requires confirmation (below) |
-| `DELETE /api/jobs/<id>?confirm=<id>` | Irreversible — requires confirmation (below) |
-| `POST /api/jobs/<id>/segments/<seg>` | Save a translation (invalidates that TTS chunk) |
+| `POST /api/jobs/<id>/delete?confirm=<id>` | Irreversible deletion — requires confirmation |
+| `DELETE /api/jobs/<id>?confirm=<id>` | Irreversible deletion — requires confirmation |
+| `POST /api/jobs/<id>/segments/<seg>` | Save translation text (invalidates that TTS chunk) |
 | `POST /api/jobs/<id>/segments/<seg>/{override,regenerate}` | Alignment recovery |
 | `GET /api/config` | Non-secret, editable configuration (never exposes API keys) |
 | `POST /api/config` | Validate and persist settings to `.env` |
 | `GET /api/inspect?path=` | Pre-flight media probe and TTS quota estimate |
 
-`GET`/`POST /api/config` are backed by `StudioApplication.get_settings()` / `.update_settings()`. Writes go through `app.config.update_env_file()`, which preserves comments and unrelated keys, and the allowed key set (`SETTABLE_ENV_KEYS`) deliberately excludes every secret. Client-supplied job titles are turned into directory names by `sanitize_job_id()`.
-
-### Segment fit classification
-
-The UI derives a good/tight/overflow badge from the pipeline's own timing decisions in `app/media/timing.py` — `accept` (≤5%) → good, `atempo` (≤10%) → tight, `rewrite` (≤20%) and `regenerate` (>20%) → overflow, plus a manual-override state. Nothing is hard-coded.
-
 ### Request-origin & Host protection on mutating routes
 
-To protect against cross-site request forgery (CSRF) and DNS rebinding attacks on mutating operations:
-- All state-changing routes (`POST` and `DELETE`, including the legacy `POST /api/jobs/<id>/delete` alias) validate `Host` and `Origin` headers before execution.
-- The `Host` header must match one of the server's own addresses: loopback names (`127.0.0.1`, `localhost`, `[::1]`) plus the actual bind address, each with the server port. Mismatched or foreign `Host` headers receive HTTP 403 (`code: "forbidden_host"`).
-- If an `Origin` header is present, it must be `http://` plus an allowed host as above; foreign origins receive HTTP 403 (`code: "forbidden_origin"`). A missing `Origin` header is allowed (for curl, scripts, tests).
-- Read-only `GET` routes, SSE live events, and media streaming are unaffected.
+- Mutating routes (`POST`, `DELETE`) validate `Host` and `Origin` headers before execution.
+- `Host` must match server loopback names (`127.0.0.1`, `localhost`, `[::1]`) or the bound address with port. Foreign hosts receive HTTP 403 (`forbidden_host`).
+- If present, `Origin` must match allowed host and `http://`. Foreign origins receive HTTP 403 (`forbidden_origin`). Missing Origin (curl, scripts, tests) is allowed.
 
-## Testing instructions
+## Testing instructions & safety rules
 
-- Test runner: `pytest` (configured via `[tool.pytest.ini_options]` in `pyproject.toml`).
-- Run the full suite: `pytest`
-- Run a single test file: `pytest tests/unit/test_config.py`
-- Run tests matching a keyword: `pytest -k "test_name"`
-- Integration tests (live/external-service) are marked `integration` and skipped without credentials: `pytest -m "not integration"` to exclude them.
-- The `tests/` directory is organized as `unit/`, `integration/`, `spike/`, and `manual/`.
-- Ensure the suite is green before committing.
+- Full suite: `pytest -m "not integration"`
+- Single file: `pytest tests/unit/test_config.py`
+- Single test: `pytest tests/unit/test_config.py::TestLoadConfig::test_missing_api_key_raises_configuration_error`
+- Test organization in `tests/`: `unit/`, `integration/`, `spike/`, `manual/`.
 
 ### HARD RULE: never verify destructive actions against real job data
 
-Any manual or scripted verification of a destructive Studio action — **cancel,
-delete, segment regenerate, alignment override, re-run, duplicate** — **must** run
-against a job created in a temporary, throwaway `--job-dir`. It is not acceptable
-to point one at a real job on disk, no matter how the check is framed
-(screenshot, smoke test, click-through, "just confirming the button works").
+Any manual or scripted verification of destructive actions (**cancel, delete, segment regenerate, alignment override, re-run, duplicate**) **must** run against a temporary, throwaway `--job-dir`. Never point verification at real jobs on disk.
 
-This is a hard rule, not a guideline. `StudioApplication.delete_job()` hard-
-unlinks the job directory, the source video, and the rendered output via
-`Path.unlink()`, which does **not** go to the Recycle Bin. There is no undo and
-no `.dub.trash` fallback. A real dubbing job represents paid API spend and
-manual QA decisions that cannot be reconstructed.
+`StudioApplication.delete_job()` permanently deletes the job directory, source video, and rendered output via `Path.unlink()`. There is no Recycle Bin or undo.
 
 Required practice:
-
-- Point the server at a scratch directory: `python -m app.studio --job-dir
-  <temp-dir> --port <free-port> --no-browser`. Build the job with
-  `scripts/build_studio_fixture.py <temp-dir>`, which writes through the app's
-  own `save_manifest()` / `save_project()` writers. Delete the scratch
-  directory when finished.
-- **A throwaway job dir does not mean a throwaway API bill.** The Studio server
-  loads the real `GOOGLE_API_KEY` from `.env` regardless of `--job-dir`, so a
-  *submitted* re-run against a fixture spends real quota. A scratch directory
-  protects the job data, not the account. To exercise the re-run wiring without
-  paying, use the read-only `POST /api/jobs/<id>/rerun-preview`, or drive
-  `rerun_job` from a test with fake providers
-  (`tests/unit/test_rerun_pipeline.py` does this through the real runner). Never
-  assume "it's only a fixture" before pressing the button.
-- **Fail closed, not open.** If a verification needs to intercept destructive
-  requests, use `scripts/studio_destructive_guard.js` — never a hand-rolled
-  `fetch` stub that falls through to the real network on a pattern miss. That
-  exact mistake destroyed a real job: a stub expecting `POST .../cancel` and
-  `POST .../delete` did not match the real `DELETE /api/jobs/<id>`, so the
-  request passed straight through to the server.
-  The guard requires an explicit `expect` list, intercepts what matches, and
-  **throws on anything else before it touches the network**. A destructive
-  request is always either intercepted or refused — `passthrough` is powerless
-  over destructive methods, so a broad pattern cannot smuggle one through.
-  Behaviour is covered by `tests/unit/test_studio_destructive_guard.py`.
-- A test or script that stubs the network to intercept destructive calls must
-  assert that the stub was actually reached. A stub that was never called, or
-  that was bypassed, is a silent pass and a future incident.
+- Use a scratch directory: `python -m app.studio --job-dir <temp-dir> --port <free-port> --no-browser`.
+- Create fixtures with `scripts/build_studio_fixture.py <temp-dir>`, which writes valid manifests/projects via official writers.
+- **Throwaway directory != throwaway API bill.** The server loads real API keys from `.env`. A submitted run against a fixture spends real quota. Use read-only preview routes (`rerun-preview`, `duplicate-preview`) or drive tests with fake providers (`tests/unit/test_rerun_pipeline.py`).
+- **Fail closed, not open.** When intercepting destructive requests in tests/scripts, use `scripts/studio_destructive_guard.js` with an explicit `expect` list. Never use hand-rolled fetch stubs that fall through to the real network.
 
 ### HARD RULE: deleting a job requires confirmation at the endpoint
 
-`delete_job()` hard-unlinks the job directory, the source video and the
-rendered output via `Path.unlink()` — no Recycle Bin, no undo. The browser-side
-guard above protects *one* caller (a scripted check in a page). It does not
-protect the endpoint, which is how the original incident actually happened: a
-script sent a bare `DELETE /api/jobs/<id>` and the server deleted the job.
-
-So both delete routes reject the request unless the job id is echoed back
-exactly in the `confirm` query parameter:
-
-- `DELETE /api/jobs/<id>?confirm=<id>`
-- `POST /api/jobs/<id>/delete?confirm=<id>` (the legacy alias the client falls
-  back to — gated identically, or the requirement is bypassable with `-X POST`)
-
-Rules that callers must respect:
-
-- The comparison is strict equality: **no trimming, no case folding, no prefix
-  matching**. `""`, `" "`, `"Demo"`, `"demo_job-42"` and `"Demo_Job-42 "` are all
-  refused. The server side is `delete_confirmation_matches()` in
-  `app/studio/server.py`; the client side is `studio_delete_confirm.js`. They
-  implement the same rule and must not drift, or the server will silently accept
-  confirmations the UI refused.
-- A missing parameter is a `400` with `code: "delete_confirmation_required"`; a
-  wrong one is a `400` with `code: "delete_confirmation_mismatch"`. Both are
-  checked **before** the job is looked up, so an unconfirmed caller cannot use
-  the response to discover which jobs exist.
-- **Cancel is deliberately not gated.** `POST /api/jobs/<id>/cancel` stops the
-  pipeline but leaves every completed stage cached and the job resumable. Do
-  not add friction there; only delete is irreversible.
-- The parameter name is a contract across two languages. `DELETE_CONFIRM_PARAM`
-  (Python) and `CONFIRM_PARAM` (JS) are pinned against each other by
-  `test_param_name_matches_the_client`, because a silent rename on either side
-  breaks every delete.
-- `StudioApplication.delete_job()` itself is **not** gated, on purpose: direct
-  Python callers (tests, tooling) should not need an HTTP round trip. The gate
-  belongs at the edge, in the request handler.
-
-To delete a job programmatically, send the id twice:
-`curl -X DELETE "http://127.0.0.1:8765/api/jobs/<id>?confirm=<id>"` — and
-point it at a throwaway `--job-dir` per the rule above.
-
-Coverage: `tests/unit/test_studio_delete_confirm_server.py` (endpoint, no
-browser) and `tests/unit/test_studio_delete_confirm.py` (the client rule and
-its wiring).
+`DELETE /api/jobs/<id>?confirm=<id>` and `POST /api/jobs/<id>/delete?confirm=<id>` reject requests unless the job ID is echoed back exactly in the `confirm` query parameter.
+- Strict equality comparison: no trimming, case folding, or prefix matching.
+- Missing parameter yields `400` (`delete_confirmation_required`); mismatch yields `400` (`delete_confirmation_mismatch`). Both are checked before job lookup to prevent directory enumeration.
+- Parameter name is pinned across languages: `DELETE_CONFIRM_PARAM` (Python) and `CONFIRM_PARAM` (JS).
+- Direct Python calls via `StudioApplication.delete_job()` are intentionally not gated to simplify test automation.
 
 ## Robustness and error handling
 
 ### API key eviction policy
-- In-process eviction only (`ApiKeyPool.invalidate_key(key)`); never modifies `.env` or disk files.
-- What evicts:
+- In-process eviction only via `ApiKeyPool.invalidate_key(key)`. Never modifies `.env` or disk files.
+- **What evicts**:
   - HTTP 401 / `UNAUTHENTICATED` always evicts.
-  - HTTP 400 / `INVALID_ARGUMENT` evicts ONLY when structured error reason indicates an invalid key (`API_KEY_INVALID`, `API_KEY_EXPIRED`, `API_KEY_REVOKED`, `API_KEY_DISABLED`) or the error message contains an explicit invalid key phrase (e.g. `"api key not valid"`, `"api_key_invalid"`, `"api key expired"`, `"api key has been disabled"`, `"api key was reported as leaked"`). Plain 400 without key-specific reason never evicts.
-  - HTTP 403 / `PERMISSION_DENIED` does NOT evict by default (treated as a candidate model or regional limit). It evicts ONLY if the error message explicitly indicates the key is leaked, disabled, or revoked.
-- What never evicts: HTTP 429 / `RESOURCE_EXHAUSTED` (handled strictly by key rotation and QuotaPlanner, never evicts).
-- Empty-pool behavior: When all keys in the pool are evicted or when accessing an empty pool, `AuthenticationError("All API keys in the pool were rejected as invalid")` is raised immediately instead of an `IndexError` or generic error.
+  - HTTP 400 / `INVALID_ARGUMENT` evicts ONLY when structured error reason indicates an invalid key (`API_KEY_INVALID`, `API_KEY_EXPIRED`, `API_KEY_REVOKED`, `API_KEY_DISABLED`) or message matches explicit key failure strings (`api key not valid`, `api key expired`, `api key has been disabled`, `api key was reported as leaked`).
+  - HTTP 403 / `PERMISSION_DENIED` does NOT evict by default (treated as regional or model candidate limit). Evicts only if message explicitly indicates key was revoked or disabled.
+- **What never evicts**: HTTP 429 / `RESOURCE_EXHAUSTED` (handled by key rotation and QuotaPlanner; never evicts).
+- **Empty-pool behavior**: When all keys are evicted, raises `AuthenticationError("All API keys in the pool were rejected as invalid")`.
 
 ### Transient retry semantics & numeric defaults
-- Semantics: RETRIES (additional attempts after initial failure), not total attempts.
-- Triggers: Transient errors per `is_transient_error()`: HTTP 500, 502, 503, 504, status tokens `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED`, transport connection drops/timeouts (`httpx.TransportError`, `httpx.TimeoutException`, `ConnectionError`, `SessionError`). 429 is never retried as transient.
+- Semantics: Additional retry attempts after initial failure.
+- Triggers: Transient errors per `is_transient_error()`: HTTP 500, 502, 503, 504, `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED`, transport timeouts/drops (`httpx.TransportError`, `httpx.TimeoutException`, `ConnectionError`). 429 is never retried as transient.
 - Numeric defaults:
-  - `DEFAULT_MAX_RETRIES_PER_PAIR = 2` (at most 2 retries per (model, key) pair).
-  - `DEFAULT_MAX_TOTAL_TRANSIENT_RETRIES = 5` (at most 5 transient retries total across all models and keys per `run()` / `run_async()` call).
+  - `DEFAULT_MAX_RETRIES_PER_PAIR = 2` (max 2 retries per (model, key) pair).
+  - `DEFAULT_MAX_TOTAL_TRANSIENT_RETRIES = 5` (max 5 retries total across all models/keys per call).
   - `DEFAULT_INITIAL_DELAY = 1.0` seconds.
   - `DEFAULT_BACKOFF_FACTOR = 2.0`.
   - `DEFAULT_MAX_DELAY = 30.0` seconds.
-  - `DEFAULT_JITTER_RATIO = 0.5` (jitter up to 50% added to base delay).
-- Fallback & cap behavior: When per-pair retries are exhausted (2 retries) or total cap is reached (5 retries), the loop gives up on that model and falls through to the next candidate model. Once the total cap of 5 is reached, remaining models are tried with zero further retries.
-- Per-call reset: Total transient retry counter resets to 0 at the start of each `run()` / `run_async()` call, even on reused `RetryLoop` instances.
+  - `DEFAULT_JITTER_RATIO = 0.5` (up to 50% randomized jitter).
+- Fallback: When retries for a model are exhausted, falls back to the next candidate model. Total transient retry counter resets to 0 at the start of each `run()` call.
 
 ### Subprocess credential redaction allowlist
 - `redact_cmd(cmd)` in `app/util/process_manager.py` sanitizes command lines in both `--flag value` and `--flag=value` formats before passing them to logs, `CompletedProcess.args`, `CalledProcessError.cmd`, and `TimeoutExpired.cmd`.
 - Redaction allowlist: `--api-key`, `--token`, `--password`, `--username`, `--video-password`, `--ap-password`, `--ap-username`, `--cookies`, `--cookies-from-browser`, `--header`, `--add-header`, `--proxy`.
-- Explicit allowlist only: no substring heuristics or short flags (flags like `--keyframe-interval` and `-p 8765` are preserved intact). Returns a new list without mutating the input.
+- Explicit allowlist only (flags like `--keyframe-interval` and `-p 8765` are preserved). Returns a new list without mutating the input.
 
 ### yt-dlp output and URL scrubbing
-- Subprocess execution logs, manifest status/error strings, and HTTP error responses never expose raw `yt-dlp` output or unscrubbed URLs.
-- `redact_url(url)` preserves the scheme, host, path, and YouTube `v` parameter while replacing sensitive query tokens and parameters with `***` (e.g., `token=***`).
-- `scrub_text(text)` finds any embedded URLs in process stdout/stderr and applies URL redaction to ensure no signed streaming URLs or credentials leak to logs or the UI.
-- Newer yt-dlp versions may require a JavaScript runtime for some YouTube extractors (`--js-runtimes`). `build_ytdlp_command` uses `--ignore-config`, so per-user config cannot enable it automatically. If this becomes a real problem, the change is either an explicit `--js-runtimes` in `build_ytdlp_command` or a controlled env var, decided in a separate change.
+- Subprocess logs, manifest errors, and HTTP responses never expose raw yt-dlp stdout/stderr or unscrubbed URLs.
+- `redact_url(url)` preserves scheme, host, path, and YouTube `v` parameter while replacing sensitive query tokens with `***`.
+- `scrub_text(text)` finds embedded URLs in output and applies redaction to prevent signed streaming URLs or credentials leaking.
 
 ### Structured failure metadata
-- Structured failure metadata is written to `manifest.failure` via `app.errors.to_failure_dict`. The legacy `exc.code` attribute on `ApplicationError` subclasses is NOT the source of truth for the structured code; new code must use `to_failure_dict(exc)` or `manifest.failure`.
+- Structured failure metadata is written to `manifest.failure` via `app.errors.to_failure_dict`. Do not rely on legacy `exc.code` attributes on exception objects; use `to_failure_dict(exc)` or `manifest.failure`.
 
-## Code style
+## Code style & conventions
 
-- Linter and formatter: configured via `.ruff.toml` (`line-length = 120`, `target-version = "py311"`, selected rules: `E, F, W, I, UP`, ignoring `E501`). Format with `ruff format .` and check with `ruff check .`.
-- Type checking: configured via `[tool.mypy]` in `pyproject.toml` (`python_version = "3.11"`). Modules in `app/` with pre-existing typing gaps are tracked as baseline overrides (`[[tool.mypy.overrides]]` with `ignore_errors = true`) to be resolved incrementally over time (reduced from 12 to 10 overrides after resolving `app.providers.retry` and `app.util.process_manager`). Check with `mypy app/`.
-- Repository formatting commits are recorded in `.git-blame-ignore-revs`. Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to make `git blame` ignore bulk style revisions.
-- Use `pytest` for tests; `pytest-asyncio` with `asyncio_mode = "auto"` is configured, so async tests need no explicit decorator for async test functions.
-- Test file naming convention: `test_*.py`.
-- Package layout: `app/` contains all application modules; `app/domain/`, `app/tts/`, `app/alignment/`, `app/transcription/`, `app/translation/`, `app/quality/`, `app/media/`, `app/orchestration/`, `app/studio/` are subpackages.
+- Linter and formatter: configured via `.ruff.toml` (`line-length = 120`, `target-version = "py311"`, rules: `E, F, W, I, UP`, ignoring `E501`). Check with `ruff check app/ tests/` and format with `ruff format app/ tests/`.
+- Type checking: configured in `pyproject.toml` (`[tool.mypy]`, `python_version = "3.11"`). Check with `mypy app/`. Pre-existing gaps are tracked via baseline overrides in `pyproject.toml` to be resolved incrementally.
+- Style commits: Bulk formatting revisions are tracked in `.git-blame-ignore-revs`. Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` so `git blame` skips formatting commits.
+- Package layout: `app/` contains all application modules, organised by domain (`app/domain/`, `app/orchestration/`, `app/media/`, `app/transcription/`, `app/translation/`, `app/tts/`, `app/alignment/`, `app/quality/`, `app/studio/`, `app/providers/`, `app/util/`). Consult the directory tree for the specific modules in each subpackage — the `## Key files to know` table above lists the ones that require reading multiple files to understand.
 
 ## PR / commit instructions
 
-- No formal PR template or branch convention documented yet.
-- Required pre-commit checks (confirm all are clean before committing):
-  - `ruff check .`
-  - `ruff format --check .`
-  - `mypy app/`
-  - `pytest -m "not integration"`
+- Always run pre-commit checks:
+  1. `ruff check app/ tests/`
+  2. `ruff format --check app/ tests/`
+  3. `mypy app/`
+  4. `pytest -m "not integration"`
+- Ensure all 870+ tests pass without errors.
 
 ## Security considerations
 
-- Never commit `.env` — it contains real API keys and is in `.gitignore`.
-- `.env.example` is the safe template to commit.
-- `fixtures/` and `jobs/` directories are in `.gitignore` (contain test media and output artifacts).
-- `GOOGLE_API_KEY` is the primary secret; never log or expose it.
+- **Never commit `.env`** — it contains real API keys and is in `.gitignore`.
+- **`.env.example` is the safe template** to commit and to reference when 
+  documenting env vars.
+- **`fixtures/` and `jobs/` directories are in `.gitignore`** — they contain 
+  test media and pipeline output artifacts.
+- **`GOOGLE_API_KEY` (and `GOOGLE_API_KEYS`) is the primary secret** — never log 
+  it, never echo it in error messages, and never pass it to subprocesses without 
+  going through `redact_cmd()`. See "Subprocess credential redaction allowlist" 
+  above for the exact allowlist.
+- **`GET`/`POST /api/config` never expose API keys.** `SETTABLE_ENV_KEYS` in 
+  `app.config` deliberately excludes every secret; do not add secrets to it.
 
 ## Key files to know
 
 | File | Purpose |
 |------|---------|
-| `dub.py` | CLI entry point |
-| `app/cli.py` | Argument parsing and main loop |
-| `app/config.py` | Environment variable loading |
-| `app/studio/application.py` | Studio application facade |
-| `app/orchestration/runner.py` | Orchestration runner |
-| `app/orchestration/manifest.py` | Job manifest: stage cache, artifacts, recorded params |
-| `app/orchestration/rerun.py` | Which stages a parameter change invalidates, and what to delete or keep |
-| `app/media/mixing.py` | Audio mixing and ducking engine |
-| `app/tts/service.py` | TTS service abstraction |
-| `app/translation/service.py` | Translation service |
-| `app/transcription/service.py` | Transcription service |
-| `pyproject.toml` | Package manifest, pytest config, dependencies |
+| `dub.py` | CLI entry point (delegates to `app.cli.main`) |
+| `app/cli.py` | Argument parsing and CLI dispatch to `StudioApplication` |
+| `app/studio/application.py` | `StudioApplication` — the central operational facade |
+| `app/studio/server.py` | Web Studio HTTP server (`ThreadingHTTPServer`) |
+| `app/orchestration/runner.py` | Pipeline executor; runs the 10-stage `STAGE_ORDER` |
+| `app/orchestration/manifest.py` | `JobManifest` — stage cache, artifacts, recorded params |
+| `app/orchestration/rerun.py` | `RERUN_PARAM_STAGE`, `plan_rerun()`, artifact invalidation |
+| `app/orchestration/validator.py` | `--validate` offline integrity checks |
+| `app/domain/models.py` | `DubbingProject` — the semantic timeline |
+| `app/domain/enums.py` | `STAGE_ORDER` and shared enums |
+| `app/media/mixing.py` | Audio ducking / mixing engine |
+| `app/tts/service.py` | TTS provider abstraction and voice routing |
+| `app/translation/service.py` | Translation provider abstraction |
+| `app/transcription/service.py` | STT provider abstraction |
+| `app/util/process_manager.py` | `SubprocessManager` and `redact_cmd()` |
+| `app/providers/retry.py` | `RetryLoop` — transient retry semantics |
+| `app/keys.py` | `ApiKeyPool` — in-process key eviction |
+| `pyproject.toml` | Package manifest, pytest config, mypy overrides |
