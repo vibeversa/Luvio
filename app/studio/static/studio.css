@@ -127,6 +127,7 @@ code { font-family: var(--mono); }
   color: #fff;
 }
 .brand-mark svg { width: 19px; height: 19px; }
+.brand-mark img { width: 34px; height: 34px; display: block; }
 
 .brand-copy { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
 .brand-copy strong { font-size: 14.5px; font-weight: 700; }
