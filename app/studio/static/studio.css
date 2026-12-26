@@ -762,9 +762,72 @@ code { font-family: var(--mono); }
   color: #a8c3ff;
 }
 .voice-pill-scroll {
-  max-height: 156px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 184px;
   overflow-y: auto;
-  padding: 2px 2px 4px;
+  padding: 2px 6px 6px 2px;
+  scrollbar-gutter: stable;
+}
+.voice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+.voice-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+.voice-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.voice-card-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+.voice-card.is-selected .voice-card-sub {
+  color: rgba(168, 195, 255, 0.85);
+}
+.pill-auto.voice-card.is-selected .voice-card-sub {
+  color: rgba(186, 230, 253, 0.85);
+}
+.voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 7px;
+}
+.voice-dot.is-auto { background: #38bdf8; }
+.voice-dot.is-male { background: #818cf8; }
+.voice-dot.is-female { background: #f472b6; }
+.voice-note-id {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+@media (max-width: 560px) {
+  .voice-pill-scroll { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .voice-note-card {
   border: 1px solid var(--border);

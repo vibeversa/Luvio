@@ -31,10 +31,10 @@ const STAGE_IDS = PIPELINE_STAGES.map((s) => s.id);
    Each entry carries gender, style, description, and recommended use cases so
    the user can pick accurately across all 30 Gemini TTS voices + Auto mode. */
 let VOICE_OPTIONS = [
-  { id: "auto", label: "Auto (Multi-Speaker)", voice_name: "Auto", gender: "auto", style: "Smart Match", hint: "detects each speaker and assigns a distinct matching voice when 2+ people speak", description: "Detects each speaker automatically and assigns a distinct matching voice profile when 2 or more people speak.", recommended_for: "Interviews, podcasts, multi-speaker videos", is_auto: true, is_generic: true },
-  { id: "fa-narrator-01", label: "fa-narrator-01", voice_name: "Kore", gender: "auto", style: "Narrator Default", hint: "the default profile — warm and clear", description: "Default narrator profile — warm, clear, and adjusted to the detected speaker gender.", recommended_for: "Single-speaker narration & explainers", isDefault: true, is_default: true, is_generic: true },
-  { id: "fa-male-01", label: "fa-male-01", voice_name: "Charon", gender: "male", style: "Warm & Grounded", hint: "deep male narrator", description: "Default tuned Persian male narrator based on Charon — calm, clear, and articulate.", recommended_for: "Tech explainers, tutorials, narration" },
-  { id: "fa-female-01", label: "fa-female-01", voice_name: "Kore", gender: "female", style: "Calm & Soothing", hint: "warm female narrator", description: "Default tuned Persian female narrator based on Kore — calm, clear, and reassuring.", recommended_for: "Education, narration, calm explainers" },
+  { id: "auto", label: "Auto Match", voice_name: "Auto", gender: "auto", style: "Multi-speaker", hint: "detects each speaker and assigns a distinct matching voice when 2+ people speak", description: "Detects each speaker automatically and assigns a distinct matching voice profile when 2 or more people speak.", recommended_for: "Interviews, podcasts, multi-speaker videos", is_auto: true, is_generic: true },
+  { id: "fa-narrator-01", label: "Default Narrator", voice_name: "Kore", gender: "auto", style: "Auto gender", hint: "the default profile — warm and clear", description: "Default narrator profile — warm, clear, and adjusted to the detected speaker gender.", recommended_for: "Single-speaker narration & explainers", isDefault: true, is_default: true, is_generic: true },
+  { id: "fa-male-01", label: "Male Narrator", voice_name: "Charon", gender: "male", style: "Charon · Warm", hint: "calm, clear Persian male narrator", description: "Tuned Persian male narrator based on Charon — calm, clear, and grounded.", recommended_for: "Tech explainers, tutorials, narration" },
+  { id: "fa-female-01", label: "Female Narrator", voice_name: "Kore", gender: "female", style: "Kore · Calm", hint: "calm, soothing Persian female narrator", description: "Tuned Persian female narrator based on Kore — calm, soothing, and articulate.", recommended_for: "Education, narration, calm explainers" },
   { id: "charon", label: "Charon", voice_name: "Charon", gender: "male", style: "Informative", description: "Authoritative, calm, and informative male voice with steady pacing.", recommended_for: "Tech reviews, documentaries, explainers" },
   { id: "puck", label: "Puck", voice_name: "Puck", gender: "male", style: "Upbeat", description: "Friendly, lively, and expressive conversational male voice.", recommended_for: "Comedy, vlogs, casual tutorials" },
   { id: "fenrir", label: "Fenrir", voice_name: "Fenrir", gender: "male", style: "Excitable", description: "Deep, bold, and energetic male voice with strong presence.", recommended_for: "Documentaries, trailers, storytelling" },
@@ -113,6 +113,7 @@ function renderVoiceDetailHtml(voiceId) {
       `<strong>${escapeHtml(v.label)}</strong>` +
       `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(v.gender))}</span>` +
       (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
+      (v.id !== v.label.toLowerCase() ? `<code class="voice-note-id">${escapeHtml(v.id)}</code>` : "") +
     `</div>` +
     `<div class="voice-note-desc">${escapeHtml(desc)}</div>` +
     (bestFor || autoNote ? `<div class="voice-note-foot">${bestFor}${autoNote}</div>` : "")
@@ -434,19 +435,46 @@ function buildLanguageSelects() {
 }
 
 function voicePillHtml(v) {
-  const badge = v.style ? `<span class="pill-sub">${escapeHtml(v.style)}</span>` : "";
-  const cls = v.is_auto || v.id === "auto" ? "pill pill-auto" : "pill";
-  const title = `${v.label}${v.gender ? " (" + voiceGenderLabel(v.gender) + ")" : ""} — ${v.description || v.hint || ""}`;
-  return `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(v.gender || "auto")}" title="${escapeHtml(title)}">${escapeHtml(v.label)}${badge}</button>`;
+  const g = v.gender || "auto";
+  const dotCls = g === "male" ? "is-male" : g === "female" ? "is-female" : "is-auto";
+  const cls = v.is_auto || v.id === "auto" ? "pill voice-card pill-auto" : "pill voice-card";
+  const title = `${v.label} (${voiceGenderLabel(g)}${v.style ? " · " + v.style : ""}) — ${v.description || v.hint || ""}`;
+  return (
+    `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(g)}" title="${escapeHtml(title)}">` +
+      `<span class="voice-card-top">` +
+        `<span class="voice-card-name">${escapeHtml(v.label)}</span>` +
+        `<span class="voice-dot ${dotCls}" aria-hidden="true"></span>` +
+      `</span>` +
+      `<span class="voice-card-sub">${escapeHtml(v.style || voiceGenderLabel(g))}</span>` +
+    `</button>`
+  );
+}
+
+function updateVoiceFilterCounts() {
+  const total = VOICE_OPTIONS.length;
+  const autoCount = VOICE_OPTIONS.filter((v) => (v.gender || "auto") === "auto").length;
+  const maleCount = VOICE_OPTIONS.filter((v) => v.gender === "male").length;
+  const femaleCount = VOICE_OPTIONS.filter((v) => v.gender === "female").length;
+  const labels = {
+    all: `All (${total})`,
+    auto: `Auto (${autoCount})`,
+    male: `Male (${maleCount})`,
+    female: `Female (${femaleCount})`,
+  };
+  document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
+    const key = b.dataset.voiceFilter;
+    if (labels[key]) b.textContent = labels[key];
+  });
 }
 
 function applyVoiceFilter() {
+  updateVoiceFilterCounts();
   document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
     b.classList.toggle("is-active", b.dataset.voiceFilter === voiceFilter);
   });
   document.querySelectorAll("#voice-pills .pill").forEach((p) => {
     const g = p.dataset.gender || "auto";
-    const show = voiceFilter === "all" || g === voiceFilter || (voiceFilter === "auto" && p.dataset.voice === "auto");
+    const show = voiceFilter === "all" || g === voiceFilter;
     p.hidden = !show;
   });
 }
