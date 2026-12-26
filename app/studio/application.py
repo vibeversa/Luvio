@@ -55,7 +55,7 @@ from app.orchestration.runner import (
     save_project,
 )
 from app.util.process_manager import CancellationToken, SubprocessManager
-from app.voice import is_generic_voice_request
+from app.voice import get_voice_catalog, is_generic_voice_request
 
 logger = logging.getLogger("app.studio.application")
 
@@ -852,6 +852,10 @@ class StudioApplication:
             "system": {"log_level": cfg.log_level},
             "editable_fields": sorted(SETTABLE_FIELDS.keys()),
         }
+
+    def list_voices(self) -> list[dict[str, Any]]:
+        """Return available voice profiles with metadata and descriptions."""
+        return get_voice_catalog()
 
     def update_settings(self, updates: Mapping[str, Any]) -> dict[str, Any]:
         """Validate, persist to .env, and apply a partial configuration update.

@@ -39,6 +39,7 @@ StageFn = Callable[[Path], Awaitable[None]]
 
 from app.voice import (
     detect_speaker_voice,
+    detect_speaker_voices,
 )
 from app.voice import (
     resolve_voice as _voice_resolve,
@@ -394,7 +395,7 @@ async def run_studio_job(
         words_to_segments,
     )
     from app.translation.service import save_translation
-    from app.tts.chunking import plan_chunks
+    from app.tts.chunking import plan_chunks, speaker_voice_map_for_project
     from app.tts.service import chunk_filename
     from app.util.async_subprocess import run_blocking
 
@@ -542,22 +543,60 @@ async def run_studio_job(
             vcontext.recommended_voice,
         )
 
-        # If voice is auto-detected or generic narrator, adopt context-matched profile
+        # If voice is auto-detected or generic narrator, match per-speaker voices
+        # when 2+ speakers appear in the video; otherwise adopt context-matched profile.
         detected_vibe = getattr(ctx.voice, "vibe", None)
-        if not is_voice_pinned(ctx):
-            ctx.voice = vcontext.to_voice_profile(
-                profile_id=f"ctx-{vcontext.category}",
-                speaker_vibe=detected_vibe,
-            )
-            logger.info(
-                "Context-tailored voice adopted: %s (name=%s, vibe=%s)",
-                ctx.voice.id,
-                ctx.voice.voice_name,
-                ctx.voice.vibe,
-            )
-
+        unique_speakers = {s.speaker_id for s in segments if s.speaker_id}
         manifest_now = v2manifest.load_manifest(job_dir)
-        manifest_now.models["voice"] = ctx.voice.voice_name
+        if not is_voice_pinned(ctx):
+            if len(unique_speakers) >= 2:
+                try:
+                    speaker_voices = detect_speaker_voices(
+                        job_dir / "source" / "audio.wav",
+                        segments,
+                        api_key=ctx.key_pool or ctx.api_key,
+                        target_language=ctx.target_language,
+                    )
+                except Exception as exc:
+                    logger.warning("Multi-speaker voice detection failed (%s); falling back to single voice", exc)
+                    speaker_voices = {}
+                if len(speaker_voices) >= 2:
+                    ctx.project.speaker_voices = speaker_voices
+                    save_project(job_dir, ctx.project)
+                    first_profile = next(iter(speaker_voices.values()))
+                    ctx.voice = first_profile
+                    assigned_names = {spk: vp.voice_name for spk, vp in speaker_voices.items()}
+                    manifest_now.models["speaker_voices"] = assigned_names
+                    manifest_now.models["voice"] = "Auto (" + ", ".join(assigned_names.values()) + ")"
+                    logger.info("Multi-speaker voices assigned: %s", assigned_names)
+                else:
+                    ctx.voice = vcontext.to_voice_profile(
+                        profile_id=f"ctx-{vcontext.category}",
+                        speaker_vibe=detected_vibe,
+                    )
+                    manifest_now.models["voice"] = ctx.voice.voice_name
+            else:
+                ctx.project.speaker_voices = {}
+                save_project(job_dir, ctx.project)
+                ctx.voice = vcontext.to_voice_profile(
+                    profile_id=f"ctx-{vcontext.category}",
+                    speaker_vibe=detected_vibe,
+                )
+                manifest_now.models["voice"] = ctx.voice.voice_name
+                manifest_now.models.pop("speaker_voices", None)
+                logger.info(
+                    "Context-tailored voice adopted: %s (name=%s, vibe=%s)",
+                    ctx.voice.id,
+                    ctx.voice.voice_name,
+                    ctx.voice.vibe,
+                )
+        else:
+            if ctx.project.speaker_voices:
+                ctx.project.speaker_voices = {}
+                save_project(job_dir, ctx.project)
+            manifest_now.models["voice"] = ctx.voice.voice_name
+            manifest_now.models.pop("speaker_voices", None)
+
         manifest_now.models["context"] = vcontext.category
         if ctx.voice.vibe:
             manifest_now.models["speaker_vibe"] = ctx.voice.vibe
@@ -626,7 +665,8 @@ async def run_studio_job(
                     by_id[sid].status = SegmentStatus.SYNTHESIZED
         save_project(job_dir, ctx.project)
 
-        chunks = plan_chunks(ctx.project.segments)
+        sv_map = speaker_voice_map_for_project(ctx.project)
+        chunks = plan_chunks(ctx.project.segments, speaker_voice_map=sv_map)
         expected = {c.chunk_id: tts_dir / chunk_filename(c.chunk_id) for c in chunks}
         missing = [cid for cid, wav in expected.items() if not wav.is_file() or wav.stat().st_size <= 44]
         if missing:
@@ -639,7 +679,10 @@ async def run_studio_job(
         from app.errors import AlignmentQualityError
 
         assert ctx.project is not None
-        chunks = plan_chunks(ctx.project.segments)
+        chunks = plan_chunks(
+            ctx.project.segments,
+            speaker_voice_map=speaker_voice_map_for_project(ctx.project),
+        )
         chunk_paths = [job_dir / "tts" / chunk_filename(c.chunk_id) for c in chunks]
         combined = segment_audio.concat_wavs(chunk_paths, job_dir / "alignment" / "combined.wav")
         target_tr_file = job_dir / "alignment" / "target-transcript.json"

@@ -571,9 +571,17 @@
       </div>
 
       <div class="field">
-        <span class="label">Voice Profile</span>
-        <div class="pill-group" id="voice-pills" role="group" aria-label="Voice profile"></div>
-        <span class="field-hint" id="voice-hint">Loading the configured default voice…</span>
+        <div class="voice-picker-head">
+          <span class="label">Voice Profile</span>
+          <div class="voice-filter-bar" id="voice-filter-bar" role="group" aria-label="Filter voices">
+            <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+          </div>
+        </div>
+        <div class="pill-group voice-pill-scroll" id="voice-pills" role="group" aria-label="Voice profile"></div>
+        <div class="voice-note-card" id="voice-hint">Loading the configured default voice…</div>
       </div>
 
       <details id="advanced-details">

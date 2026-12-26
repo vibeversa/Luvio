@@ -303,6 +303,15 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         # API routes
+        if path == "/api/voices":
+            try:
+                voices = self.studio_app.list_voices()
+                self._send_json({"voices": voices})
+            except Exception as exc:
+                logger.exception("Error listing voices: %s", exc)
+                self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if path == "/api/jobs":
             try:
                 jobs = self.studio_app.list_jobs()

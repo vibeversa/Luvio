@@ -27,35 +27,96 @@ const PIPELINE_STAGES = [
 
 const STAGE_IDS = PIPELINE_STAGES.map((s) => s.id);
 
-/* Voice profiles from app/voice.py. Each `hint` describes *itself* only — the
-   caption under the pills is built from the selected entry, so a hint that
-   named a different voice would contradict the highlighted pill. */
-const VOICE_OPTIONS = [
-  { id: "fa-narrator-01", label: "fa-narrator-01", hint: "the default profile — warm and clear", isDefault: true },
-  { id: "fa-male-01", label: "fa-male-01", hint: "deep male narrator" },
-  { id: "fa-female-01", label: "fa-female-01", hint: "warm female narrator" },
-  { id: "charon", label: "charon", hint: "authoritative male, calm" },
-  { id: "puck", label: "puck", hint: "expressive male, lively" },
-  { id: "fenrir", label: "fenrir", hint: "deep male, documentary" },
-  { id: "kore", label: "kore", hint: "smooth female, soothing" },
-  { id: "aoede", label: "aoede", hint: "bright female, clear" },
+/* Voice profiles mirrored from app/voice.py (refreshed live from /api/voices).
+   Each entry carries gender, style, description, and recommended use cases so
+   the user can pick accurately across all 30 Gemini TTS voices + Auto mode. */
+let VOICE_OPTIONS = [
+  { id: "auto", label: "Auto (Multi-Speaker)", voice_name: "Auto", gender: "auto", style: "Smart Match", hint: "detects each speaker and assigns a distinct matching voice when 2+ people speak", description: "Detects each speaker automatically and assigns a distinct matching voice profile when 2 or more people speak.", recommended_for: "Interviews, podcasts, multi-speaker videos", is_auto: true, is_generic: true },
+  { id: "fa-narrator-01", label: "fa-narrator-01", voice_name: "Kore", gender: "auto", style: "Narrator Default", hint: "the default profile — warm and clear", description: "Default narrator profile — warm, clear, and adjusted to the detected speaker gender.", recommended_for: "Single-speaker narration & explainers", isDefault: true, is_default: true, is_generic: true },
+  { id: "fa-male-01", label: "fa-male-01", voice_name: "Charon", gender: "male", style: "Warm & Grounded", hint: "deep male narrator", description: "Default tuned Persian male narrator based on Charon — calm, clear, and articulate.", recommended_for: "Tech explainers, tutorials, narration" },
+  { id: "fa-female-01", label: "fa-female-01", voice_name: "Kore", gender: "female", style: "Calm & Soothing", hint: "warm female narrator", description: "Default tuned Persian female narrator based on Kore — calm, clear, and reassuring.", recommended_for: "Education, narration, calm explainers" },
+  { id: "charon", label: "Charon", voice_name: "Charon", gender: "male", style: "Informative", description: "Authoritative, calm, and informative male voice with steady pacing.", recommended_for: "Tech reviews, documentaries, explainers" },
+  { id: "puck", label: "Puck", voice_name: "Puck", gender: "male", style: "Upbeat", description: "Friendly, lively, and expressive conversational male voice.", recommended_for: "Comedy, vlogs, casual tutorials" },
+  { id: "fenrir", label: "Fenrir", voice_name: "Fenrir", gender: "male", style: "Excitable", description: "Deep, bold, and energetic male voice with strong presence.", recommended_for: "Documentaries, trailers, storytelling" },
+  { id: "orus", label: "Orus", voice_name: "Orus", gender: "male", style: "Firm", description: "Firm, confident, and composed male voice with crisp articulation.", recommended_for: "Courses, business, technical guides" },
+  { id: "enceladus", label: "Enceladus", voice_name: "Enceladus", gender: "male", style: "Breathy", description: "Soft, breathy, and intimate male voice with gentle delivery.", recommended_for: "Calm stories, reflective narration" },
+  { id: "iapetus", label: "Iapetus", voice_name: "Iapetus", gender: "male", style: "Clear", description: "Clear, direct, and balanced male voice that cuts through cleanly.", recommended_for: "News, explainers, product demos" },
+  { id: "umbriel", label: "Umbriel", voice_name: "Umbriel", gender: "male", style: "Easy-going", description: "Relaxed, easy-going, and natural male voice for everyday speech.", recommended_for: "Podcasts, interviews, vlogs" },
+  { id: "algieba", label: "Algieba", voice_name: "Algieba", gender: "male", style: "Smooth", description: "Smooth, polished, and velvety male voice with effortless flow.", recommended_for: "Audiobooks, essays, narration" },
+  { id: "algenib", label: "Algenib", voice_name: "Algenib", gender: "male", style: "Gravelly", description: "Textured, gravelly, and mature male voice with distinct character.", recommended_for: "Character dialogue, dramatic narration" },
+  { id: "rasalgethi", label: "Rasalgethi", voice_name: "Rasalgethi", gender: "male", style: "Informative", description: "Measured, informative, and articulate male voice for complex topics.", recommended_for: "Science, lectures, deep dives" },
+  { id: "alnilam", label: "Alnilam", voice_name: "Alnilam", gender: "male", style: "Firm", description: "Steady, firm, and decisive male voice with clear authority.", recommended_for: "Announcements, briefings, tutorials" },
+  { id: "schedar", label: "Schedar", voice_name: "Schedar", gender: "male", style: "Even", description: "Even-toned, neutral, and dependable male voice without heavy inflection.", recommended_for: "Documentation, e-learning, neutral dubs" },
+  { id: "achird", label: "Achird", voice_name: "Achird", gender: "male", style: "Friendly", description: "Warm, approachable, and friendly male voice.", recommended_for: "How-to videos, community content" },
+  { id: "zubenelgenubi", label: "Zubenelgenubi", voice_name: "Zubenelgenubi", gender: "male", style: "Casual", description: "Laid-back, casual, and conversational male voice.", recommended_for: "Reaction videos, informal chats" },
+  { id: "sadachbia", label: "Sadachbia", voice_name: "Sadachbia", gender: "male", style: "Lively", description: "Lively, animated, and engaging male voice with crisp energy.", recommended_for: "Entertainment, gaming, upbeat explainers" },
+  { id: "sadaltager", label: "Sadaltager", voice_name: "Sadaltager", gender: "male", style: "Knowledgeable", description: "Thoughtful, knowledgeable, and reassuring male educator voice.", recommended_for: "Courses, analysis, mentorship" },
+  { id: "kore", label: "Kore", voice_name: "Kore", gender: "female", style: "Firm", description: "Firm, smooth, and soothing female voice with natural warmth.", recommended_for: "Courses, narration, calm explainers" },
+  { id: "aoede", label: "Aoede", voice_name: "Aoede", gender: "female", style: "Breezy", description: "Bright, breezy, and articulate female voice with natural clarity.", recommended_for: "Lifestyle, tech reviews, vlogs" },
+  { id: "zephyr", label: "Zephyr", voice_name: "Zephyr", gender: "female", style: "Bright", description: "Bright, light, and energetic female voice.", recommended_for: "Intros, marketing, upbeat tutorials" },
+  { id: "leda", label: "Leda", voice_name: "Leda", gender: "female", style: "Youthful", description: "Youthful, fresh, and lively female voice.", recommended_for: "Stories, social shorts, dialogue" },
+  { id: "callirrhoe", label: "Callirrhoe", voice_name: "Callirrhoe", gender: "female", style: "Easy-going", description: "Relaxed, easy-going, and natural female voice.", recommended_for: "Podcasts, interviews, casual explainers" },
+  { id: "autonoe", label: "Autonoe", voice_name: "Autonoe", gender: "female", style: "Bright", description: "Crisp, bright, and confident female voice with clear diction.", recommended_for: "Presentations, demos, tutorials" },
+  { id: "despina", label: "Despina", voice_name: "Despina", gender: "female", style: "Smooth", description: "Smooth, gentle, and pleasant female voice with calm rhythm.", recommended_for: "Audiobooks, essays, storytelling" },
+  { id: "erinome", label: "Erinome", voice_name: "Erinome", gender: "female", style: "Clear", description: "Clear, focused, and poised female voice.", recommended_for: "E-learning, news, technical topics" },
+  { id: "laomedeia", label: "Laomedeia", voice_name: "Laomedeia", gender: "female", style: "Upbeat", description: "Upbeat, cheerful, and expressive female voice.", recommended_for: "Entertainment, comedy, shorts" },
+  { id: "achernar", label: "Achernar", voice_name: "Achernar", gender: "female", style: "Soft", description: "Soft, delicate, and soothing female voice.", recommended_for: "Calm narration, stories, wellness" },
+  { id: "gacrux", label: "Gacrux", voice_name: "Gacrux", gender: "female", style: "Mature", description: "Mature, dignified, and steady female voice with gravitas.", recommended_for: "Documentaries, history, commentary" },
+  { id: "pulcherrima", label: "Pulcherrima", voice_name: "Pulcherrima", gender: "female", style: "Forward", description: "Direct, forward, and expressive female voice.", recommended_for: "Talk shows, interviews, lively dialogue" },
+  { id: "vindemiatrix", label: "Vindemiatrix", voice_name: "Vindemiatrix", gender: "female", style: "Gentle", description: "Gentle, empathetic, and calm female voice.", recommended_for: "Guided videos, warm narration" },
+  { id: "sulafat", label: "Sulafat", voice_name: "Sulafat", gender: "female", style: "Warm", description: "Warm, rich, and welcoming female voice.", recommended_for: "Hosts, explainers, storytelling" },
 ];
+
+let voiceFilter = "all";
 
 /** Mirrors GENERIC_VOICE_REQUESTS in app/voice.py: requests that carry no
     specific voice choice, so the pipeline may resolve them from the detected
-    speaker gender. Anything else is used exactly as selected. */
+    speaker gender (or per-speaker detection in auto mode). */
 const GENERIC_VOICE_REQUESTS = new Set([
   "", "auto", "default", "narrator", "fa-narrator-01", "male", "female",
 ]);
+
+function voiceGenderLabel(gender) {
+  if (gender === "male") return "Male";
+  if (gender === "female") return "Female";
+  return "Auto";
+}
 
 /** The one place the voice caption is produced — always from the live selection. */
 function voiceCaption(voiceId) {
   const v = VOICE_OPTIONS.find((o) => o.id === voiceId);
   if (!v) return "";
+  const desc = v.description || v.hint || "";
+  if (v.is_auto || v.id === "auto") {
+    return `${v.label} — ${desc} Best for: ${v.recommended_for || "multi-speaker videos"}.`;
+  }
   const suffix = GENERIC_VOICE_REQUESTS.has(v.id)
     ? " Adjusted to the detected speaker gender."
     : "";
-  return `${v.label} — ${v.hint}.${suffix}`;
+  const bestFor = v.recommended_for ? ` Best for: ${v.recommended_for}.` : "";
+  return `${v.label} (${voiceGenderLabel(v.gender)}${v.style ? " · " + v.style : ""}) — ${desc}${bestFor}${suffix}`;
+}
+
+function renderVoiceDetailHtml(voiceId) {
+  const v = VOICE_OPTIONS.find((o) => o.id === voiceId);
+  if (!v) return "";
+  const desc = v.description || v.hint || "";
+  const badgeClass = v.gender === "male" ? "is-male" : v.gender === "female" ? "is-female" : "is-auto";
+  const bestFor = v.recommended_for
+    ? `<span class="voice-note-meta">Best for: ${escapeHtml(v.recommended_for)}</span>`
+    : "";
+  const autoNote = v.is_auto || v.id === "auto"
+    ? `<span class="voice-note-auto">Multi-speaker aware: each detected character gets a distinct voice profile.</span>`
+    : "";
+  return (
+    `<div class="voice-note-head">` +
+      `<strong>${escapeHtml(v.label)}</strong>` +
+      `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(v.gender))}</span>` +
+      (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
+    `</div>` +
+    `<div class="voice-note-desc">${escapeHtml(desc)}</div>` +
+    (bestFor || autoNote ? `<div class="voice-note-foot">${bestFor}${autoNote}</div>` : "")
+  );
 }
 
 const LANGUAGE_OPTIONS = [
@@ -372,19 +433,54 @@ function buildLanguageSelects() {
   }
 }
 
-function buildVoicePills() {
-  $("voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
-    `<button type="button" class="pill" data-voice="${v.id}" data-hint="${escapeHtml(v.hint)}">${escapeHtml(v.label)}</button>`
-  ).join("");
-  $("cfg-voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
-    `<button type="button" class="pill" data-voice="${v.id}">${escapeHtml(v.label)}</button>`
-  ).join("");
-  $("rerun-voice-pills").innerHTML = VOICE_OPTIONS.map((v) =>
-    `<button type="button" class="pill" data-voice="${v.id}">${escapeHtml(v.label)}</button>`
-  ).join("");
-  document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
-    p.addEventListener("click", () => selectRerunVoice(p.dataset.voice));
+function voicePillHtml(v) {
+  const badge = v.style ? `<span class="pill-sub">${escapeHtml(v.style)}</span>` : "";
+  const cls = v.is_auto || v.id === "auto" ? "pill pill-auto" : "pill";
+  const title = `${v.label}${v.gender ? " (" + voiceGenderLabel(v.gender) + ")" : ""} — ${v.description || v.hint || ""}`;
+  return `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(v.gender || "auto")}" title="${escapeHtml(title)}">${escapeHtml(v.label)}${badge}</button>`;
+}
+
+function applyVoiceFilter() {
+  document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.voiceFilter === voiceFilter);
   });
+  document.querySelectorAll("#voice-pills .pill").forEach((p) => {
+    const g = p.dataset.gender || "auto";
+    const show = voiceFilter === "all" || g === voiceFilter || (voiceFilter === "auto" && p.dataset.voice === "auto");
+    p.hidden = !show;
+  });
+}
+
+function buildVoicePills() {
+  const pillsHtml = VOICE_OPTIONS.map(voicePillHtml).join("");
+  const vp = $("voice-pills");
+  if (vp) vp.innerHTML = pillsHtml;
+  const cvp = $("cfg-voice-pills");
+  if (cvp) cvp.innerHTML = pillsHtml;
+  const rvp = $("rerun-voice-pills");
+  if (rvp) {
+    rvp.innerHTML = pillsHtml;
+    rvp.querySelectorAll(".pill").forEach((p) => {
+      p.addEventListener("click", () => selectRerunVoice(p.dataset.voice));
+    });
+  }
+  applyVoiceFilter();
+  selectVoice(selectedVoice);
+  selectRerunVoice(rerunVoice);
+}
+
+async function loadVoicesCatalog() {
+  try {
+    const res = await fetch("/api/voices");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.voices) && data.voices.length > 0) {
+      VOICE_OPTIONS = data.voices;
+      buildVoicePills();
+    }
+  } catch (_err) {
+    // Keep built-in fallback catalog
+  }
 }
 
 function selectVoice(voiceId) {
@@ -394,8 +490,9 @@ function selectVoice(voiceId) {
   });
   // Derive the caption from the same lookup that highlights the pill, so the two
   // can never describe different voices.
-  $("voice-hint").textContent = voiceCaption(voiceId);
-  const sel = $("voice-pills").querySelector("input, select");
+  const hintEl = $("voice-hint");
+  if (hintEl) hintEl.innerHTML = renderVoiceDetailHtml(voiceId) || voiceCaption(voiceId);
+  const sel = $("voice-pills") && $("voice-pills").querySelector("input, select");
   if (sel) sel.value = voiceId;
 }
 
@@ -418,7 +515,7 @@ function initVisualizers() {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
           const v = entry.target;
-          if (v.dataset.src && !v.src) {
+          if (v.dataset.src && !v.getAttribute("src")) {
             v.src = v.dataset.src;
             thumbObserver.unobserve(v);
           }
@@ -489,6 +586,16 @@ function bindEvents() {
     const pill = e.target.closest(".pill");
     if (pill) selectVoice(pill.dataset.voice);
   });
+  const filterBar = $("voice-filter-bar");
+  if (filterBar) {
+    filterBar.addEventListener("click", (e) => {
+      const btn = e.target.closest(".voice-filter-btn");
+      if (!btn) return;
+      voiceFilter = btn.dataset.voiceFilter || "all";
+      applyVoiceFilter();
+    });
+  }
+  loadVoicesCatalog();
   $("input-path").addEventListener("change", (e) => {
     if (e.target.value.trim()) inspectMedia(e.target.value.trim());
   });
@@ -1226,8 +1333,8 @@ function renderThumb(job) {
   if (!hasFinal) {
     return `<div class="job-thumb">${icon(ICONS.film)}</div>`;
   }
-  const src = `/media/${encodeURIComponent(job.job_id)}/final`;
-  const video = `<video muted playsinline preload="metadata" data-src="${src}" src="" aria-hidden="true"></video>`;
+  const src = `/media/${encodeURIComponent(job.job_id)}/final#t=0.1`;
+  const video = `<video muted playsinline preload="metadata" data-src="${src}" aria-hidden="true"></video>`;
   const glyph = `<span class="play-glyph">${icon(ICONS.film)}</span>`;
   return `<div class="job-thumb is-live">${glyph}${video}</div>`;
 }

@@ -181,6 +181,7 @@ class DubbingProject:
     tts_model: str = "gemini-3.1-flash-tts-preview"
     transcribe_model: str = "gemini-3.5-transcribe"
     pipeline_version: str = PIPELINE_VERSION
+    speaker_voices: dict[str, VoiceProfile] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.project_id:
@@ -217,7 +218,7 @@ class DubbingProject:
         return max(s.end_ms for s in self.segments)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "project_id": self.project_id,
             "source_media": self.source_media,
             "source_language": self.source_language,
@@ -228,10 +229,19 @@ class DubbingProject:
             "pipeline_version": self.pipeline_version,
             "segments": [s.to_dict() for s in self.segments],
         }
+        if self.speaker_voices:
+            data["speaker_voices"] = {spk: vp.to_dict() for spk, vp in self.speaker_voices.items()}
+        return data
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> DubbingProject:
         models = data.get("models_used", {}) if isinstance(data, dict) else {}
+        raw_sv = data.get("speaker_voices") or {}
+        speaker_voices: dict[str, VoiceProfile] = {}
+        if isinstance(raw_sv, dict):
+            for spk, vp in raw_sv.items():
+                if isinstance(vp, dict):
+                    speaker_voices[str(spk)] = VoiceProfile.from_dict(vp)
         return DubbingProject(
             project_id=str(data["project_id"]),
             source_media=str(data.get("source_media", "")),
@@ -242,6 +252,7 @@ class DubbingProject:
             tts_model=str(data.get("tts_model", models.get("tts", "gemini-3.1-flash-tts-preview"))),
             transcribe_model=str(data.get("transcribe_model", models.get("transcribe", "gemini-3.5-transcribe"))),
             pipeline_version=str(data.get("pipeline_version", PIPELINE_VERSION)),
+            speaker_voices=speaker_voices,
         )
 
 

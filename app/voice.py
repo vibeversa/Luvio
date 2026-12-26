@@ -31,6 +31,8 @@ MODEL_ID = "gemini-3.1-flash-tts-preview"
 # Voice Profiles Registry
 VOICE_PROFILES: dict[str, VoiceProfile] = {
     # Defaults
+    "auto": DEFAULT_FEMALE_VOICE_PROFILE,
+    "default": DEFAULT_FEMALE_VOICE_PROFILE,
     "fa-male-01": DEFAULT_MALE_VOICE_PROFILE,
     "male": DEFAULT_MALE_VOICE_PROFILE,
     "fa-narrator-male": DEFAULT_MALE_VOICE_PROFILE,
@@ -119,16 +121,411 @@ VOICE_PROFILES: dict[str, VoiceProfile] = {
     ),
 }
 
-GEMINI_PREBUILT_VOICES = {
+GEMINI_PREBUILT_VOICES: dict[str, tuple[str, str]] = {
     "charon": ("Charon", "male"),
     "puck": ("Puck", "male"),
     "fenrir": ("Fenrir", "male"),
     "orus": ("Orus", "male"),
+    "enceladus": ("Enceladus", "male"),
+    "iapetus": ("Iapetus", "male"),
+    "umbriel": ("Umbriel", "male"),
+    "algieba": ("Algieba", "male"),
+    "algenib": ("Algenib", "male"),
+    "rasalgethi": ("Rasalgethi", "male"),
+    "alnilam": ("Alnilam", "male"),
+    "schedar": ("Schedar", "male"),
+    "achird": ("Achird", "male"),
+    "zubenelgenubi": ("Zubenelgenubi", "male"),
+    "sadachbia": ("Sadachbia", "male"),
+    "sadaltager": ("Sadaltager", "male"),
     "kore": ("Kore", "female"),
     "aoede": ("Aoede", "female"),
     "zephyr": ("Zephyr", "female"),
     "leda": ("Leda", "female"),
+    "callirrhoe": ("Callirrhoe", "female"),
+    "autonoe": ("Autonoe", "female"),
+    "despina": ("Despina", "female"),
+    "erinome": ("Erinome", "female"),
+    "laomedeia": ("Laomedeia", "female"),
+    "achernar": ("Achernar", "female"),
+    "gacrux": ("Gacrux", "female"),
+    "pulcherrima": ("Pulcherrima", "female"),
+    "vindemiatrix": ("Vindemiatrix", "female"),
+    "sulafat": ("Sulafat", "female"),
 }
+
+# Ordered preference pools when assigning distinct voices to multiple speakers
+MULTI_SPEAKER_MALE_POOL: tuple[str, ...] = (
+    "Charon",
+    "Puck",
+    "Fenrir",
+    "Orus",
+    "Iapetus",
+    "Algieba",
+    "Achird",
+    "Schedar",
+    "Rasalgethi",
+    "Sadaltager",
+    "Alnilam",
+    "Enceladus",
+    "Umbriel",
+    "Algenib",
+    "Zubenelgenubi",
+    "Sadachbia",
+)
+MULTI_SPEAKER_FEMALE_POOL: tuple[str, ...] = (
+    "Kore",
+    "Aoede",
+    "Zephyr",
+    "Leda",
+    "Callirrhoe",
+    "Autonoe",
+    "Despina",
+    "Erinome",
+    "Laomedeia",
+    "Achernar",
+    "Gacrux",
+    "Pulcherrima",
+    "Vindemiatrix",
+    "Sulafat",
+)
+
+# Single-source-of-truth voice metadata served by /api/voices and used by UI.
+VOICE_CATALOG: tuple[dict[str, object], ...] = (
+    {
+        "id": "auto",
+        "label": "Auto (Multi-Speaker)",
+        "voice_name": "Auto",
+        "gender": "auto",
+        "style": "Smart Match",
+        "description": "Detects each speaker automatically and assigns a distinct matching voice profile when 2 or more people speak.",
+        "recommended_for": "Interviews, podcasts, multi-speaker videos",
+        "is_auto": True,
+        "is_default": False,
+        "is_generic": True,
+    },
+    {
+        "id": "fa-narrator-01",
+        "label": "fa-narrator-01",
+        "voice_name": "Kore",
+        "gender": "auto",
+        "style": "Narrator Default",
+        "description": "Default narrator profile — warm, clear, and adjusted to the detected speaker gender.",
+        "recommended_for": "Single-speaker narration & explainers",
+        "is_auto": False,
+        "is_default": True,
+        "is_generic": True,
+    },
+    {
+        "id": "fa-male-01",
+        "label": "fa-male-01",
+        "voice_name": "Charon",
+        "gender": "male",
+        "style": "Warm & Grounded",
+        "description": "Default tuned Persian male narrator based on Charon — calm, clear, and articulate.",
+        "recommended_for": "Tech explainers, tutorials, narration",
+        "is_auto": False,
+        "is_default": False,
+        "is_generic": False,
+    },
+    {
+        "id": "fa-female-01",
+        "label": "fa-female-01",
+        "voice_name": "Kore",
+        "gender": "female",
+        "style": "Calm & Soothing",
+        "description": "Default tuned Persian female narrator based on Kore — calm, clear, and reassuring.",
+        "recommended_for": "Education, narration, calm explainers",
+        "is_auto": False,
+        "is_default": False,
+        "is_generic": False,
+    },
+    # --- Male Gemini prebuilt voices ---
+    {
+        "id": "charon",
+        "label": "Charon",
+        "voice_name": "Charon",
+        "gender": "male",
+        "style": "Informative",
+        "description": "Authoritative, calm, and informative male voice with steady pacing.",
+        "recommended_for": "Tech reviews, documentaries, explainers",
+    },
+    {
+        "id": "puck",
+        "label": "Puck",
+        "voice_name": "Puck",
+        "gender": "male",
+        "style": "Upbeat",
+        "description": "Friendly, lively, and expressive conversational male voice.",
+        "recommended_for": "Comedy, vlogs, casual tutorials",
+    },
+    {
+        "id": "fenrir",
+        "label": "Fenrir",
+        "voice_name": "Fenrir",
+        "gender": "male",
+        "style": "Excitable",
+        "description": "Deep, bold, and energetic male voice with strong presence.",
+        "recommended_for": "Documentaries, trailers, storytelling",
+    },
+    {
+        "id": "orus",
+        "label": "Orus",
+        "voice_name": "Orus",
+        "gender": "male",
+        "style": "Firm",
+        "description": "Firm, confident, and composed male voice with crisp articulation.",
+        "recommended_for": "Courses, business, technical guides",
+    },
+    {
+        "id": "enceladus",
+        "label": "Enceladus",
+        "voice_name": "Enceladus",
+        "gender": "male",
+        "style": "Breathy",
+        "description": "Soft, breathy, and intimate male voice with gentle delivery.",
+        "recommended_for": "Calm stories, reflective narration",
+    },
+    {
+        "id": "iapetus",
+        "label": "Iapetus",
+        "voice_name": "Iapetus",
+        "gender": "male",
+        "style": "Clear",
+        "description": "Clear, direct, and balanced male voice that cuts through cleanly.",
+        "recommended_for": "News, explainers, product demos",
+    },
+    {
+        "id": "umbriel",
+        "label": "Umbriel",
+        "voice_name": "Umbriel",
+        "gender": "male",
+        "style": "Easy-going",
+        "description": "Relaxed, easy-going, and natural male voice for everyday speech.",
+        "recommended_for": "Podcasts, interviews, vlogs",
+    },
+    {
+        "id": "algieba",
+        "label": "Algieba",
+        "voice_name": "Algieba",
+        "gender": "male",
+        "style": "Smooth",
+        "description": "Smooth, polished, and velvety male voice with effortless flow.",
+        "recommended_for": "Audiobooks, essays, narration",
+    },
+    {
+        "id": "algenib",
+        "label": "Algenib",
+        "voice_name": "Algenib",
+        "gender": "male",
+        "style": "Gravelly",
+        "description": "Textured, gravelly, and mature male voice with distinct character.",
+        "recommended_for": "Character dialogue, dramatic narration",
+    },
+    {
+        "id": "rasalgethi",
+        "label": "Rasalgethi",
+        "voice_name": "Rasalgethi",
+        "gender": "male",
+        "style": "Informative",
+        "description": "Measured, informative, and articulate male voice for complex topics.",
+        "recommended_for": "Science, lectures, deep dives",
+    },
+    {
+        "id": "alnilam",
+        "label": "Alnilam",
+        "voice_name": "Alnilam",
+        "gender": "male",
+        "style": "Firm",
+        "description": "Steady, firm, and decisive male voice with clear authority.",
+        "recommended_for": "Announcements, briefings, tutorials",
+    },
+    {
+        "id": "schedar",
+        "label": "Schedar",
+        "voice_name": "Schedar",
+        "gender": "male",
+        "style": "Even",
+        "description": "Even-toned, neutral, and dependable male voice without heavy inflection.",
+        "recommended_for": "Documentation, e-learning, neutral dubs",
+    },
+    {
+        "id": "achird",
+        "label": "Achird",
+        "voice_name": "Achird",
+        "gender": "male",
+        "style": "Friendly",
+        "description": "Warm, approachable, and friendly male voice.",
+        "recommended_for": "How-to videos, community content",
+    },
+    {
+        "id": "zubenelgenubi",
+        "label": "Zubenelgenubi",
+        "voice_name": "Zubenelgenubi",
+        "gender": "male",
+        "style": "Casual",
+        "description": "Laid-back, casual, and conversational male voice.",
+        "recommended_for": "Reaction videos, informal chats",
+    },
+    {
+        "id": "sadachbia",
+        "label": "Sadachbia",
+        "voice_name": "Sadachbia",
+        "gender": "male",
+        "style": "Lively",
+        "description": "Lively, animated, and engaging male voice with crisp energy.",
+        "recommended_for": "Entertainment, gaming, upbeat explainers",
+    },
+    {
+        "id": "sadaltager",
+        "label": "Sadaltager",
+        "voice_name": "Sadaltager",
+        "gender": "male",
+        "style": "Knowledgeable",
+        "description": "Thoughtful, knowledgeable, and reassuring male educator voice.",
+        "recommended_for": "Courses, analysis, mentorship",
+    },
+    # --- Female Gemini prebuilt voices ---
+    {
+        "id": "kore",
+        "label": "Kore",
+        "voice_name": "Kore",
+        "gender": "female",
+        "style": "Firm",
+        "description": "Firm, smooth, and soothing female voice with natural warmth.",
+        "recommended_for": "Courses, narration, calm explainers",
+    },
+    {
+        "id": "aoede",
+        "label": "Aoede",
+        "voice_name": "Aoede",
+        "gender": "female",
+        "style": "Breezy",
+        "description": "Bright, breezy, and articulate female voice with natural clarity.",
+        "recommended_for": "Lifestyle, tech reviews, vlogs",
+    },
+    {
+        "id": "zephyr",
+        "label": "Zephyr",
+        "voice_name": "Zephyr",
+        "gender": "female",
+        "style": "Bright",
+        "description": "Bright, light, and energetic female voice.",
+        "recommended_for": "Intros, marketing, upbeat tutorials",
+    },
+    {
+        "id": "leda",
+        "label": "Leda",
+        "voice_name": "Leda",
+        "gender": "female",
+        "style": "Youthful",
+        "description": "Youthful, fresh, and lively female voice.",
+        "recommended_for": "Stories, social shorts, dialogue",
+    },
+    {
+        "id": "callirrhoe",
+        "label": "Callirrhoe",
+        "voice_name": "Callirrhoe",
+        "gender": "female",
+        "style": "Easy-going",
+        "description": "Relaxed, easy-going, and natural female voice.",
+        "recommended_for": "Podcasts, interviews, casual explainers",
+    },
+    {
+        "id": "autonoe",
+        "label": "Autonoe",
+        "voice_name": "Autonoe",
+        "gender": "female",
+        "style": "Bright",
+        "description": "Crisp, bright, and confident female voice with clear diction.",
+        "recommended_for": "Presentations, demos, tutorials",
+    },
+    {
+        "id": "despina",
+        "label": "Despina",
+        "voice_name": "Despina",
+        "gender": "female",
+        "style": "Smooth",
+        "description": "Smooth, gentle, and pleasant female voice with calm rhythm.",
+        "recommended_for": "Audiobooks, essays, storytelling",
+    },
+    {
+        "id": "erinome",
+        "label": "Erinome",
+        "voice_name": "Erinome",
+        "gender": "female",
+        "style": "Clear",
+        "description": "Clear, focused, and poised female voice.",
+        "recommended_for": "E-learning, news, technical topics",
+    },
+    {
+        "id": "laomedeia",
+        "label": "Laomedeia",
+        "voice_name": "Laomedeia",
+        "gender": "female",
+        "style": "Upbeat",
+        "description": "Upbeat, cheerful, and expressive female voice.",
+        "recommended_for": "Entertainment, comedy, shorts",
+    },
+    {
+        "id": "achernar",
+        "label": "Achernar",
+        "voice_name": "Achernar",
+        "gender": "female",
+        "style": "Soft",
+        "description": "Soft, delicate, and soothing female voice.",
+        "recommended_for": "Calm narration, stories, wellness",
+    },
+    {
+        "id": "gacrux",
+        "label": "Gacrux",
+        "voice_name": "Gacrux",
+        "gender": "female",
+        "style": "Mature",
+        "description": "Mature, dignified, and steady female voice with gravitas.",
+        "recommended_for": "Documentaries, history, commentary",
+    },
+    {
+        "id": "pulcherrima",
+        "label": "Pulcherrima",
+        "voice_name": "Pulcherrima",
+        "gender": "female",
+        "style": "Forward",
+        "description": "Direct, forward, and expressive female voice.",
+        "recommended_for": "Talk shows, interviews, lively dialogue",
+    },
+    {
+        "id": "vindemiatrix",
+        "label": "Vindemiatrix",
+        "voice_name": "Vindemiatrix",
+        "gender": "female",
+        "style": "Gentle",
+        "description": "Gentle, empathetic, and calm female voice.",
+        "recommended_for": "Guided videos, warm narration",
+    },
+    {
+        "id": "sulafat",
+        "label": "Sulafat",
+        "voice_name": "Sulafat",
+        "gender": "female",
+        "style": "Warm",
+        "description": "Warm, rich, and welcoming female voice.",
+        "recommended_for": "Hosts, explainers, storytelling",
+    },
+)
+
+
+def get_voice_catalog() -> list[dict[str, object]]:
+    """Return a copy of the voice catalog metadata for UI/API consumers."""
+    return [
+        {
+            "is_auto": False,
+            "is_default": False,
+            "is_generic": False,
+            **entry,
+        }
+        for entry in VOICE_CATALOG
+    ]
 
 
 # Request strings that carry no specific voice choice: the narrator default, the
@@ -479,3 +876,166 @@ def detect_speaker_voice(
                 "Maintain consistent speaker identity."
             ),
         )
+
+
+def _pick_distinct_voice(preferred: str, gender: str, used_voices: set[str]) -> str:
+    """Return `preferred` if unused, else the next unused voice of matching gender."""
+    if preferred and preferred.lower() not in {v.lower() for v in used_voices}:
+        return preferred
+    used_lower = {v.lower() for v in used_voices}
+    pool = MULTI_SPEAKER_FEMALE_POOL if gender == "female" else MULTI_SPEAKER_MALE_POOL
+    for candidate in pool:
+        if candidate.lower() not in used_lower:
+            return candidate
+    # Fallback across both pools if a video has more speakers than one gender pool
+    for candidate in (*MULTI_SPEAKER_MALE_POOL, *MULTI_SPEAKER_FEMALE_POOL):
+        if candidate.lower() not in used_lower:
+            return candidate
+    return preferred or ("Kore" if gender == "female" else "Charon")
+
+
+def extract_speaker_audio_snippet(
+    audio_path: Path,
+    segments: Sequence[object],
+    speaker_id: str,
+    out_path: Path,
+    *,
+    max_duration_s: float = 20.0,
+) -> Path | None:
+    """Concatenate up to `max_duration_s` of a speaker's segments into a mono WAV.
+
+    Prefers segments that do not overlap other speakers so pitch and gender
+    detection sees clean speech. Returns `None` if no frames could be extracted.
+    """
+    if not audio_path.exists():
+        return None
+    speaker_segs = [s for s in segments if getattr(s, "speaker_id", None) == speaker_id]
+    if not speaker_segs:
+        return None
+    other_segs = [s for s in segments if getattr(s, "speaker_id", None) != speaker_id]
+
+    def _overlaps_other(seg: object) -> bool:
+        s0 = int(getattr(seg, "start_ms", 0))
+        s1 = int(getattr(seg, "end_ms", 0))
+        for o in other_segs:
+            o0 = int(getattr(o, "start_ms", 0))
+            o1 = int(getattr(o, "end_ms", 0))
+            if s0 < o1 and o0 < s1:
+                return True
+        return False
+
+    clean_segs = [s for s in speaker_segs if not _overlaps_other(s)]
+    chosen = clean_segs if clean_segs else speaker_segs
+    # Sort longest first to give the detector richer speech windows
+    chosen = sorted(
+        chosen,
+        key=lambda s: int(getattr(s, "end_ms", 0)) - int(getattr(s, "start_ms", 0)),
+        reverse=True,
+    )
+
+    chunks: list[bytes] = []
+    with wave.open(str(audio_path), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        width = w.getsampwidth()
+        total_frames = w.getnframes()
+        max_frames = int(max_duration_s * rate)
+        collected = 0
+        for seg in chosen:
+            if collected >= max_frames:
+                break
+            start_frame = max(0, int(int(getattr(seg, "start_ms", 0)) * rate / 1000))
+            end_frame = min(total_frames, int(int(getattr(seg, "end_ms", 0)) * rate / 1000))
+            if end_frame <= start_frame:
+                continue
+            take = min(end_frame - start_frame, max_frames - collected)
+            w.setpos(start_frame)
+            chunks.append(w.readframes(take))
+            collected += take
+
+    if not chunks:
+        return None
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_path), "wb") as out_w:
+        out_w.setnchannels(channels)
+        out_w.setsampwidth(width)
+        out_w.setframerate(rate)
+        out_w.writeframes(b"".join(chunks))
+    return out_path
+
+
+def detect_speaker_voices(
+    audio_path: Path,
+    segments: Sequence[object],
+    *,
+    api_key: str | Sequence[str] | ApiKeyPool | None = None,
+    model: str = "gemini-3.5-flash",
+    target_language: str = "fa",
+    work_dir: Path | None = None,
+) -> dict[str, VoiceProfile]:
+    """Detect and assign distinct VoiceProfiles for each speaker in `segments`.
+
+    When 2 or more speakers are present, slices each speaker's audio windows,
+    detects characteristics via Gemini (with local F0 pitch fallback), and
+    guarantees no two speakers share the same prebuilt voice name.
+    """
+    import tempfile
+
+    seen_order: list[str] = []
+    for seg in segments:
+        spk = str(getattr(seg, "speaker_id", "") or "spk_1")
+        if spk not in seen_order:
+            seen_order.append(spk)
+
+    if not seen_order:
+        return {}
+
+    if len(seen_order) == 1:
+        profile = detect_speaker_voice(
+            audio_path, api_key=api_key, model=model, target_language=target_language
+        )
+        return {seen_order[0]: profile}
+
+    assigned: dict[str, VoiceProfile] = {}
+    used_voices: set[str] = set()
+
+    with tempfile.TemporaryDirectory(prefix="luvio-speakers-") as tmp:
+        snippet_dir = work_dir or Path(tmp)
+        for spk in seen_order:
+            snippet_path = snippet_dir / f"speaker-{spk}.wav"
+            extracted = extract_speaker_audio_snippet(audio_path, segments, spk, snippet_path)
+            source_for_detection = extracted if extracted is not None else audio_path
+            profile = detect_speaker_voice(
+                source_for_detection,
+                api_key=api_key,
+                model=model,
+                target_language=target_language,
+            )
+            _, inferred_gender = GEMINI_PREBUILT_VOICES.get(
+                profile.voice_name.lower(), (profile.voice_name, "male")
+            )
+            if "female" in (profile.audio_profile or "").lower():
+                inferred_gender = "female"
+            elif "male" in (profile.audio_profile or "").lower():
+                inferred_gender = "male"
+
+            chosen_name = _pick_distinct_voice(profile.voice_name, inferred_gender, used_voices)
+            used_voices.add(chosen_name)
+            assigned[spk] = VoiceProfile(
+                id=f"auto-{spk}-{chosen_name.lower()}",
+                model=profile.model or MODEL_ID,
+                voice_name=chosen_name,
+                audio_profile=profile.audio_profile,
+                scene=profile.scene,
+                director_notes=profile.director_notes,
+                vibe=profile.vibe,
+            )
+            logger.info(
+                "Multi-speaker auto voice assigned: speaker=%s -> voice=%s (gender=%s)",
+                spk,
+                chosen_name,
+                inferred_gender,
+            )
+
+    return assigned

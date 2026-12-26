@@ -39,7 +39,7 @@ from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment, VoiceProfile
 from app.errors import ConfigurationError, OutputError, QuotaExceededError
 from app.orchestration.quota import QuotaPlanner
-from app.tts.chunking import TTSChunk, plan_chunks
+from app.tts.chunking import TTSChunk, plan_chunks, speaker_voice_map_for_project
 
 SPEAKER_VOICE_MAP = {
     "spk_1": "voice_a",
@@ -169,6 +169,7 @@ class TTSService:
         tts_dir: Path,
         *,
         remaining: dict[str, int] | None = None,
+        speaker_voices: dict[str, VoiceProfile] | None = None,
     ) -> TTSRun:
         if not project.segments:
             raise ValueError("project has no segments to synthesize")
@@ -176,7 +177,13 @@ class TTSService:
         if missing:
             raise OutputError(f"segments lack target_text for {missing} (translate first)")
         tts_dir.mkdir(parents=True, exist_ok=True)
-        chunks = plan_chunks(project.segments, speaker_voice_map=SPEAKER_VOICE_MAP)
+        active_voices = speaker_voices if speaker_voices is not None else (project.speaker_voices or {})
+        sv_map = (
+            {spk: vp.voice_name for spk, vp in active_voices.items()}
+            if len(active_voices) >= 2
+            else speaker_voice_map_for_project(project)
+        )
+        chunks = plan_chunks(project.segments, speaker_voice_map=sv_map)
         by_id = {s.id: s for s in project.segments}
         duration_s = max(1.0, project.total_source_duration_ms() / 1000.0)
         slots = self._route(len(chunks), duration_s, remaining)
@@ -186,9 +193,10 @@ class TTSService:
             segs = [by_id[sid] for sid in chunk.segments]
             provider = self.primary if slot == "primary" else self.overflow
             assert provider is not None
+            chunk_voice = active_voices.get(segs[0].speaker_id, voice) if active_voices else voice
             key = tts_cache_key(
                 [s.target_text or "" for s in segs],
-                voice,
+                chunk_voice,
                 model=provider.model,
             )
             out = tts_dir / chunk_filename(chunk.chunk_id)
@@ -196,14 +204,16 @@ class TTSService:
             if out.exists() and out.stat().st_size > 44 and _read_key(sidecar) == key:
                 paths.append(out)
                 continue
-            await provider.synthesize_chunk(segs, voice, out)
+            await provider.synthesize_chunk(segs, chunk_voice, out)
             if slot == "primary":
                 self.primary_requests += 1
             else:
                 self.overflow_requests += 1
             actual_model = getattr(provider, "model_used", getattr(provider, "model", None))
             sidecar_key = (
-                tts_cache_key([s.target_text or "" for s in segs], voice, model=actual_model) if actual_model else key
+                tts_cache_key([s.target_text or "" for s in segs], chunk_voice, model=actual_model)
+                if actual_model
+                else key
             )
             sidecar.write_text(sidecar_key, encoding="utf-8")
             paths.append(out)

@@ -8,10 +8,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.domain.models import DubbingSegment
+from app.domain.models import DubbingProject, DubbingSegment
 
 TARGET_MIN_S = 150.0
 TARGET_MAX_S = 180.0
+
+
+def speaker_voice_map_for_project(project: DubbingProject | None) -> dict[str, str] | None:
+    """Return {speaker_id: voice_name} when a project has multi-speaker voices."""
+    if project is None or not project.speaker_voices:
+        return None
+    if len(project.speaker_voices) < 2:
+        return None
+    return {spk: vp.voice_name for spk, vp in project.speaker_voices.items()}
 
 
 @dataclass(frozen=True)

@@ -287,11 +287,11 @@ def is_stage_complete(job_dir: Path, stage: str | PipelineState) -> bool:
             if proj_file.exists():
                 try:
                     from app.domain.models import DubbingProject
-                    from app.tts.chunking import plan_chunks
+                    from app.tts.chunking import plan_chunks, speaker_voice_map_for_project
                     from app.tts.service import chunk_filename
 
                     project = DubbingProject.from_dict(json.loads(proj_file.read_text(encoding="utf-8")))
-                    chunks = plan_chunks(project.segments)
+                    chunks = plan_chunks(project.segments, speaker_voice_map=speaker_voice_map_for_project(project))
                     expected = [tts_dir / chunk_filename(c.chunk_id) for c in chunks]
                     if not expected or not all(_validate_artifact(p) for p in expected):
                         return False
