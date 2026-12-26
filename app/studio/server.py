@@ -400,11 +400,12 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/inspect":
             target_path = query.get("path", [""])[0]
+            pipeline_mode = query.get("pipeline_mode", ["regular"])[0]
             if not target_path:
                 self._send_error_json("Missing 'path' query parameter")
                 return
             try:
-                inspection = self.studio_app.inspect_media(target_path)
+                inspection = self.studio_app.inspect_media(target_path, pipeline_mode=pipeline_mode)
                 self._send_json(inspection)
             except FileNotFoundError as exc:
                 self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
@@ -481,6 +482,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     job_id=body.get("job_id"),
                     source_language=body.get("source_language", "auto"),
                     target_language=body.get("target_language", "fa"),
+                    pipeline_mode=body.get("pipeline_mode", "regular"),
                     voice=body.get("voice", "fa-narrator-01"),
                     gender=body.get("gender", "auto"),
                     context=body.get("context", "auto"),
@@ -491,6 +493,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     dialogue_db=float(body.get("dialogue_db", 4.0)),
                     resume=bool(body.get("resume", False)),
                     force_stage=body.get("force_stage"),
+                    gemini_model=body.get("gemini_model"),
                     translation_model=body.get("translation_model"),
                     transcribe_model=body.get("transcribe_model"),
                     tts_model=body.get("tts_model"),

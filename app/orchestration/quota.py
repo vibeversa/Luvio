@@ -9,6 +9,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_STT_MODEL,
+    DEFAULT_BATCH_TTS_MODEL,
+    DEFAULT_LIVE_TTS_MODEL,
+    DEFAULT_TRANSLATION_MODEL,
+)
+
 
 @dataclass(frozen=True)
 class ModelQuota:
@@ -292,9 +299,10 @@ class ModelRegistry:
             "gemini-3.1-flash-live-preview": ModelQuota(
                 "gemini-3.1-flash-live-preview",
                 rpm=0,
-                tpm=0,
+                tpm=65_000,
                 rpd=10**9,
                 category="Live API",
+                display_name="Gemini 3 Flash Live",
                 rpm_unlimited=True,
                 rpd_unlimited=True,
             ),
@@ -382,10 +390,10 @@ class ModelRegistry:
             raise KeyError(f"unknown model {model!r}") from None
 
 
-DEFAULT_TTS_MODEL = "gemini-3.1-flash-tts-preview"
-FALLBACK_TTS_MODEL = "gemini-3.8-live"
-TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
-TRANSLATION_MODEL = "gemini-3.8-flash"
+DEFAULT_TTS_MODEL = DEFAULT_BATCH_TTS_MODEL
+FALLBACK_TTS_MODEL = DEFAULT_LIVE_TTS_MODEL
+TRANSCRIBE_MODEL = DEFAULT_BATCH_STT_MODEL
+TRANSLATION_MODEL = DEFAULT_TRANSLATION_MODEL
 
 TTS_CHUNK_TARGET_S = 165.0  # midpoint of 150-180s (PLAN section 15)
 STT_MAX_S = 1800.0  # 30 min per STT request (PLAN section 2)

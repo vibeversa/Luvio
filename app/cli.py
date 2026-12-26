@@ -213,13 +213,24 @@ Examples:
 
     model_group = parser.add_argument_group("Model Overrides")
     model_group.add_argument(
-        "--translation-model", default=None, help="Override primary translation model (default: gemini-3.8-flash)"
+        "--pipeline-mode",
+        choices=("regular", "live_segmented", "live_translate"),
+        default=None,
+        help="Dubbing pipeline workflow: regular (batch quality), live_segmented (Live API TTS + batch alignment), or live_translate (continuous audio-to-audio)",
+    )
+    model_group.add_argument(
+        "--gemini-model",
+        default=None,
+        help="Override live translate model (default: gemini-4-live-translate)",
+    )
+    model_group.add_argument(
+        "--translation-model", default=None, help="Override primary translation model (default: gemini-helium)"
     )
     model_group.add_argument(
         "--transcribe-model", default=None, help="Override primary transcription model (default: gemini-3.5-transcribe)"
     )
     model_group.add_argument(
-        "--tts-model", default=None, help="Override primary TTS model (default: gemini-3.1-flash-tts-preview)"
+        "--tts-model", default=None, help="Override primary TTS model (default: gemini-3.8-flash-tts)"
     )
     model_group.add_argument(
         "--repair-model", default=None, help="Override primary repair model (default: gemini-3.5-flash-lite)"
@@ -244,6 +255,8 @@ Examples:
 # tell those apart: passing the recorded value through unchanged must be a
 # no-op, not a reason to re-translate the whole script.
 RERUN_ARG_DEST: dict[str, str] = {
+    "pipeline_mode": "pipeline_mode",
+    "gemini_model": "gemini_model",
     "source_lang": "source_language",
     "target_lang": "target_language",
     "context": "context",
@@ -630,6 +643,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         source_url=getattr(args, "url", None),
         source_language=args.source_lang or getattr(config, "source_language", "auto"),
         target_language=args.target_lang or getattr(config, "target_language", "fa"),
+        pipeline_mode=args.pipeline_mode or getattr(config, "pipeline_mode", "regular"),
         # These flags default to None so a re-run can tell "not supplied" from
         # "supplied the same value again" (see _rerun_overrides). A new job has
         # nothing to compare against, so the documented defaults apply here.
@@ -643,6 +657,7 @@ def _run_studio_mode(args, config, ffmpeg_path, media_info) -> None:
         dialogue_db=args.dialogue_db if args.dialogue_db is not None else getattr(config, "dialogue_db", 4.0),
         resume=args.resume,
         force_stage=args.force_stage.upper() if args.force_stage else None,
+        gemini_model=args.gemini_model or getattr(config, "gemini_model", None),
         translation_model=args.translation_model or config.translation_model,
         transcribe_model=args.transcribe_model or config.transcribe_model,
         tts_model=args.tts_model or config.tts_model,

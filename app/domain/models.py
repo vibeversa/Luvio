@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.enums import SegmentStatus
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_STT_MODEL,
+    DEFAULT_BATCH_TTS_MODEL,
+    DEFAULT_TRANSLATION_MODEL,
+)
 
 PIPELINE_VERSION = "dub-v2"
 
@@ -135,7 +140,7 @@ class VoiceProfile:
 
 DEFAULT_MALE_VOICE_PROFILE = VoiceProfile(
     id="fa-male-01",
-    model="gemini-3.1-flash-tts-preview",
+    model=DEFAULT_BATCH_TTS_MODEL,
     voice_name="Charon",
     audio_profile="Authentic Iranian Persian male speaker, 30-40, clear, warm, articulate and grounded.",
     scene="Natural spoken Persian narration and video explainer.",
@@ -151,7 +156,7 @@ DEFAULT_MALE_VOICE_PROFILE = VoiceProfile(
 
 DEFAULT_FEMALE_VOICE_PROFILE = VoiceProfile(
     id="fa-female-01",
-    model="gemini-3.1-flash-tts-preview",
+    model=DEFAULT_BATCH_TTS_MODEL,
     voice_name="Kore",
     audio_profile="Authentic Iranian Persian female speaker, 30-40, calm, soothing, articulate and grounded.",
     scene="Natural spoken Persian narration and video explainer.",
@@ -177,9 +182,9 @@ class DubbingProject:
     source_language: str = "en"
     target_language: str = "fa"
     segments: list[DubbingSegment] = field(default_factory=list)
-    translation_model: str = "gemini-3.8-flash"
-    tts_model: str = "gemini-3.1-flash-tts-preview"
-    transcribe_model: str = "gemini-3.5-transcribe"
+    translation_model: str = DEFAULT_TRANSLATION_MODEL
+    tts_model: str = DEFAULT_BATCH_TTS_MODEL
+    transcribe_model: str = DEFAULT_BATCH_STT_MODEL
     pipeline_version: str = PIPELINE_VERSION
     speaker_voices: dict[str, VoiceProfile] = field(default_factory=dict)
 
@@ -248,9 +253,9 @@ class DubbingProject:
             source_language=str(data.get("source_language", "en")),
             target_language=str(data.get("target_language", "fa")),
             segments=[DubbingSegment.from_dict(s) for s in data.get("segments", [])],
-            translation_model=str(data.get("translation_model", models.get("translation", "gemini-3.8-flash"))),
-            tts_model=str(data.get("tts_model", models.get("tts", "gemini-3.1-flash-tts-preview"))),
-            transcribe_model=str(data.get("transcribe_model", models.get("transcribe", "gemini-3.5-transcribe"))),
+            translation_model=str(data.get("translation_model", models.get("translation", DEFAULT_TRANSLATION_MODEL))),
+            tts_model=str(data.get("tts_model", models.get("tts", DEFAULT_BATCH_TTS_MODEL))),
+            transcribe_model=str(data.get("transcribe_model", models.get("transcribe", DEFAULT_BATCH_STT_MODEL))),
             pipeline_version=str(data.get("pipeline_version", PIPELINE_VERSION)),
             speaker_voices=speaker_voices,
         )

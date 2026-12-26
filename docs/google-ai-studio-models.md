@@ -100,29 +100,29 @@ API model IDs below were verified against `genai.Client.models.list()` on 2026-1
 | Transcription (batch) | `gemini-3.5-transcribe` | Gemini 3.5 Transcribe | Primary STT (matched & annotated) |
 | Transcription (live) | `gemini-transcribe-live-1` | Gemini Transcribe Live 1 | Added to registry |
 | Transcription (live) | `gemini-3.5-transcribe-live` | Gemini 3.5 Transcribe Live | Added to registry |
-| Translation / Repair | `gemini-3.8-flash` | Gemini 3.8 Flash | Primary translation (matched & annotated) |
-| Translation / Repair | `gemini-3.6-flash` | Gemini 3.6 Flash | Added to registry & translation fallbacks |
-| Translation / Repair | `gemini-3-flash-preview` | Gemini 3 Flash | Added to registry & translation fallbacks |
-| Translation / Repair | `gemini-4-hydrogen` | Gemini 4 Hydrogen | Added to registry |
-| Translation / Repair | `gemini-helium` | Gemini Helium | Added to registry |
-| Translation / Repair | `gemini-3.5-flash-lite` | Gemini 3.5 Flash Lite | Primary repair & translation fallback |
-| Translation / Repair | `gemini-3.1-flash-lite` | Gemini 3.1 Flash Lite | Added to translation & repair fallbacks |
-| Translation / Repair | `gemini-2.5-flash-lite` | Gemini 2.5 Flash Lite | Added to registry & repair fallbacks |
-| Translation / Repair | `gemma-4-31b-it` | Gemma 4 31B | Added to registry |
-| Translation / Repair | `gemma-4-26b-a4b-it` | Gemma 4 26B | Added to registry |
-| Legacy fallback | `gemini-3.5-flash` | — | Retained (absent from supplied snapshot) |
-| Legacy fallback | `gemini-2.5-flash` | — | Retained (absent from supplied snapshot) |
-| Batch TTS | `gemini-3.8-flash-tts` | Gemini 3.8 Flash TTS | Added to registry & TTS fallbacks |
-| Batch TTS | `gemini-3.8-flash-lite-tts` | Gemini 3.8 Flash Lite TTS | Added to registry & TTS fallbacks |
-| Batch TTS | `gemini-3.1-flash-tts-preview` | Gemini 3.1 Flash TTS | Primary TTS (matched & annotated) |
-| Batch TTS | `gemini-2.5-flash-preview-tts` | Gemini 2.5 Flash TTS | TTS fallback (matched & annotated) |
-| Live dubbing | `gemini-4-live-translate` | Gemini 4 Live Translate | Added to registry |
-| Live dubbing | `gemini-3.5-live-translate-preview` | Gemini 3.5 Live Translate | Added to registry (current `gemini_model` default) |
-| Live voice | `gemini-4-live` | Gemini 4 Live | Added to registry & live TTS fallbacks |
-| Live voice | `gemini-3.8-live-extended-thinking` | Gemini 3.8 Live Extended Thinking | Added to registry & live TTS fallbacks |
-| Live voice | `gemini-3.8-live` | Gemini 3.8 Live | Overflow TTS (TPM updated `0` → `65_000`) |
-| Live voice | `gemini-3.1-flash-live-preview` | — | Retained live TTS fallback |
-| Live voice | `gemini-2.5-flash-native-audio-latest` | Gemini 2.5 Flash Native Audio Dialog | Added to registry & live TTS fallbacks |
+| Translation / Repair | `gemini-3.8-flash` | Gemini 3.8 Flash | Translation fallback (after `gemini-helium`, `gemini-4-hydrogen`) |
+| Translation / Repair | `gemini-3.6-flash` | Gemini 3.6 Flash | Translation fallback |
+| Translation / Repair | `gemini-3-flash-preview` | Gemini 3 Flash | Translation fallback |
+| Translation / Repair | `gemini-4-hydrogen` | Gemini 4 Hydrogen | Second main translation model (after `gemini-helium`) |
+| Translation / Repair | `gemini-helium` | Gemini Helium | Primary main translation model (Phase 0 live verification pending) |
+| Translation / Repair | `gemini-3.5-flash-lite` | Gemini 3.5 Flash Lite | Primary small-task model (repair, classify, gender detect) & translation fallback |
+| Translation / Repair | `gemini-3.1-flash-lite` | Gemini 3.1 Flash Lite | Small-task & translation fallback |
+| Translation / Repair | `gemini-2.5-flash-lite` | Gemini 2.5 Flash Lite | Small-task & translation fallback |
+| Translation / Repair | `gemma-4-31b-it` | Gemma 4 31B | Small-task fallback (capability-gated JSON extraction) |
+| Translation / Repair | `gemma-4-26b-a4b-it` | Gemma 4 26B | Small-task fallback (capability-gated JSON extraction) |
+| Legacy fallback | `gemini-3.5-flash` | — | Retained (deprecated; remapped to `gemini-3.8-flash` via `resolve_model_id`) |
+| Legacy fallback | `gemini-2.5-flash` | — | Retained (deprecated; remapped to `gemini-3.5-flash-lite` via `resolve_model_id`) |
+| Batch TTS | `gemini-3.8-flash-tts` | Gemini 3.8 Flash TTS | Primary batch TTS |
+| Batch TTS | `gemini-3.8-flash-lite-tts` | Gemini 3.8 Flash Lite TTS | Batch TTS fallback |
+| Batch TTS | `gemini-3.1-flash-tts-preview` | Gemini 3.1 Flash TTS | Batch TTS fallback (verify preview deprecation in Phase 0) |
+| Batch TTS | `gemini-2.5-flash-preview-tts` | Gemini 2.5 Flash TTS | Batch TTS fallback (verify preview deprecation in Phase 0) |
+| Live dubbing | `gemini-4-live-translate` | Gemini 4 Live Translate | Primary live translate model |
+| Live dubbing | `gemini-3.5-live-translate-preview` | Gemini 3.5 Live Translate | Live translate fallback |
+| Live voice | `gemini-4-live` | Gemini 4 Live | Primary live TTS model |
+| Live voice | `gemini-3.8-live-extended-thinking` | Gemini 3.8 Live Extended Thinking | Live TTS fallback |
+| Live voice | `gemini-3.8-live` | Gemini 3.8 Live | Live TTS fallback (TPM `65_000`) |
+| Live voice | `gemini-3.1-flash-live-preview` | Gemini 3 Flash Live | Live TTS fallback (TPM updated `0` → `65_000`) |
+| Live voice | `gemini-2.5-flash-native-audio-latest` | Gemini 2.5 Flash Native Audio Dialog | Live TTS fallback |
 | Live voice | `gemini-live-1` | Gemini Live 1 | Added to registry |
 | Live voice | `gemini-live-duplex-1` | Gemini Live Duplex 1 | Added to registry |
 | Supporting | `gemini-decision-2` | Gemini Decision 2 | Added to registry |

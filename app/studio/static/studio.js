@@ -973,11 +973,14 @@ async function submitNewJob(e) {
   }
 
   const title = $("job-title-input").value.trim();
+  const pipelineModeEl = $("pipeline-mode-select");
+  const pipelineMode = pipelineModeEl ? pipelineModeEl.value : "regular";
   const payload = {
     output_path: $("output-path").value.trim() || null,
     // The title becomes the job directory name, so mirror the server's
     // sanitisation here to surface problems before the round-trip.
     job_id: title ? sanitizeJobName(title) : null,
+    pipeline_mode: pipelineMode,
     source_language: $("source-lang-select").value,
     target_language: $("target-lang-select").value,
     voice: selectedVoice,
@@ -1036,6 +1039,42 @@ async function submitNewJob(e) {
     btn.textContent = label;
   }
 }
+
+/* ----------------------------------------------------- pipeline mode UX --- */
+function syncJobFormForPipelineMode() {
+  const sel = $("pipeline-mode-select");
+  if (!sel) return;
+  const mode = sel.value || "regular";
+  const hint = $("pipeline-mode-hint");
+  const notice = $("live-translate-notice");
+  const ttsStrategy = $("tts-strategy-select");
+  const genderSelect = $("gender-select");
+
+  if (notice) notice.hidden = mode !== "live_translate";
+  if (ttsStrategy) ttsStrategy.disabled = mode !== "regular";
+  if (genderSelect) genderSelect.disabled = mode === "live_translate";
+
+  if (hint) {
+    if (mode === "live_segmented") {
+      hint.textContent =
+        "Uses batch STT & word-level alignment with Live API TTS (subject to TPM, concurrency & session limits; translation shares project RPD).";
+    } else if (mode === "live_translate") {
+      hint.textContent =
+        "Continuous audio-to-audio translation. Global context and preset/mirrored voice are supported; per-segment editing is unavailable.";
+    } else {
+      hint.textContent =
+        "Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.";
+    }
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const sel = $("pipeline-mode-select");
+  if (sel) {
+    sel.addEventListener("change", syncJobFormForPipelineMode);
+    syncJobFormForPipelineMode();
+  }
+});
 
 /* ------------------------------------------------------------- re-run job --- */
 /**
@@ -2942,4 +2981,5 @@ async function deleteJob(jobId, confirmation) {
     toast(`Delete failed: ${err.message}`, "error");
   }
 }
+
 

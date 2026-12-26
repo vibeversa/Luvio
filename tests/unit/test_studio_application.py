@@ -108,7 +108,7 @@ class TestStudioApplication:
             # Over 8 chunks (165s each -> ~13 chunks) will exceed daily allowance of 8
             assert inspection["quota_plan"]["fallback_tts_chunks"] > 0
             assert inspection["quota_plan"]["warning"] is not None
-            assert "gemini-3.8-live" in inspection["quota_plan"]["warning"]
+            assert "gemini-4-live" in inspection["quota_plan"]["warning"]
 
     def test_partial_tts_chunks_not_verified(self, tmp_path):
         import wave

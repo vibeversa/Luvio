@@ -8,6 +8,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.errors import ConfigurationError
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_STT_FALLBACKS,
+    DEFAULT_BATCH_STT_MODEL,
+    DEFAULT_BATCH_TTS_FALLBACKS,
+    DEFAULT_BATCH_TTS_MODEL,
+    DEFAULT_LIVE_STT_FALLBACKS,
+    DEFAULT_LIVE_STT_MODEL,
+    DEFAULT_LIVE_TRANSLATE_FALLBACKS,
+    DEFAULT_LIVE_TRANSLATE_MODEL,
+    DEFAULT_LIVE_TTS_FALLBACKS,
+    DEFAULT_LIVE_TTS_MODEL,
+    DEFAULT_REPAIR_FALLBACKS,
+    DEFAULT_REPAIR_MODEL,
+    DEFAULT_TRANSLATION_FALLBACKS,
+    DEFAULT_TRANSLATION_MODEL,
+)
+
+VALID_PIPELINE_MODES: tuple[str, ...] = ("regular", "live_segmented", "live_translate")
 
 
 def _load_dotenv(path: str = ".env") -> None:
@@ -53,33 +71,23 @@ class AppConfig:
     chunk_ms: int = 100
     output_audio_bitrate: str = "128k"
     log_level: str = "INFO"
-    gemini_model: str = "gemini-3.5-live-translate-preview"
+    pipeline_mode: str = "regular"
+    gemini_model: str = DEFAULT_LIVE_TRANSLATE_MODEL
+    live_translate_fallbacks: tuple[str, ...] = DEFAULT_LIVE_TRANSLATE_FALLBACKS
     source_language: str = "en"
     target_language: str = "fa"
-    translation_model: str = "gemini-3.8-flash"
-    translation_fallbacks: tuple[str, ...] = (
-        "gemini-3.5-flash",
-        "gemini-2.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
-        "gemini-3-flash-preview",
-    )
-    transcribe_model: str = "gemini-3.5-transcribe"
-    transcribe_fallbacks: tuple[str, ...] = ("gemini-transcribe-1", "gemini-2.5-flash")
-    tts_model: str = "gemini-3.1-flash-tts-preview"
-    tts_fallbacks: tuple[str, ...] = (
-        "gemini-3.8-flash-tts",
-        "gemini-3.8-flash-lite-tts",
-        "gemini-2.5-flash-preview-tts",
-    )
-    repair_model: str = "gemini-3.5-flash-lite"
-    repair_fallbacks: tuple[str, ...] = (
-        "gemini-3.1-flash-lite",
-        "gemini-2.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-2.5-flash",
-    )
+    translation_model: str = DEFAULT_TRANSLATION_MODEL
+    translation_fallbacks: tuple[str, ...] = DEFAULT_TRANSLATION_FALLBACKS
+    transcribe_model: str = DEFAULT_BATCH_STT_MODEL
+    transcribe_fallbacks: tuple[str, ...] = DEFAULT_BATCH_STT_FALLBACKS
+    live_transcribe_model: str = DEFAULT_LIVE_STT_MODEL
+    live_transcribe_fallbacks: tuple[str, ...] = DEFAULT_LIVE_STT_FALLBACKS
+    tts_model: str = DEFAULT_BATCH_TTS_MODEL
+    tts_fallbacks: tuple[str, ...] = DEFAULT_BATCH_TTS_FALLBACKS
+    live_tts_model: str = DEFAULT_LIVE_TTS_MODEL
+    live_tts_fallbacks: tuple[str, ...] = DEFAULT_LIVE_TTS_FALLBACKS
+    repair_model: str = DEFAULT_REPAIR_MODEL
+    repair_fallbacks: tuple[str, ...] = DEFAULT_REPAIR_FALLBACKS
     gender: str = "auto"
     context: str = "auto"
     vocal_removal: str = "auto"
@@ -96,12 +104,19 @@ class AppConfig:
 # Deliberately excludes every secret (GOOGLE_API_KEY / GOOGLE_API_KEYS) and the
 # legacy live-session knobs, so a settings write can never leak or clobber them.
 SETTABLE_ENV_KEYS: tuple[str, ...] = (
+    "DUB_PIPELINE_MODE",
     "DUB_TRANSCRIBE_MODEL",
     "DUB_TRANSCRIBE_FALLBACKS",
+    "DUB_LIVE_TRANSCRIBE_MODEL",
+    "DUB_LIVE_TRANSCRIBE_FALLBACKS",
     "DUB_TRANSLATION_MODEL",
     "DUB_TRANSLATION_FALLBACKS",
     "DUB_TTS_MODEL",
     "DUB_TTS_FALLBACKS",
+    "DUB_LIVE_TTS_MODEL",
+    "DUB_LIVE_TTS_FALLBACKS",
+    "DUB_GEMINI_MODEL",
+    "DUB_LIVE_TRANSLATE_FALLBACKS",
     "DUB_REPAIR_MODEL",
     "DUB_REPAIR_FALLBACKS",
     "DUB_MAX_DURATION",
@@ -124,12 +139,19 @@ SETTABLE_ENV_KEYS: tuple[str, ...] = (
 
 # Config field -> env key. Drives both the settings payload and the .env write.
 SETTABLE_FIELDS: dict[str, str] = {
+    "pipeline_mode": "DUB_PIPELINE_MODE",
     "transcribe_model": "DUB_TRANSCRIBE_MODEL",
     "transcribe_fallbacks": "DUB_TRANSCRIBE_FALLBACKS",
+    "live_transcribe_model": "DUB_LIVE_TRANSCRIBE_MODEL",
+    "live_transcribe_fallbacks": "DUB_LIVE_TRANSCRIBE_FALLBACKS",
     "translation_model": "DUB_TRANSLATION_MODEL",
     "translation_fallbacks": "DUB_TRANSLATION_FALLBACKS",
     "tts_model": "DUB_TTS_MODEL",
     "tts_fallbacks": "DUB_TTS_FALLBACKS",
+    "live_tts_model": "DUB_LIVE_TTS_MODEL",
+    "live_tts_fallbacks": "DUB_LIVE_TTS_FALLBACKS",
+    "gemini_model": "DUB_GEMINI_MODEL",
+    "live_translate_fallbacks": "DUB_LIVE_TRANSLATE_FALLBACKS",
     "repair_model": "DUB_REPAIR_MODEL",
     "repair_fallbacks": "DUB_REPAIR_FALLBACKS",
     "max_duration_seconds": "DUB_MAX_DURATION",
@@ -153,8 +175,11 @@ SETTABLE_FIELDS: dict[str, str] = {
 _BOOL_FIELDS = {"mute_speech"}
 _LIST_FIELDS = {
     "transcribe_fallbacks",
+    "live_transcribe_fallbacks",
     "translation_fallbacks",
     "tts_fallbacks",
+    "live_tts_fallbacks",
+    "live_translate_fallbacks",
     "repair_fallbacks",
 }
 
@@ -267,48 +292,51 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     chunk_ms_str = env.get("DUB_CHUNK_MS", "100")
     bitrate = env.get("DUB_OUTPUT_AUDIO_BITRATE", "128k").strip()
     log_level = env.get("DUB_LOG_LEVEL", "INFO").strip().upper()
-    gemini_model = env.get("DUB_GEMINI_MODEL", "gemini-3.5-live-translate-preview").strip()
+    pipeline_mode = env.get("DUB_PIPELINE_MODE", "regular").strip().lower()
+    if pipeline_mode not in VALID_PIPELINE_MODES:
+        raise ConfigurationError(f"DUB_PIPELINE_MODE must be one of {VALID_PIPELINE_MODES}, got: {pipeline_mode}")
+    gemini_model = env.get("DUB_GEMINI_MODEL", DEFAULT_LIVE_TRANSLATE_MODEL).strip()
+    live_translate_fallbacks = _parse_list(
+        env.get("DUB_LIVE_TRANSLATE_FALLBACKS", ""),
+        DEFAULT_LIVE_TRANSLATE_FALLBACKS,
+    )
     source_language = env.get("DUB_SOURCE_LANGUAGE", "en").strip().lower()
     target_language = env.get("DUB_TARGET_LANGUAGE", "fa").strip().lower()
 
-    translation_model = env.get("DUB_TRANSLATION_MODEL", "gemini-3.8-flash").strip()
+    translation_model = env.get("DUB_TRANSLATION_MODEL", DEFAULT_TRANSLATION_MODEL).strip()
     translation_fallbacks = _parse_list(
         env.get("DUB_TRANSLATION_FALLBACKS", ""),
-        (
-            "gemini-3.5-flash",
-            "gemini-2.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-3-flash-preview",
-        ),
+        DEFAULT_TRANSLATION_FALLBACKS,
     )
 
-    transcribe_model = env.get("DUB_TRANSCRIBE_MODEL", "gemini-3.5-transcribe").strip()
+    transcribe_model = env.get("DUB_TRANSCRIBE_MODEL", DEFAULT_BATCH_STT_MODEL).strip()
     transcribe_fallbacks = _parse_list(
         env.get("DUB_TRANSCRIBE_FALLBACKS", ""),
-        ("gemini-transcribe-1", "gemini-2.5-flash"),
+        DEFAULT_BATCH_STT_FALLBACKS,
     )
 
-    tts_model = env.get("DUB_TTS_MODEL", "gemini-3.1-flash-tts-preview").strip()
+    live_transcribe_model = env.get("DUB_LIVE_TRANSCRIBE_MODEL", DEFAULT_LIVE_STT_MODEL).strip()
+    live_transcribe_fallbacks = _parse_list(
+        env.get("DUB_LIVE_TRANSCRIBE_FALLBACKS", ""),
+        DEFAULT_LIVE_STT_FALLBACKS,
+    )
+
+    tts_model = env.get("DUB_TTS_MODEL", DEFAULT_BATCH_TTS_MODEL).strip()
     tts_fallbacks = _parse_list(
         env.get("DUB_TTS_FALLBACKS", ""),
-        (
-            "gemini-3.8-flash-tts",
-            "gemini-3.8-flash-lite-tts",
-            "gemini-2.5-flash-preview-tts",
-        ),
+        DEFAULT_BATCH_TTS_FALLBACKS,
     )
 
-    repair_model = env.get("DUB_REPAIR_MODEL", "gemini-3.5-flash-lite").strip()
+    live_tts_model = env.get("DUB_LIVE_TTS_MODEL", DEFAULT_LIVE_TTS_MODEL).strip()
+    live_tts_fallbacks = _parse_list(
+        env.get("DUB_LIVE_TTS_FALLBACKS", ""),
+        DEFAULT_LIVE_TTS_FALLBACKS,
+    )
+
+    repair_model = env.get("DUB_REPAIR_MODEL", DEFAULT_REPAIR_MODEL).strip()
     repair_fallbacks = _parse_list(
         env.get("DUB_REPAIR_FALLBACKS", ""),
-        (
-            "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-2.5-flash",
-        ),
+        DEFAULT_REPAIR_FALLBACKS,
     )
 
     # Validate max_duration_seconds
@@ -393,15 +421,21 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         chunk_ms=chunk_ms,
         output_audio_bitrate=bitrate,
         log_level=log_level,
+        pipeline_mode=pipeline_mode,
         gemini_model=gemini_model,
+        live_translate_fallbacks=live_translate_fallbacks,
         source_language=source_language,
         target_language=target_language,
         translation_model=translation_model,
         translation_fallbacks=translation_fallbacks,
         transcribe_model=transcribe_model,
         transcribe_fallbacks=transcribe_fallbacks,
+        live_transcribe_model=live_transcribe_model,
+        live_transcribe_fallbacks=live_transcribe_fallbacks,
         tts_model=tts_model,
         tts_fallbacks=tts_fallbacks,
+        live_tts_model=live_tts_model,
+        live_tts_fallbacks=live_tts_fallbacks,
         repair_model=repair_model,
         repair_fallbacks=repair_fallbacks,
         gender=gender,

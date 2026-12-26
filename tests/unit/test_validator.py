@@ -26,13 +26,13 @@ def test_validator_fully_valid_job() -> None:
 
         report = validate_job_dir(job_dir)
         assert report.ok is True
-        assert len(report.checks) == 11
+        assert len(report.checks) == 13
         for check in report.checks:
             assert check.ok is True, f"Check {check.name} failed with detail: {check.detail}"
 
         as_dict = report.to_dict()
         assert as_dict["ok"] is True
-        assert len(as_dict["checks"]) == 11
+        assert len(as_dict["checks"]) == 13
 
 
 def test_validator_missing_input_file() -> None:

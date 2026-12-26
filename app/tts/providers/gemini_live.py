@@ -17,19 +17,20 @@ from pathlib import Path
 from app.domain.models import DubbingSegment, VoiceProfile
 from app.errors import GeminiError, OutputError
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import (
+    DEFAULT_API_SURFACE,
+    DEFAULT_LIVE_TTS_FALLBACKS,
+    DEFAULT_LIVE_TTS_MODEL,
+    filter_chain_by_api_surface,
+)
 from app.providers.retry import execute_with_retry_async
 from app.tts.prompts import build_tts_prompt
 from app.tts.providers.gemini_flash_tts import write_pcm_wav
 
 logger = logging.getLogger("app.tts.gemini_live")
 
-MODEL_ID = "gemini-3.8-live"
-DEFAULT_FALLBACK_MODELS = [
-    "gemini-4-live",
-    "gemini-3.8-live-extended-thinking",
-    "gemini-2.5-flash-native-audio-latest",
-    "gemini-3.1-flash-live-preview",
-]
+MODEL_ID = DEFAULT_LIVE_TTS_MODEL
+DEFAULT_FALLBACK_MODELS = list(DEFAULT_LIVE_TTS_FALLBACKS)
 
 
 class GeminiLiveTTSProvider:
@@ -40,10 +41,13 @@ class GeminiLiveTTSProvider:
         api_key: str | Sequence[str] | ApiKeyPool,
         model: str = MODEL_ID,
         fallback_models: list[str] | tuple[str, ...] | None = None,
+        api_surface: str = DEFAULT_API_SURFACE,
     ) -> None:
         self.key_pool = ApiKeyPool.ensure(api_key)
+        self.api_surface = api_surface
         self.model = model or MODEL_ID
-        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
+        raw_fallbacks = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
+        self.fallback_models = list(filter_chain_by_api_surface(raw_fallbacks, api_surface=self.api_surface))
         self.model_used = self.model
         self.requests_made = 0
         self.exhausted_models: set[str] = set()

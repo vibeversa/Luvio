@@ -13,20 +13,18 @@ from typing import Any
 
 from app.errors import GeminiError
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import (
+    DEFAULT_TRANSLATION_FALLBACKS,
+    DEFAULT_TRANSLATION_MODEL,
+    supports_capability,
+)
 from app.providers.retry import execute_with_retry
 from app.translation.prompts import SYSTEM_INSTRUCTIONS, TRANSLATION_RESPONSE_SCHEMA
 
 logger = logging.getLogger("app.translation.gemini_flash")
 
-MODEL_ID = "gemini-3.8-flash"
-DEFAULT_FALLBACK_MODELS = [
-    "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3-flash-preview",
-]
+MODEL_ID = DEFAULT_TRANSLATION_MODEL
+DEFAULT_FALLBACK_MODELS = list(DEFAULT_TRANSLATION_FALLBACKS)
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -85,20 +83,32 @@ class GeminiFlashTranslator:
         from google import genai
         from google.genai import types
 
-        config = types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTIONS,
-            response_mime_type="application/json",
-            response_json_schema=TRANSLATION_RESPONSE_SCHEMA,
-            temperature=0.2,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
+        def _build_config(model: str) -> Any:
+            cfg_kwargs: dict[str, Any] = {
+                "system_instruction": SYSTEM_INSTRUCTIONS,
+                "response_mime_type": "application/json",
+                "response_json_schema": TRANSLATION_RESPONSE_SCHEMA,
+                "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+            }
+            if supports_capability(model, "supports_thinking_level"):
+                # Gemini Helium rejects thinking_budget (HTTP 400) and ignores
+                # custom temperature/top_p; set thinking_level explicitly.
+                thinking_cfg_cls = getattr(types, "ThinkingConfig", None)
+                if thinking_cfg_cls is not None:
+                    try:
+                        cfg_kwargs["thinking_config"] = thinking_cfg_cls(thinking_level="MEDIUM")
+                    except Exception:
+                        pass
+            else:
+                cfg_kwargs["temperature"] = 0.2
+            return types.GenerateContentConfig(**cfg_kwargs)
 
         def _execute(model: str, api_key: str) -> dict[str, Any]:
             client = genai.Client(api_key=api_key)
             response = client.models.generate_content(
                 model=model,
                 contents=[json.dumps(payload, ensure_ascii=False)],
-                config=config,
+                config=_build_config(model),
             )
             text = response_text(response)
             if not text.strip():

@@ -1,11 +1,16 @@
 import asyncio
+import hashlib
+import json
 import logging
 import os
+import struct
 import sys
 import time
+import wave
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from app.errors import (
     AuthenticationError,
@@ -18,6 +23,11 @@ from app.errors import (
 )
 from app.keys import ApiKeyPool
 from app.models import TranslationStats
+from app.orchestration.model_catalog import (
+    DEFAULT_LIVE_TRANSLATE_FALLBACKS,
+    DEFAULT_LIVE_TRANSLATE_MODEL,
+)
+from app.util.process_manager import current_cancel_token
 
 logger = logging.getLogger("app.gemini")
 
@@ -33,8 +43,113 @@ def _debug(msg: str) -> None:
         print(f"[gemini-debug {time.monotonic():.2f}] {msg}", file=sys.stderr)
 
 
-DEFAULT_MODEL = "gemini-3.5-live-translate-preview"
+DEFAULT_MODEL = DEFAULT_LIVE_TRANSLATE_MODEL
+DEFAULT_FALLBACK_MODELS = list(DEFAULT_LIVE_TRANSLATE_FALLBACKS)
 DEFAULT_TARGET_LANGUAGE = "fa"
+
+INPUT_SAMPLE_RATE = 16000
+OUTPUT_SAMPLE_RATE = 24000
+SAMPLE_WIDTH_BYTES = 2
+MAX_CHUNK_SECONDS = 480.0  # <= 8 minutes per Live API session
+DEFAULT_DRIFT_WARN_RATIO = 0.10
+
+
+@dataclass(frozen=True)
+class LiveChunkCheckpoint:
+    chunk_index: int
+    input_start_ms: int
+    input_end_ms: int
+    output_duration_ms: int
+    model_used: str
+    target_language: str
+    voice_mode: str = "mirror"
+    voice_name: str = ""
+    context_hash: str = ""
+    source_sha256: str = ""
+    wav_path: str = ""
+
+    @property
+    def input_duration_ms(self) -> int:
+        return max(0, self.input_end_ms - self.input_start_ms)
+
+    @property
+    def drift_ms(self) -> int:
+        return self.output_duration_ms - self.input_duration_ms
+
+
+def split_wav_silence_boundaries(
+    wav_path: Path,
+    *,
+    max_chunk_seconds: float = MAX_CHUNK_SECONDS,
+    silence_threshold: int = 300,
+    search_window_seconds: float = 15.0,
+) -> list[tuple[int, int]]:
+    """Split a 16kHz mono s16 WAV into bounded (start_ms, end_ms) windows.
+
+    Prefers the quietest 100ms frame inside the trailing search window before
+    ``max_chunk_seconds`` so chunks do not cut mid-syllable.
+    """
+    with wave.open(str(wav_path), "rb") as wf:
+        rate = wf.getframerate()
+        nframes = wf.getnframes()
+        width = wf.getsampwidth()
+        channels = wf.getnchannels()
+        if rate <= 0 or nframes <= 0:
+            return []
+        max_frames = max(1, int(max_chunk_seconds * rate))
+        if nframes <= max_frames:
+            return [(0, int(round(nframes * 1000.0 / rate)))]
+
+        window_frames = max(1, int(min(search_window_seconds, max_chunk_seconds * 0.25) * rate))
+        frame_block = max(1, int(0.1 * rate))  # 100ms RMS/peak blocks
+        spans: list[tuple[int, int]] = []
+        cursor = 0
+
+        while cursor < nframes:
+            if nframes - cursor <= max_frames:
+                spans.append((int(round(cursor * 1000.0 / rate)), int(round(nframes * 1000.0 / rate))))
+                break
+            target_end = cursor + max_frames
+            search_start = max(cursor + frame_block, target_end - window_frames)
+            wf.setpos(search_start)
+            raw = wf.readframes(target_end - search_start)
+            best_pos = target_end
+            best_peak = None
+
+            if width == 2 and channels >= 1 and raw:
+                bytes_per_frame = width * channels
+                block_bytes = frame_block * bytes_per_frame
+                for offset in range(0, len(raw) - bytes_per_frame + 1, block_bytes):
+                    chunk = raw[offset : offset + block_bytes]
+                    nsamp = len(chunk) // 2
+                    if nsamp == 0:
+                        continue
+                    samples = struct.unpack(f"<{nsamp}h", chunk[: nsamp * 2])
+                    peak = max(abs(s) for s in samples)
+                    if best_peak is None or peak < best_peak:
+                        best_peak = peak
+                        best_pos = search_start + (offset // bytes_per_frame) + frame_block // 2
+                        if peak < silence_threshold:
+                            break
+            best_pos = min(nframes, max(cursor + 1, best_pos))
+            spans.append((int(round(cursor * 1000.0 / rate)), int(round(best_pos * 1000.0 / rate))))
+            cursor = best_pos
+        return spans
+
+
+class _ByteBufferSink:
+    """In-memory sink capturing raw PCM bytes for chunked checkpointing."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._buf = bytearray()
+        self.path = path
+
+    def write(self, data: bytes) -> int:
+        self._buf.extend(data)
+        return len(data)
+
+    def getvalue(self) -> bytes:
+        return bytes(self._buf)
 
 
 class GeminiTranslator:
@@ -43,20 +158,52 @@ class GeminiTranslator:
         api_key: str | Sequence[str] | ApiKeyPool,
         model_name: str = DEFAULT_MODEL,
         target_language: str = DEFAULT_TARGET_LANGUAGE,
+        *,
+        fallback_models: list[str] | tuple[str, ...] | None = None,
+        voice_name: str | None = None,
+        system_instruction: str | None = None,
     ):
-        """Initialize the translator with API key."""
+        """Initialize the translator with API key and optional live settings."""
         self.key_pool = ApiKeyPool.ensure(api_key)
         self.model_name = model_name or DEFAULT_MODEL
+        self.fallback_models = list(fallback_models) if fallback_models is not None else list(DEFAULT_FALLBACK_MODELS)
         self.target_language = target_language or DEFAULT_TARGET_LANGUAGE
+        self.voice_name = (voice_name or "").strip() or None
+        self.system_instruction = (system_instruction or "").strip() or None
+        self.model_used = self.model_name
 
     @property
     def api_key(self) -> str:
         return self.key_pool.current_key
 
+    def _build_live_config(self, types: Any) -> Any:
+        cfg_kwargs: dict[str, Any] = {
+            "response_modalities": ["AUDIO"],
+            "input_audio_transcription": types.AudioTranscriptionConfig(),
+            "output_audio_transcription": types.AudioTranscriptionConfig(),
+            "translation_config": types.TranslationConfig(
+                target_language_code=self.target_language,
+                echo_target_language=False,
+            ),
+        }
+        # Q5: preset voice via speech_config when explicitly chosen; omit for speaker mirroring.
+        if self.voice_name and self.voice_name.lower() not in ("mirror", "auto", "default"):
+            cfg_kwargs["speech_config"] = types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice_name)
+                )
+            )
+        # Q5: global context passed at session setup time.
+        if self.system_instruction:
+            cfg_kwargs["system_instruction"] = self.system_instruction
+        return types.LiveConnectConfig(**cfg_kwargs)
+
     async def translate_stream(
         self,
         pcm_chunks: AsyncIterator[bytes],
         output_sink: BinaryIO,
+        *,
+        model_override: str | None = None,
     ) -> TranslationStats:
         """Translate audio stream and write output to sink.
 
@@ -69,6 +216,9 @@ class GeminiTranslator:
         input_bytes = 0
         output_bytes = 0
         start_time = asyncio.get_event_loop().time()
+        active_model = model_override or self.model_name
+        self.model_used = active_model
+        cancel_token = current_cancel_token.get()
 
         try:
             genai, types = self._import_genai()
@@ -76,51 +226,31 @@ class GeminiTranslator:
             raise ImportError("google-genai library is required for Gemini translation") from e
 
         client = genai.Client(api_key=self.api_key)
-        config = types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
-            translation_config=types.TranslationConfig(
-                target_language_code=self.target_language,
-                echo_target_language=False,
-            ),
-        )
+        config = self._build_live_config(types)
 
-        # Accumulated transcripts for QA: what the model heard (source) vs
-        # what it produced (translated). Segments arrive incrementally as
-        # the model transcribes, so we keep the text from the latest/fullest
-        # message for each side rather than trying to diff/append fragments.
         input_transcript_parts: list[str] = []
         output_transcript_parts: list[str] = []
 
         send_error: BaseException | None = None
 
         try:
-            async with client.aio.live.connect(model=self.model_name, config=config) as session:
+            async with client.aio.live.connect(model=active_model, config=config) as session:
 
                 async def sender():
                     nonlocal chunks_sent, input_bytes
                     _debug("sender: starting")
-                    # HYPOTHESIS TEST: this is a "realtime_input" API — pacing
-                    # chunks to match real playback speed instead of sending
-                    # them as fast as possible, in case the model's turn/VAD
-                    # logic assumes wall-clock-paced audio. Observed without
-                    # pacing: 244 chunks (24.36s of audio) sent in ~0.7s
-                    # wall-clock, and the model's translated output went
-                    # silent around 10s of output despite the source having
-                    # real speech well past that point.
                     loop = asyncio.get_event_loop()
                     stream_start = loop.time()
                     bytes_sent_for_pacing = 0
                     BYTES_PER_SECOND_16K_MONO_S16 = 32000
                     try:
                         async for chunk in pcm_chunks:
+                            if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                                cancel_token.check_cancelled()
                             chunks_sent += 1
                             input_bytes += len(chunk)
                             bytes_sent_for_pacing += len(chunk)
 
-                            # Target wall-clock time for all audio sent so far
-                            # to equal real playback duration of that audio.
                             target_elapsed = bytes_sent_for_pacing / BYTES_PER_SECOND_16K_MONO_S16
                             actual_elapsed = loop.time() - stream_start
                             sleep_for = target_elapsed - actual_elapsed
@@ -186,6 +316,8 @@ class GeminiTranslator:
                         return max(abs(s) for s in samples) < SILENCE_AMPLITUDE_THRESHOLD
 
                     async for response in session.receive():
+                        if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                            cancel_token.check_cancelled()
                         server_content = getattr(response, "server_content", None)
                         if not server_content:
                             _debug(f"receiver: response with no server_content: {response!r}")
@@ -351,6 +483,219 @@ class GeminiTranslator:
 
         except Exception as e:
             raise _classify_gemini_error(e) from e
+
+    async def translate_wav_chunked(
+        self,
+        input_wav: Path,
+        output_wav: Path,
+        *,
+        checkpoint_dir: Path | None = None,
+        max_chunk_seconds: float = MAX_CHUNK_SECONDS,
+        stream_chunk_bytes: int = 3200,
+        drift_warn_ratio: float = DEFAULT_DRIFT_WARN_RATIO,
+    ) -> dict[str, Any]:
+        """Translate a 16kHz mono s16 WAV using bounded, checkpointed chunks.
+
+        - Splits input at silence boundaries (<= ``max_chunk_seconds``).
+        - Saves ``live-chunk-XXX.wav`` + ``live-chunk-XXX.json`` sidecars.
+        - On resume/retry, skips already-checkpointed valid chunks.
+        - Falls back across ``fallback_models`` at chunk boundaries.
+        - Concatenates 24kHz mono s16 output chunks into ``output_wav`` and
+          computes total drift metadata.
+        """
+        input_wav = Path(input_wav)
+        output_wav = Path(output_wav)
+        ckpt_dir = Path(checkpoint_dir) if checkpoint_dir is not None else output_wav.parent / "live-chunks"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        cancel_token = current_cancel_token.get()
+
+        spans = split_wav_silence_boundaries(input_wav, max_chunk_seconds=max_chunk_seconds)
+        if not spans:
+            raise InvalidAudioError(f"Input audio is empty: {input_wav}")
+
+        voice_mode = (
+            "preset" if (self.voice_name and self.voice_name.lower() not in ("mirror", "auto", "default")) else "mirror"
+        )
+        eff_voice_name = (self.voice_name or "").strip().lower() if voice_mode == "preset" else ""
+        context_hash = hashlib.sha256((self.system_instruction or "").encode("utf-8")).hexdigest()[:16]
+        source_sha256 = hashlib.sha256(input_wav.read_bytes()).hexdigest()[:16]
+        candidate_models = [self.model_name] + [m for m in self.fallback_models if m != self.model_name]
+        checkpoints: list[LiveChunkCheckpoint] = []
+        total_input_ms = 0
+        total_output_ms = 0
+        drift_warnings: list[str] = []
+
+        with wave.open(str(input_wav), "rb") as in_wf:
+            in_rate = in_wf.getframerate()
+            in_width = in_wf.getsampwidth()
+            in_channels = in_wf.getnchannels()
+
+            for idx, (start_ms, end_ms) in enumerate(spans):
+                if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                    cancel_token.check_cancelled()
+                chunk_wav = ckpt_dir / f"live-chunk-{idx:03d}.wav"
+                chunk_meta = ckpt_dir / f"live-chunk-{idx:03d}.json"
+                input_dur_ms = max(0, end_ms - start_ms)
+
+                # Reuse valid checkpointed chunk on resume/reconnect.
+                if chunk_wav.is_file() and chunk_wav.stat().st_size > 44 and chunk_meta.is_file():
+                    try:
+                        saved = json.loads(chunk_meta.read_text(encoding="utf-8"))
+                        if (
+                            saved.get("input_start_ms") == start_ms
+                            and saved.get("input_end_ms") == end_ms
+                            and saved.get("target_language") == self.target_language
+                            and saved.get("voice_mode") == voice_mode
+                            and saved.get("voice_name", "") == eff_voice_name
+                            and saved.get("context_hash", "") == context_hash
+                            and saved.get("source_sha256", "") == source_sha256
+                        ):
+                            ckpt = LiveChunkCheckpoint(
+                                chunk_index=idx,
+                                input_start_ms=start_ms,
+                                input_end_ms=end_ms,
+                                output_duration_ms=int(saved.get("output_duration_ms", 0)),
+                                model_used=str(saved.get("model_used", self.model_name)),
+                                target_language=self.target_language,
+                                voice_mode=voice_mode,
+                                voice_name=eff_voice_name,
+                                context_hash=context_hash,
+                                source_sha256=source_sha256,
+                                wav_path=str(chunk_wav),
+                            )
+                            checkpoints.append(ckpt)
+                            total_input_ms += input_dur_ms
+                            total_output_ms += ckpt.output_duration_ms
+                            continue
+                    except (OSError, json.JSONDecodeError, ValueError):
+                        pass
+
+                start_frame = int(round(start_ms * in_rate / 1000.0))
+                end_frame = int(round(end_ms * in_rate / 1000.0))
+                in_wf.setpos(min(start_frame, in_wf.getnframes()))
+                raw_pcm = in_wf.readframes(max(0, end_frame - start_frame))
+                if in_channels > 1 and in_width == 2:
+                    # Ensure mono s16 PCM for Live API
+                    samples = struct.unpack(f"<{len(raw_pcm) // 2}h", raw_pcm)
+                    raw_pcm = struct.pack(f"<{len(samples) // in_channels}h", *samples[::in_channels])
+
+                async def _iter_pcm(data: bytes = raw_pcm) -> AsyncIterator[bytes]:
+                    for off in range(0, len(data), stream_chunk_bytes):
+                        if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                            cancel_token.check_cancelled()
+                        yield data[off : off + stream_chunk_bytes]
+                        await asyncio.sleep(0)
+
+                last_exc: Exception | None = None
+                pcm_out = b""
+                used_model = self.model_name
+                for cand in candidate_models:
+                    sink = _ByteBufferSink(path=chunk_wav)
+                    try:
+                        await self.translate_stream(_iter_pcm(), sink, model_override=cand)  # type: ignore[arg-type]
+                        pcm_out = sink.getvalue()
+                        used_model = cand
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "Live translate chunk %d failed on %s (%s); trying next fallback at chunk boundary",
+                            idx,
+                            cand,
+                            exc,
+                        )
+                        continue
+                if last_exc is not None:
+                    raise last_exc
+
+                out_dur_ms = int(round(len(pcm_out) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES)))
+                chunk_wav.parent.mkdir(parents=True, exist_ok=True)
+                with wave.open(str(chunk_wav), "wb") as out_wf:
+                    out_wf.setnchannels(1)
+                    out_wf.setsampwidth(SAMPLE_WIDTH_BYTES)
+                    out_wf.setframerate(OUTPUT_SAMPLE_RATE)
+                    out_wf.writeframes(pcm_out)
+
+                ckpt = LiveChunkCheckpoint(
+                    chunk_index=idx,
+                    input_start_ms=start_ms,
+                    input_end_ms=end_ms,
+                    output_duration_ms=out_dur_ms,
+                    model_used=used_model,
+                    target_language=self.target_language,
+                    voice_mode=voice_mode,
+                    voice_name=eff_voice_name,
+                    context_hash=context_hash,
+                    source_sha256=source_sha256,
+                    wav_path=str(chunk_wav),
+                )
+                chunk_meta.write_text(json.dumps(asdict(ckpt), indent=2, ensure_ascii=False), encoding="utf-8")
+                checkpoints.append(ckpt)
+                total_input_ms += input_dur_ms
+                total_output_ms += out_dur_ms
+
+                if input_dur_ms > 0:
+                    drift_ratio = abs(ckpt.drift_ms) / float(input_dur_ms)
+                    if drift_ratio > drift_warn_ratio:
+                        msg = (
+                            f"Chunk {idx} drift {ckpt.drift_ms:+d}ms "
+                            f"({drift_ratio * 100:.1f}% vs {input_dur_ms}ms input) exceeds {drift_warn_ratio * 100:.0f}%"
+                        )
+                        logger.warning(msg)
+                        drift_warnings.append(msg)
+
+        # Place each chunk at its input_start_ms offset so drift cannot accumulate
+        # across chunk boundaries; warn if a chunk overruns its slot.
+        output_wav.parent.mkdir(parents=True, exist_ok=True)
+        bytes_per_frame = SAMPLE_WIDTH_BYTES  # mono s16
+        cursor_frame = 0
+        with wave.open(str(output_wav), "wb") as final_wf:
+            final_wf.setnchannels(1)
+            final_wf.setsampwidth(SAMPLE_WIDTH_BYTES)
+            final_wf.setframerate(OUTPUT_SAMPLE_RATE)
+            for idx, ckpt in enumerate(checkpoints):
+                target_start_frame = int(round(ckpt.input_start_ms * OUTPUT_SAMPLE_RATE / 1000.0))
+                if target_start_frame > cursor_frame:
+                    pad_frames = target_start_frame - cursor_frame
+                    final_wf.writeframes(b"\x00" * (pad_frames * bytes_per_frame))
+                    cursor_frame = target_start_frame
+                elif target_start_frame < cursor_frame:
+                    overrun_ms = int(round((cursor_frame - target_start_frame) * 1000.0 / OUTPUT_SAMPLE_RATE))
+                    msg = (
+                        f"Chunk {idx} starts {overrun_ms}ms late because previous chunk overran "
+                        f"input_start_ms={ckpt.input_start_ms}ms"
+                    )
+                    logger.warning(msg)
+                    drift_warnings.append(msg)
+                with wave.open(ckpt.wav_path, "rb") as cw:
+                    pcm_data = cw.readframes(cw.getnframes())
+                    final_wf.writeframes(pcm_data)
+                    cursor_frame += len(pcm_data) // bytes_per_frame
+
+        total_drift_ms = total_output_ms - total_input_ms
+        if total_input_ms > 0 and abs(total_drift_ms) / float(total_input_ms) > drift_warn_ratio:
+            logger.warning(
+                "Live translate total drift %+dms (%.1f%% of %dms source)",
+                total_drift_ms,
+                (abs(total_drift_ms) / float(total_input_ms)) * 100.0,
+                total_input_ms,
+            )
+
+        self.model_used = checkpoints[-1].model_used if checkpoints else self.model_name
+        return {
+            "path": str(output_wav),
+            "sample_rate": OUTPUT_SAMPLE_RATE,
+            "channels": 1,
+            "duration_ms": total_output_ms,
+            "input_duration_ms": total_input_ms,
+            "total_drift_ms": total_drift_ms,
+            "drift_warnings": drift_warnings,
+            "model_used": self.model_used,
+            "target_language": self.target_language,
+            "voice_mode": voice_mode,
+            "chunks": [asdict(c) for c in checkpoints],
+        }
 
     @staticmethod
     def _import_genai():

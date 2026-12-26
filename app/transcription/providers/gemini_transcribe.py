@@ -15,11 +15,15 @@ from pathlib import Path
 from app.domain.models import WordTimestamp
 from app.errors import GeminiError
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_STT_FALLBACKS,
+    DEFAULT_BATCH_STT_MODEL,
+)
 from app.providers.retry import execute_with_retry
 
 logger = logging.getLogger("app.transcription.gemini_transcribe")
 
-MODEL_ID = "gemini-3.5-transcribe"
+MODEL_ID = DEFAULT_BATCH_STT_MODEL
 INLINE_BYTE_THRESHOLD = 90 * 1024 * 1024
 
 
@@ -169,7 +173,7 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
     return out
 
 
-DEFAULT_FALLBACK_MODELS: list[str] = ["gemini-transcribe-1", "gemini-2.5-flash"]
+DEFAULT_FALLBACK_MODELS: list[str] = list(DEFAULT_BATCH_STT_FALLBACKS)
 
 
 class GeminiTranscribeProvider:

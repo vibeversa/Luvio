@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Protocol
 
 from app.domain.models import WordTimestamp
+from app.orchestration.model_catalog import DEFAULT_BATCH_STT_MODEL
 from app.transcription.service import load_transcript, save_transcript
 
-MODEL_ID = "gemini-3.5-transcribe"
+MODEL_ID = DEFAULT_BATCH_STT_MODEL
 
 
 class TargetSTTProvider(Protocol):

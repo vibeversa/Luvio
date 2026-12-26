@@ -19,6 +19,17 @@ class SegmentStatus(str, Enum):
     NEEDS_REWRITE = "needs_rewrite"
 
 
+class PipelineMode(str, Enum):
+    """Selectable dubbing pipeline workflows."""
+
+    REGULAR = "regular"
+    LIVE_SEGMENTED = "live_segmented"
+    LIVE_TRANSLATE = "live_translate"
+
+
+PIPELINE_MODE_VALUES: tuple[str, ...] = tuple(m.value for m in PipelineMode)
+
+
 class PipelineState(str, Enum):
     """Resumable job stages (PLAN section 46).
 

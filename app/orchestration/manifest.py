@@ -23,6 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.enums import PipelineState
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_STT_MODEL,
+    DEFAULT_BATCH_TTS_MODEL,
+    DEFAULT_TRANSLATION_MODEL,
+)
 
 MANIFEST_VERSION = "dub-v2"
 JOB_SUBDIRS = ("source", "transcript", "translation", "tts", "alignment", "mix", "output")
@@ -42,12 +47,14 @@ class JobManifest:
     status: str = PipelineState.SOURCE_READY.value
     models: dict[str, str] = field(
         default_factory=lambda: {
-            "transcribe": "gemini-3.5-transcribe",
-            "translation": "gemini-3.8-flash",
-            "tts": "gemini-3.1-flash-tts-preview",
+            "transcribe": DEFAULT_BATCH_STT_MODEL,
+            "translation": DEFAULT_TRANSLATION_MODEL,
+            "tts": DEFAULT_BATCH_TTS_MODEL,
         }
     )
     completed_stages: list[str] = field(default_factory=list)
+    skipped_stages: list[str] = field(default_factory=list)
+    mode_meta: dict[str, Any] = field(default_factory=dict)
     artifacts: dict[str, str] = field(default_factory=dict)
     stage_artifacts: dict[str, dict[str, str]] = field(default_factory=dict)
     # Snapshot of the parameters a run was *requested* with (not the models it
@@ -81,6 +88,8 @@ class JobManifest:
             status=str(data.get("status", PipelineState.SOURCE_READY.value)),
             models=dict(data.get("models", {})),
             completed_stages=list(data.get("completed_stages", [])),
+            skipped_stages=list(data.get("skipped_stages", [])),
+            mode_meta=dict(data.get("mode_meta", {})),
             artifacts=dict(data.get("artifacts", {})),
             stage_artifacts=dict(data.get("stage_artifacts", {})),
             params=dict(data.get("params", {})),

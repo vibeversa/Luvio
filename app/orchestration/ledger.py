@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-DEFAULT_TTS_MODEL = "gemini-3.1-flash-tts-preview"
+from app.orchestration.model_catalog import DEFAULT_BATCH_TTS_MODEL, get_model_spec
+
+DEFAULT_TTS_MODEL = DEFAULT_BATCH_TTS_MODEL
 
 
 @dataclass
@@ -30,6 +32,9 @@ class QuotaLedger:
     def remaining_for(self, model: str = DEFAULT_TTS_MODEL) -> int:
         if model == DEFAULT_TTS_MODEL:
             return max(0, self.daily_limit - self.used)
+        spec = get_model_spec(model)
+        if spec is not None and spec.rpd > 0 and not spec.rpd_unlimited:
+            return max(0, spec.rpd - self.model_usage.get(model, 0))
         return max(0, 1000 - self.model_usage.get(model, 0))
 
     def record_usage(self, model: str, count: int = 1, base: Path = Path(".dub/quota")) -> None:

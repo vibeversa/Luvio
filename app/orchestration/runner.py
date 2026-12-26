@@ -25,7 +25,21 @@ from app.domain.models import DEFAULT_VOICE_PROFILE, DubbingProject, DubbingSegm
 from app.errors import ConfigurationError
 from app.keys import ApiKeyPool
 from app.orchestration import manifest as v2manifest
+from app.orchestration.model_catalog import (
+    DEFAULT_LIVE_TRANSLATE_FALLBACKS,
+    DEFAULT_LIVE_TRANSLATE_MODEL,
+    resolve_model_id,
+)
 from app.orchestration.rerun import context_params
+
+LIVE_TRANSLATE_SKIPPED_STAGES: tuple[str, ...] = (
+    PipelineState.TRANSCRIBED.value,
+    PipelineState.SEGMENTED.value,
+    PipelineState.TRANSLATED.value,
+    PipelineState.TTS_PARTIAL.value,
+    PipelineState.ALIGNED.value,
+    PipelineState.TIMED.value,
+)
 from app.util.process_manager import (
     JobCancelledError,
     JobPausedError,
@@ -194,6 +208,7 @@ class StudioContext:
     #: stable value to record in the manifest for a later re-run to compare.
     voice_request: str = ""
     gender: str = "auto"
+    pipeline_mode: str = "regular"
     tts_strategy: str = "balanced"
     live_benchmark_passed: bool = False
     ffmpeg_path: Path = Path("ffmpeg")
@@ -210,6 +225,8 @@ class StudioContext:
     voice_pinned: bool = False
     #: Requested model overrides, recorded verbatim so a re-run can tell
     #: "same models" from "swapped the TTS model".
+    gemini_model: str | None = None
+    live_translate_fallbacks: list[str] | tuple[str, ...] | None = None
     translation_model: str | None = None
     transcribe_model: str | None = None
     tts_model: str | None = None
@@ -220,6 +237,7 @@ class StudioContext:
     tts_primary: Any = None
     tts_overflow: Any = None
     target_transcriber: Any = None
+    live_translator: Any = None
     project: DubbingProject | None = None
     cancel_token: Any = None
     job_id: str = ""
@@ -238,6 +256,7 @@ def default_studio_context(
     context: str = "auto",
     vocal_removal: str = "auto",
     mute_speech: bool = False,
+    pipeline_mode: str = "regular",
     tts_strategy: str = "balanced",
     ffmpeg_path: Path = Path("ffmpeg"),
     audio_bitrate: str = "128k",
@@ -245,6 +264,8 @@ def default_studio_context(
     dialogue_db: float = 4.0,
     final_destination: Path | None = None,
     force_stage: str | None = None,
+    gemini_model: str | None = None,
+    live_translate_fallbacks: list[str] | tuple[str, ...] | None = None,
     translation_model: str | None = None,
     translation_fallbacks: list[str] | tuple[str, ...] | None = None,
     transcribe_model: str | None = None,
@@ -269,35 +290,74 @@ def default_studio_context(
     from app.tts.service import TTSService
 
     key_pool = ApiKeyPool.ensure(api_key)
+    mode = (pipeline_mode or "regular").strip().lower()
+    if mode not in ("regular", "live_segmented", "live_translate"):
+        raise ConfigurationError(f"unknown pipeline_mode {pipeline_mode!r}")
+
+    eff_transcribe = resolve_model_id(transcribe_model) if transcribe_model else None
+    eff_translation = resolve_model_id(translation_model) if translation_model else None
+    eff_repair = resolve_model_id(repair_model) if repair_model else None
+    eff_tts = resolve_model_id(tts_model) if tts_model else None
+    eff_gemini = resolve_model_id(gemini_model) if gemini_model else DEFAULT_LIVE_TRANSLATE_MODEL
+
+    live_translator = None
+    if mode == "live_translate":
+        from app.gemini import GeminiTranslator
+
+        voice_for_live = None
+        if voice_pinned and voice.voice_name and voice.voice_name.lower() not in ("mirror", "auto", "default"):
+            voice_for_live = voice.voice_name
+        sys_inst = None
+        if context and context.strip().lower() not in ("auto", ""):
+            sys_inst = f"Video dubbing context / genre: {context.strip()}."
+        live_translator = GeminiTranslator(
+            key_pool,
+            model_name=eff_gemini,
+            target_language=target_language,
+            fallback_models=(
+                list(live_translate_fallbacks)
+                if live_translate_fallbacks is not None
+                else list(DEFAULT_LIVE_TRANSLATE_FALLBACKS)
+            ),
+            voice_name=voice_for_live,
+            system_instruction=sys_inst,
+        )
 
     stt_kwargs: dict[str, Any] = {}
-    if transcribe_model:
-        stt_kwargs["model"] = transcribe_model
+    if eff_transcribe:
+        stt_kwargs["model"] = eff_transcribe
     if transcribe_fallbacks is not None:
         stt_kwargs["fallback_models"] = transcribe_fallbacks
     stt = GeminiTranscribeProvider(key_pool, **stt_kwargs)
 
     tr_kwargs: dict[str, Any] = {}
-    if translation_model:
-        tr_kwargs["model"] = translation_model
+    if eff_translation:
+        tr_kwargs["model"] = eff_translation
     if translation_fallbacks is not None:
         tr_kwargs["fallback_models"] = translation_fallbacks
     flash_tr = GeminiFlashTranslator(key_pool, **tr_kwargs)
 
     rep_kwargs: dict[str, Any] = {}
-    if repair_model:
-        rep_kwargs["model"] = repair_model
+    if eff_repair:
+        rep_kwargs["model"] = eff_repair
     if repair_fallbacks is not None:
         rep_kwargs["fallback_models"] = repair_fallbacks
     flash_rep = GeminiFlashLiteRepair(key_pool, **rep_kwargs)
 
     tts_kwargs: dict[str, Any] = {}
-    if tts_model:
-        tts_kwargs["model"] = tts_model
+    if eff_tts:
+        tts_kwargs["model"] = eff_tts
     if tts_fallbacks is not None:
         tts_kwargs["fallback_models"] = tts_fallbacks
     flash_tts = GeminiFlashTTSProvider(key_pool, **tts_kwargs)
     live_tts = GeminiLiveTTSProvider(key_pool)
+
+    tts_service = TTSService(
+        flash_tts,
+        live_tts,
+        strategy=tts_strategy,
+        force_live_tts=(mode == "live_segmented"),
+    )
 
     return StudioContext(
         api_key=key_pool.current_key,
@@ -306,6 +366,7 @@ def default_studio_context(
         target_language=target_language,
         voice=voice,
         gender=gender,
+        pipeline_mode=mode,
         context=context,
         vocal_removal=vocal_removal,
         mute_speech=mute_speech,
@@ -317,6 +378,8 @@ def default_studio_context(
         input_path=input_path,
         final_destination=final_destination,
         force_stage=force_stage,
+        gemini_model=gemini_model,
+        live_translate_fallbacks=live_translate_fallbacks,
         translation_model=translation_model,
         transcribe_model=transcribe_model,
         tts_model=tts_model,
@@ -324,8 +387,9 @@ def default_studio_context(
         source_transcriber=stt,
         translator=TranslationService(flash_tr, flash_rep),
         repair_translator=flash_rep,
-        tts_primary=TTSService(flash_tts, live_tts, strategy=tts_strategy),
+        tts_primary=tts_service,
         target_transcriber=stt,
+        live_translator=live_translator,
         cancel_token=cancel_token,
         job_id=job_id,
         voice_pinned=voice_pinned,
@@ -399,10 +463,15 @@ async def run_studio_job(
     from app.tts.service import chunk_filename
     from app.util.async_subprocess import run_blocking
 
-    if ctx.source_transcriber is None or ctx.translator is None:
-        raise ConfigurationError("studio context missing transcription/translation providers")
-    if ctx.tts_primary is None or ctx.target_transcriber is None:
-        raise ConfigurationError("studio context missing TTS/alignment providers")
+    pipeline_mode = (getattr(ctx, "pipeline_mode", "regular") or "regular").strip().lower()
+    if pipeline_mode == "live_translate":
+        if ctx.live_translator is None:
+            raise ConfigurationError("studio context missing live_translator for live_translate mode")
+    else:
+        if ctx.source_transcriber is None or ctx.translator is None:
+            raise ConfigurationError("studio context missing transcription/translation providers")
+        if ctx.tts_primary is None or ctx.target_transcriber is None:
+            raise ConfigurationError("studio context missing TTS/alignment providers")
 
     try:
         manifest = v2manifest.load_manifest(v2manifest.job_dir_for(Path(base_dir), job_id))
@@ -429,6 +498,11 @@ async def run_studio_job(
     manifest.source_language = ctx.source_language
     manifest.target_language = ctx.target_language
     manifest.params = {**getattr(manifest, "params", {}), **context_params(ctx)}
+    manifest.mode_meta = {**getattr(manifest, "mode_meta", {}), "pipeline_mode": pipeline_mode}
+    if pipeline_mode == "live_translate":
+        manifest.skipped_stages = list(LIVE_TRANSLATE_SKIPPED_STAGES)
+    else:
+        manifest.skipped_stages = []
     v2manifest.save_manifest(job_dir, manifest)
     if ctx.force_stage:
         prune_stages(manifest, ctx.force_stage)
@@ -1042,17 +1116,82 @@ async def run_studio_job(
         )
         v2manifest.mark_stage_complete(job_dir, "RENDERED", {"final": str(final.relative_to(job_dir))})
 
-    handlers = {
-        "SOURCE_READY": h_source_ready,
-        "TRANSCRIBED": h_transcribed,
-        "SEGMENTED": h_segmented,
-        "TRANSLATED": h_translated,
-        "TTS_PARTIAL": h_tts,
-        "ALIGNED": h_aligned,
-        "TIMED": h_timed,
-        "MIXED": h_mixed,
-        "RENDERED": h_rendered,
-    }
+    async def h_mixed_live_translate(_: Path) -> None:
+        assert ctx.live_translator is not None
+        source_audio = job_dir / "source" / "audio.wav"
+        live_out = job_dir / "tts" / "live-translated.wav"
+        ckpt_dir = job_dir / "tts" / "live-chunks"
+        meta = await ctx.live_translator.translate_wav_chunked(
+            source_audio,
+            live_out,
+            checkpoint_dir=ckpt_dir,
+        )
+        manifest_now = v2manifest.load_manifest(job_dir)
+        manifest_now.artifacts["live_translated_audio"] = str(live_out.relative_to(job_dir))
+        manifest_now.models["live_translate"] = str(meta.get("model_used", ""))
+        manifest_now.mode_meta = {
+            **getattr(manifest_now, "mode_meta", {}),
+            "pipeline_mode": "live_translate",
+            "live_translated_audio": meta,
+        }
+        v2manifest.save_manifest(job_dir, manifest_now)
+
+        raw_bed = await run_blocking(
+            extract_source_audio,
+            ctx.input_path,
+            job_dir / "mix" / "background.wav",
+            sample_rate=_dialogue_rate(live_out),
+            channels=1,
+        )
+        bed = raw_bed
+        from app.media.separation import get_vocal_separator
+
+        separator = get_vocal_separator(ctx.vocal_removal)
+        if separator.is_available():
+            sep_res = await run_blocking(separator.separate, raw_bed, job_dir / "mix" / "separation")
+            if sep_res.success and sep_res.background_path and sep_res.background_path.exists():
+                bed = sep_res.background_path
+                logger.info("Using vocal-separated background track: %s", bed)
+
+        dur_ms = int(wav_duration_ms(live_out))
+        windows = [(0, max(1, dur_ms))] if dur_ms > 0 else []
+        await run_blocking(
+            mix_final,
+            live_out,
+            bed,
+            job_dir / "mix" / "mixed.wav",
+            windows,
+            dialogue_db=ctx.dialogue_db,
+            bed_db=ctx.bed_db,
+            mute_speech=ctx.mute_speech,
+        )
+        v2manifest.mark_stage_complete(
+            job_dir,
+            "MIXED",
+            {
+                "mixed": "mix/mixed.wav",
+                "live_translated_audio": str(live_out.relative_to(job_dir)),
+            },
+        )
+
+    if pipeline_mode == "live_translate":
+        handlers = {
+            "SOURCE_READY": h_source_ready,
+            "MIXED": h_mixed_live_translate,
+            "RENDERED": h_rendered,
+        }
+    else:
+        handlers = {
+            "SOURCE_READY": h_source_ready,
+            "TRANSCRIBED": h_transcribed,
+            "SEGMENTED": h_segmented,
+            "TRANSLATED": h_translated,
+            "TTS_PARTIAL": h_tts,
+            "ALIGNED": h_aligned,
+            "TIMED": h_timed,
+            "MIXED": h_mixed,
+            "RENDERED": h_rendered,
+        }
     await run_stages(job_dir, handlers, cancel_token=ctx.cancel_token, job_id=job_id)
 
     final = final_output_path(job_dir)

@@ -10,10 +10,11 @@ import pytest
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment, VoiceProfile
 from app.errors import ConfigurationError, QuotaExceededError
+from app.orchestration.model_catalog import DEFAULT_BATCH_TTS_MODEL, DEFAULT_LIVE_TTS_MODEL
 from app.tts.service import TTSService, chunk_filename, tts_cache_key
 
-TTS_MODEL = "gemini-3.1-flash-tts-preview"
-LIVE_MODEL = "gemini-3.8-live"
+TTS_MODEL = DEFAULT_BATCH_TTS_MODEL
+LIVE_MODEL = DEFAULT_LIVE_TTS_MODEL
 
 VOICE = VoiceProfile(
     id="fa-narrator-01",

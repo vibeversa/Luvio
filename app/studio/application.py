@@ -69,6 +69,7 @@ class StudioJobRequest:
     job_id: str | None = None
     source_language: str = "auto"
     target_language: str = "fa"
+    pipeline_mode: str = "regular"
     voice: str = "fa-narrator-01"
     gender: str = "auto"
     context: str = "auto"
@@ -79,6 +80,7 @@ class StudioJobRequest:
     dialogue_db: float = 4.0
     resume: bool = False
     force_stage: str | None = None
+    gemini_model: str | None = None
     translation_model: str | None = None
     transcribe_model: str | None = None
     tts_model: str | None = None
@@ -210,6 +212,7 @@ class StudioApplication:
             "stage": stage if (not is_failure and not is_paused) else manifest.failed_stage,
             "status": manifest.status,
             "completed_stages": list(manifest.completed_stages),
+            "skipped_stages": list(getattr(manifest, "skipped_stages", []) or []),
             "failed_stage": manifest.failed_stage,
             "error": manifest.error,
             "artifacts": dict(manifest.stage_artifacts.get(stage, {})),
@@ -392,24 +395,32 @@ class StudioApplication:
         segment_count = len(project.segments) if project else 0
 
         # Build list of all stages with their current state
+        skipped_stages = list(getattr(manifest, "skipped_stages", []) or [])
         stage_states: list[dict[str, Any]] = []
         for stage_enum in STAGE_ORDER:
             name = stage_enum.value
             is_complete = name in verified_stages
+            is_skipped = name in skipped_stages
             is_failed = manifest.failed_stage == name
             stage_states.append(
                 {
                     "name": name,
                     "completed": is_complete,
+                    "skipped": is_skipped,
                     "failed": is_failed,
                 }
             )
 
+        rec_params = manifest_params(manifest)
+        pipeline_mode = str(rec_params.get("pipeline_mode") or "regular").strip().lower()
         return {
             "job_id": manifest.job_id,
             "status": manifest.status,
+            "pipeline_mode": pipeline_mode,
             "is_running": is_running,
             "completed_stages": verified_stages,
+            "skipped_stages": skipped_stages,
+            "mode_meta": dict(getattr(manifest, "mode_meta", {}) or {}),
             "all_stages": stage_states,
             "failed_stage": manifest.failed_stage,
             "error": manifest.error,
@@ -420,7 +431,7 @@ class StudioApplication:
             "target_language": manifest.target_language,
             "source_duration_ms": manifest.source_duration_ms,
             "models": manifest.models,
-            "params": manifest_params(manifest),
+            "params": rec_params,
             "artifacts": verified_artifacts,
             "segment_count": segment_count,
             "created_at": manifest.created_at,
@@ -898,8 +909,10 @@ class StudioApplication:
             "changed": sorted(overlay),
         }
 
-    def inspect_media(self, input_path: Path | str) -> dict[str, Any]:
+    def inspect_media(self, input_path: Path | str, *, pipeline_mode: str = "regular") -> dict[str, Any]:
         """Inspect media file and evaluate quota requirements + warnings before starting."""
+        from app.orchestration.model_catalog import estimate_job_preflight
+
         p = Path(input_path).resolve()
         if not p.is_file():
             raise FileNotFoundError(f"Input file not found: {p}")
@@ -909,14 +922,17 @@ class StudioApplication:
         ledger = QuotaLedger.load()
         rem = {DEFAULT_TTS_MODEL: ledger.remaining_for(DEFAULT_TTS_MODEL)}
         qplan = QuotaPlanner().plan(info.duration_seconds, remaining=rem)
+        preflight = estimate_job_preflight(info.duration_seconds, pipeline_mode=pipeline_mode)
 
         quota_warning = None
-        if qplan.fallback_tts_chunks > 0:
+        if pipeline_mode == "regular" and qplan.fallback_tts_chunks > 0:
             quota_warning = (
                 f"{qplan.fallback_tts_chunks} of {qplan.primary_tts_chunks + qplan.fallback_tts_chunks} "
                 f"TTS chunks will use fallback model {FALLBACK_TTS_MODEL} due to daily quota limit. "
                 f"Expect an audible voice/prosody shift mid-video."
             )
+        elif preflight.get("warnings"):
+            quota_warning = preflight["warnings"][0]
 
         return {
             "path": str(p),
@@ -926,12 +942,15 @@ class StudioApplication:
             "has_audio": info.has_audio,
             "video_codec": info.video_codec,
             "audio_codec": info.audio_codec,
+            "preflight": preflight,
             "quota_plan": {
                 "source_stt_requests": qplan.source_stt_requests,
                 "translation_requests": qplan.translation_requests,
                 "primary_tts_chunks": qplan.primary_tts_chunks,
                 "fallback_tts_chunks": qplan.fallback_tts_chunks,
-                "estimated_api_calls": qplan.estimated_api_calls,
+                "estimated_api_calls": preflight["estimated_api_calls"],
+                "cost_tier": preflight["cost_tier"],
+                "rpd_pressure": preflight["rpd_pressure"],
                 "warning": quota_warning,
             },
         }
@@ -986,6 +1005,11 @@ class StudioApplication:
 
         source_lang = req.source_language or self.config.source_language or "auto"
         target_lang = req.target_language or self.config.target_language or "fa"
+        pipeline_mode = (
+            (req.pipeline_mode or getattr(self.config, "pipeline_mode", "regular") or "regular").strip().lower()
+        )
+        if pipeline_mode not in ("regular", "live_segmented", "live_translate"):
+            raise ConfigurationError(f"Invalid pipeline_mode: {pipeline_mode!r}")
 
         ctx = default_studio_context(
             api_key=active_keys,
@@ -994,6 +1018,7 @@ class StudioApplication:
             target_language=target_lang,
             voice=voice,
             gender=req.gender,
+            pipeline_mode=pipeline_mode,
             context=req.context or self.config.context,
             vocal_removal=req.vocal_removal or self.config.vocal_removal,
             mute_speech=req.mute_speech or self.config.mute_speech,
@@ -1004,12 +1029,25 @@ class StudioApplication:
             dialogue_db=req.dialogue_db if req.dialogue_db is not None else getattr(self.config, "dialogue_db", 4.0),
             final_destination=output_path,
             force_stage=req.force_stage.upper() if req.force_stage else None,
+            gemini_model=req.gemini_model or getattr(self.config, "gemini_model", None),
+            live_translate_fallbacks=getattr(self.config, "live_translate_fallbacks", None),
             translation_model=req.translation_model or self.config.translation_model,
             translation_fallbacks=self.config.translation_fallbacks,
             transcribe_model=req.transcribe_model or self.config.transcribe_model,
             transcribe_fallbacks=self.config.transcribe_fallbacks,
-            tts_model=req.tts_model or self.config.tts_model,
-            tts_fallbacks=self.config.tts_fallbacks,
+            tts_model=(
+                req.tts_model
+                or (
+                    getattr(self.config, "live_tts_model", self.config.tts_model)
+                    if pipeline_mode == "live_segmented"
+                    else self.config.tts_model
+                )
+            ),
+            tts_fallbacks=(
+                getattr(self.config, "live_tts_fallbacks", self.config.tts_fallbacks)
+                if pipeline_mode == "live_segmented"
+                else self.config.tts_fallbacks
+            ),
             repair_model=req.repair_model or self.config.repair_model,
             repair_fallbacks=self.config.repair_fallbacks,
             cancel_token=cancel_token,
@@ -1169,6 +1207,7 @@ class StudioApplication:
             job_dir=job_dir.parent.parent,
             source_language=source_lang,
             target_language=target_lang,
+            pipeline_mode=_str("pipeline_mode", "regular"),
             voice=voice,
             gender=_str("gender", "auto"),
             context=_str("context", "auto"),
@@ -1179,6 +1218,7 @@ class StudioApplication:
             dialogue_db=_float("dialogue_db", 4.0),
             resume=True,
             force_stage=force_stage,
+            gemini_model=params.get("gemini_model") or None,
             translation_model=params.get("translation_model") or None,
             transcribe_model=params.get("transcribe_model") or None,
             tts_model=params.get("tts_model") or None,
@@ -1538,6 +1578,12 @@ class StudioApplication:
             source_duration_ms=manifest.source_duration_ms,
             models=dict(manifest.models),
             completed_stages=[s for s in manifest.completed_stages if s in kept],
+            skipped_stages=(
+                list(getattr(manifest, "skipped_stages", []) or [])
+                if str(plan.merged.get("pipeline_mode") or "regular").strip().lower() == "live_translate"
+                else []
+            ),
+            mode_meta={"pipeline_mode": str(plan.merged.get("pipeline_mode") or "regular").strip().lower()},
             artifacts={k: v for k, v in manifest.artifacts.items()},
             stage_artifacts={k: v for k, v in manifest.stage_artifacts.items() if k in kept},
             params=dict(plan.merged),

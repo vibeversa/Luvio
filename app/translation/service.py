@@ -15,6 +15,10 @@ from typing import Any, Protocol
 
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment
+from app.orchestration.model_catalog import (
+    DEFAULT_REPAIR_MODEL,
+    DEFAULT_TRANSLATION_MODEL,
+)
 from app.orchestration.planner import plan_translation
 from app.translation.diacritics import apply_persian_diacritics
 from app.translation.prompts import (
@@ -26,8 +30,8 @@ from app.translation.validators import collect_repair_ids, validate_translation_
 
 logger = logging.getLogger("app.translation.service")
 
-MODEL_ID = "gemini-3.8-flash"
-REPAIR_MODEL_ID = "gemini-3.5-flash-lite"
+MODEL_ID = DEFAULT_TRANSLATION_MODEL
+REPAIR_MODEL_ID = DEFAULT_REPAIR_MODEL
 
 # Overlap context when a (rare) split is unavoidable (PLAN section 42).
 SPLIT_OVERLAP = 2

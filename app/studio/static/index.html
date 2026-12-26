@@ -552,6 +552,20 @@
       </div>
 
       <div class="field">
+        <label class="label" for="pipeline-mode-select">Pipeline Mode</label>
+        <select class="select" id="pipeline-mode-select" name="pipeline_mode">
+          <option value="regular">Regular — Batch STT, Translate &amp; Batch TTS (Production Baseline)</option>
+          <option value="live_segmented">Live Segmented — Batch STT &amp; Live API TTS (Translation Shares Project RPD)</option>
+          <option value="live_translate">Live Translate — Continuous Audio-to-Audio (Global Context &amp; Voice)</option>
+        </select>
+        <span class="field-hint" id="pipeline-mode-hint">Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.</span>
+        <div class="inspect-warn" id="live-translate-notice" hidden style="margin-top:8px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <span>Continuous audio-to-audio workflow. Individual transcript editing, per-line re-translation, and manual timing overrides are unavailable in this mode.</span>
+        </div>
+      </div>
+
+      <div class="field">
         <label class="label" for="output-path">Output Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
         <input class="input" type="text" id="output-path" placeholder="Defaults to &lt;input&gt;_dubbed.mp4" autocomplete="off">
       </div>

@@ -38,8 +38,29 @@ from typing import Any
 from app.domain.enums import STAGE_ORDER, PipelineState, SegmentStatus
 from app.domain.models import DubbingProject
 from app.errors import ConfigurationError
+from app.orchestration.model_catalog import LIVE_STT_HAS_WORD_TIMESTAMPS
 
 logger = logging.getLogger("app.orchestration.rerun")
+
+VALID_PIPELINE_MODES: tuple[str, ...] = ("regular", "live_segmented", "live_translate")
+
+#: Parameters that do not apply to each pipeline mode. When supplied on a
+#: mode where they are inapplicable, they are ignored (not persisted as active
+#: overrides) and reported in ``RerunPlan.ignored_params``.
+MODE_INAPPLICABLE_PARAMS: dict[str, frozenset[str]] = {
+    "regular": frozenset({"gemini_model"}),
+    "live_segmented": frozenset({"gemini_model", "tts_strategy"}),
+    "live_translate": frozenset(
+        {
+            "tts_strategy",
+            "transcribe_model",
+            "translation_model",
+            "repair_model",
+            "tts_model",
+            "gender",
+        }
+    ),
+}
 
 
 def _stage_index(stage: str) -> int:
@@ -55,6 +76,8 @@ def _earliest(stages: list[str]) -> str:
 #: overridden on a re-run; anything else is either fixed for the job's lifetime
 #: (the input file) or not re-derivable from a later stage.
 RERUN_PARAM_STAGE: dict[str, str] = {
+    # -- pipeline mode ----------------------------------------------------
+    "pipeline_mode": PipelineState.TRANSCRIBED.value,
     # -- transcription ----------------------------------------------------
     "source_language": PipelineState.TRANSCRIBED.value,
     "transcribe_model": PipelineState.TRANSCRIBED.value,
@@ -69,6 +92,7 @@ RERUN_PARAM_STAGE: dict[str, str] = {
     "gender": PipelineState.TTS_PARTIAL.value,
     "tts_strategy": PipelineState.TTS_PARTIAL.value,
     "tts_model": PipelineState.TTS_PARTIAL.value,
+    "gemini_model": PipelineState.MIXED.value,
     # -- mixing -----------------------------------------------------------
     "bed_db": PipelineState.MIXED.value,
     "dialogue_db": PipelineState.MIXED.value,
@@ -108,7 +132,29 @@ def normalize_param(name: str, value: Any) -> Any:
     text = str(value).strip()
     # Language codes and voice ids are matched case-insensitively downstream
     # (app/voice.py lowercases before lookup), so compare them that way too.
-    return text.lower() if name in {"target_language", "source_language", "voice", "gender"} else text
+    return text.lower() if name in {"target_language", "source_language", "voice", "gender", "pipeline_mode"} else text
+
+
+def _mode_transition_stage(old_mode: str, new_mode: str) -> str:
+    """Earliest stage to invalidate when switching between pipeline modes.
+
+    Handles all 6 directed transitions:
+    - regular <-> live_segmented:
+        restarts at TTS_PARTIAL when both share batch STT;
+        restarts at TRANSCRIBED when live STT supplies word timestamps.
+    - any transition to/from live_translate:
+        restarts at TRANSCRIBED and invalidates incompatible artifacts.
+    """
+    src = (old_mode or "regular").strip().lower()
+    dst = (new_mode or "regular").strip().lower()
+    if src == dst:
+        return PipelineState.MIXED.value if dst == "live_translate" else PipelineState.TTS_PARTIAL.value
+    if src == "live_translate" or dst == "live_translate":
+        return PipelineState.TRANSCRIBED.value
+    # regular <-> live_segmented
+    if not LIVE_STT_HAS_WORD_TIMESTAMPS:
+        return PipelineState.TTS_PARTIAL.value
+    return PipelineState.TRANSCRIBED.value
 
 
 def request_params(
@@ -124,13 +170,17 @@ def request_params(
     vocal_removal: str,
     mute_speech: bool,
     output_path: Any,
+    pipeline_mode: str = "regular",
+    gemini_model: Any = None,
     translation_model: Any = None,
     transcribe_model: Any = None,
     tts_model: Any = None,
     repair_model: Any = None,
 ) -> dict[str, Any]:
     """Snapshot the re-runnable parameters of a request for the manifest."""
+    mode = (pipeline_mode or "regular").strip().lower()
     params: dict[str, Any] = {
+        "pipeline_mode": mode,
         "source_language": source_language,
         "target_language": target_language,
         "voice": voice,
@@ -144,6 +194,7 @@ def request_params(
         "output_path": str(output_path) if output_path else "",
     }
     for name, value in (
+        ("gemini_model", gemini_model),
         ("translation_model", translation_model),
         ("transcribe_model", transcribe_model),
         ("tts_model", tts_model),
@@ -163,6 +214,7 @@ def context_params(ctx: Any) -> dict[str, Any]:
     what the user typed and what the next re-run compares against.
     """
     return request_params(
+        pipeline_mode=getattr(ctx, "pipeline_mode", "regular") or "regular",
         source_language=ctx.source_language,
         target_language=ctx.target_language,
         voice=getattr(ctx, "voice_request", "") or getattr(ctx.voice, "id", ""),
@@ -174,6 +226,7 @@ def context_params(ctx: Any) -> dict[str, Any]:
         vocal_removal=ctx.vocal_removal,
         mute_speech=ctx.mute_speech,
         output_path=ctx.final_destination,
+        gemini_model=getattr(ctx, "gemini_model", None),
         translation_model=getattr(ctx, "translation_model", None),
         transcribe_model=getattr(ctx, "transcribe_model", None),
         tts_model=getattr(ctx, "tts_model", None),
@@ -209,6 +262,7 @@ class RerunPlan:
     #: Filled in by the caller once it has deleted them; kept on the plan so
     #: the API response and the SSE event report the same thing.
     invalidated_artifacts: list[str] = field(default_factory=list)
+    ignored_params: list[str] = field(default_factory=list)
     ignored_from_stage: bool = False
     """True when the caller asked for a *later* stage than a change required.
 
@@ -224,6 +278,7 @@ class RerunPlan:
             "changed": {k: {"from": b, "to": a} for k, (b, a) in self.changed.items()},
             "reused_stages": list(self.reused_stages),
             "invalidated_artifacts": list(self.invalidated_artifacts),
+            "ignored_params": list(self.ignored_params),
             "ignored_from_stage": self.ignored_from_stage,
         }
 
@@ -254,16 +309,39 @@ def plan_rerun(
             f"re-run needs at least one changed parameter ({', '.join(RERUNNABLE_PARAMS)}) or an explicit from_stage"
         )
 
+    old_mode = str(recorded.get("pipeline_mode") or "regular").strip().lower()
+    new_mode = str(supplied.get("pipeline_mode") or old_mode).strip().lower()
+    if new_mode not in VALID_PIPELINE_MODES:
+        raise ConfigurationError(f"unknown pipeline_mode {new_mode!r} (valid: {', '.join(VALID_PIPELINE_MODES)})")
+
+    inapplicable = MODE_INAPPLICABLE_PARAMS.get(new_mode, frozenset())
+    ignored_params = sorted(k for k in supplied if k in inapplicable)
+    effective_supplied = {k: v for k, v in supplied.items() if k not in inapplicable}
+
     merged = dict(recorded)
-    merged.update(supplied)
+    merged.update(effective_supplied)
+    merged["pipeline_mode"] = new_mode
 
     changed: dict[str, tuple[Any, Any]] = {}
-    for name, after in supplied.items():
+    for name, after in effective_supplied.items():
         before = recorded.get(name)
+        if name == "pipeline_mode" and before is None:
+            before = "regular"
         if normalize_param(name, before) != normalize_param(name, after):
             changed[name] = (before, after)
 
-    derived = _earliest([RERUN_PARAM_STAGE[n] for n in changed]) if changed else None
+    def _stage_for_change(param_name: str) -> str:
+        if param_name == "pipeline_mode":
+            return _mode_transition_stage(old_mode, new_mode)
+        if new_mode == "live_translate":
+            # Inside live_translate, audio synthesis happens in MIXED; only
+            # output_path stays at RENDERED.
+            if param_name == "output_path":
+                return PipelineState.RENDERED.value
+            return PipelineState.MIXED.value
+        return RERUN_PARAM_STAGE[param_name]
+
+    derived = _earliest([_stage_for_change(n) for n in changed]) if changed else None
 
     if not changed and not from_stage:
         same = ", ".join(f"{n} (already {normalize_param(n, v)!r})" for n, v in sorted(supplied.items()))
@@ -300,6 +378,7 @@ def plan_rerun(
         merged=merged,
         changed=changed,
         reused_stages=reused,
+        ignored_params=ignored_params,
         ignored_from_stage=ignored,
     )
 

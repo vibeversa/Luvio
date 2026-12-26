@@ -31,6 +31,7 @@ with a .key sidecar carrying the cache key.
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -38,8 +39,14 @@ from typing import Protocol
 from app.domain.enums import SegmentStatus
 from app.domain.models import DubbingProject, DubbingSegment, VoiceProfile
 from app.errors import ConfigurationError, OutputError, QuotaExceededError
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_TTS_MODEL,
+    DEFAULT_LIVE_TTS_MODEL,
+)
 from app.orchestration.quota import QuotaPlanner
 from app.tts.chunking import TTSChunk, plan_chunks, speaker_voice_map_for_project
+
+logger = logging.getLogger("app.tts.service")
 
 SPEAKER_VOICE_MAP = {
     "spk_1": "voice_a",
@@ -47,8 +54,8 @@ SPEAKER_VOICE_MAP = {
     "spk_3": "voice_c",
 }
 
-MODEL_ID = "gemini-3.1-flash-tts-preview"
-OVERFLOW_MODEL_ID = "gemini-3.8-live"
+MODEL_ID = DEFAULT_BATCH_TTS_MODEL
+OVERFLOW_MODEL_ID = DEFAULT_LIVE_TTS_MODEL
 
 TTS_PROMPT_VERSION = "tts-v1"
 TTS_STRATEGIES = ("quality", "balanced", "throughput")
@@ -118,6 +125,7 @@ class TTSService:
         strategy: str = "balanced",
         quota: QuotaPlanner | None = None,
         live_benchmark_passed: bool = False,
+        force_live_tts: bool = False,
     ) -> None:
         if strategy not in TTS_STRATEGIES:
             raise ConfigurationError(f"unknown TTS strategy {strategy!r}")
@@ -126,11 +134,21 @@ class TTSService:
         self.strategy = strategy
         self.quota = quota or QuotaPlanner()
         self.live_benchmark_passed = live_benchmark_passed
+        self.force_live_tts = force_live_tts
         self.primary_requests = 0
         self.overflow_requests = 0
 
     def _route(self, num_chunks: int, duration_s: float, remaining: dict[str, int] | None) -> list[str]:
         """Provider slot per chunk: 'primary' or 'overflow'."""
+        if self.force_live_tts:
+            if self.overflow is None:
+                raise ConfigurationError("live_segmented mode (force_live_tts) needs a Live TTS provider")
+            logger.info(
+                "Routing %d chunk(s) directly to Live TTS (force_live_tts=True; live_benchmark_passed=%s)",
+                num_chunks,
+                self.live_benchmark_passed,
+            )
+            return ["overflow"] * num_chunks
         if self.strategy == "throughput":
             if self.overflow is None:
                 raise ConfigurationError("throughput strategy needs an overflow provider")

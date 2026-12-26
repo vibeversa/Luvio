@@ -206,6 +206,54 @@ def validate_job_dir(job_dir: Path) -> ValidationReport:
                 )
             )
 
+    # 9b. skipped_stages_valid (mode-specific skipped stages, e.g. live_translate)
+    skipped_stages = list(getattr(manifest, "skipped_stages", []) or [])
+    invalid_skipped = [s for s in skipped_stages if s not in valid_states]
+    overlap = sorted(set(skipped_stages) & set(manifest.completed_stages))
+    if invalid_skipped:
+        checks.append(
+            CheckResult(
+                "skipped_stages_valid",
+                ok=False,
+                detail=f"invalid skipped_stages: {', '.join(invalid_skipped)}",
+            )
+        )
+    elif overlap:
+        checks.append(
+            CheckResult(
+                "skipped_stages_valid",
+                ok=False,
+                detail=f"stages both completed and skipped: {', '.join(overlap)}",
+            )
+        )
+    else:
+        checks.append(CheckResult("skipped_stages_valid", ok=True))
+
+    # 9c. mode_artifacts_valid
+    pipeline_mode = str((manifest.params or {}).get("pipeline_mode") or "regular").strip().lower()
+    if pipeline_mode == "live_translate" and is_completed:
+        live_rel = manifest.artifacts.get("live_translated_audio")
+        if not live_rel:
+            checks.append(
+                CheckResult(
+                    "mode_artifacts_valid",
+                    ok=False,
+                    detail="live_translate COMPLETED job missing live_translated_audio artifact",
+                )
+            )
+        elif not (job_dir / live_rel).is_file():
+            checks.append(
+                CheckResult(
+                    "mode_artifacts_valid",
+                    ok=False,
+                    detail=f"live_translated_audio file missing: {job_dir / live_rel}",
+                )
+            )
+        else:
+            checks.append(CheckResult("mode_artifacts_valid", ok=True))
+    else:
+        checks.append(CheckResult("mode_artifacts_valid", ok=True))
+
     # 10. failed_stage_valid
     if manifest.failed_stage is None or manifest.failed_stage in valid_states:
         checks.append(CheckResult("failed_stage_valid", ok=True))

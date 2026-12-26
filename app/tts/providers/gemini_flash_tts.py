@@ -19,17 +19,17 @@ from typing import Any
 from app.domain.models import DubbingSegment, VoiceProfile
 from app.errors import GeminiError, OutputError
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import (
+    DEFAULT_BATCH_TTS_FALLBACKS,
+    DEFAULT_BATCH_TTS_MODEL,
+)
 from app.providers.retry import execute_with_retry
 from app.tts.prompts import build_tts_prompt
 
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 
-MODEL_ID = "gemini-3.1-flash-tts-preview"
-DEFAULT_FALLBACK_MODELS = [
-    "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
-    "gemini-2.5-flash-preview-tts",
-]
+MODEL_ID = DEFAULT_BATCH_TTS_MODEL
+DEFAULT_FALLBACK_MODELS = list(DEFAULT_BATCH_TTS_FALLBACKS)
 TTS_SAMPLE_RATE = 24000
 
 
