@@ -313,7 +313,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path.startswith("/api/jobs/"):
-            parts = [p for p in path.split("/") if p]
+            parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 4 and parts[3] == "validate":  # /api/jobs/<job_id>/validate
                 job_id = parts[2]
                 try:
@@ -370,7 +370,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         if path.startswith("/media/"):
             # /media/<job_id>/<artifact_key...>
-            parts = [p for p in path.split("/") if p]
+            parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 2:
                 # /media/<job_id> defaults to final video
                 self._serve_media(parts[1], "final")
@@ -413,7 +413,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         path = parsed.path
 
         if path.startswith("/api/jobs/"):
-            parts = [p for p in path.split("/") if p]
+            parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 3:  # DELETE /api/jobs/<job_id>?confirm=<job_id>
                 job_id = parts[2]
                 if not self._require_delete_confirmation(job_id, parsed.query):
@@ -502,7 +502,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path.startswith("/api/jobs/"):
-            parts = [p for p in path.split("/") if p]
+            parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 4 and parts[3] == "pause":
                 job_id = parts[2]
                 success = self.studio_app.pause_job(job_id)

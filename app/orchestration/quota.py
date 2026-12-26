@@ -16,6 +16,45 @@ class ModelQuota:
     rpm: int
     tpm: int
     rpd: int
+    category: str = ""
+    display_name: str = ""
+    rpm_unlimited: bool = False
+    tpm_unspecified: bool = False
+    rpd_unlimited: bool = False
+
+
+@dataclass(frozen=True)
+class ToolGroundingLimit:
+    model_or_tool: str
+    tool_category: str
+    daily_limit: int
+
+
+# Snapshot from Google AI Studio (docs/google-ai-studio-models.md)
+DEFAULT_GROUNDING_LIMITS: tuple[ToolGroundingLimit, ...] = (
+    ToolGroundingLimit("Gemini Transcribe 1", "Map grounding", 0),
+    ToolGroundingLimit("Gemini Robotics ER 2 Preview", "Map grounding", 0),
+    ToolGroundingLimit("Gemini Helium", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 4 Neon", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 4 Hydrogen", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 4 Carbon", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.8 Flash", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.6 Flash", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.5 Transcribe", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.5 Flash Lite", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.1 Pro", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.1 Flash TTS", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3.1 Flash Lite", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3 Flash", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 3 and newer", "Search grounding", 0),
+    ToolGroundingLimit("Gemini 2.5 Flash Lite", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 2.5", "Search grounding", 1_500),
+    ToolGroundingLimit("Gemini 2 Flash", "Map grounding", 0),
+    ToolGroundingLimit("Gemini 2", "Search grounding", 1_500),
+    ToolGroundingLimit("Default", "Search grounding", 1_500),
+    ToolGroundingLimit("Deep Research Pro Preview", "Map grounding", 0),
+    ToolGroundingLimit("Computer Use Preview", "Map grounding", 0),
+)
 
 
 @dataclass(frozen=True)
@@ -41,22 +80,286 @@ class DubbingExecutionPlan:
 
 @dataclass
 class ModelRegistry:
-    """Quota table from PLAN section 3."""
+    """Quota table from PLAN section 3 and docs/google-ai-studio-models.md."""
 
     quotas: dict[str, ModelQuota] = field(
         default_factory=lambda: {
-            "gemini-3.8-flash": ModelQuota("gemini-3.8-flash", rpm=5, tpm=250_000, rpd=20),
+            # --- Transcription (batch & live) ---
+            "gemini-transcribe-1": ModelQuota(
+                "gemini-transcribe-1",
+                rpm=30,
+                tpm=100_000,
+                rpd=300,
+                category="Live API",
+                display_name="Gemini Transcribe 1",
+            ),
+            "gemini-3.5-transcribe": ModelQuota(
+                "gemini-3.5-transcribe",
+                rpm=3,
+                tpm=10_000,
+                rpd=25,
+                category="Live API",
+                display_name="Gemini 3.5 Transcribe",
+            ),
+            "gemini-transcribe-live-1": ModelQuota(
+                "gemini-transcribe-live-1",
+                rpm=0,
+                tpm=50_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini Transcribe Live 1",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-3.5-transcribe-live": ModelQuota(
+                "gemini-3.5-transcribe-live",
+                rpm=0,
+                tpm=20_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 3.5 Transcribe Live",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            # --- Translation / repair / classification ---
+            "gemini-3.8-flash": ModelQuota(
+                "gemini-3.8-flash",
+                rpm=5,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini 3.8 Flash",
+            ),
+            "gemini-3.6-flash": ModelQuota(
+                "gemini-3.6-flash",
+                rpm=5,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini 3.6 Flash",
+            ),
+            "gemini-3-flash-preview": ModelQuota(
+                "gemini-3-flash-preview",
+                rpm=5,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini 3 Flash",
+            ),
+            "gemini-4-hydrogen": ModelQuota(
+                "gemini-4-hydrogen",
+                rpm=5,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini 4 Hydrogen",
+            ),
+            "gemini-helium": ModelQuota(
+                "gemini-helium",
+                rpm=5,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini Helium",
+            ),
+            # Legacy/fallback entries retained because app/config.py and providers still reference them.
             "gemini-3.5-flash": ModelQuota("gemini-3.5-flash", rpm=15, tpm=1_000_000, rpd=1500),
             "gemini-2.5-flash": ModelQuota("gemini-2.5-flash", rpm=15, tpm=1_000_000, rpd=1500),
-            "gemini-3.5-flash-lite": ModelQuota("gemini-3.5-flash-lite", rpm=15, tpm=250_000, rpd=500),
-            "gemini-3.1-flash-lite": ModelQuota("gemini-3.1-flash-lite", rpm=15, tpm=250_000, rpd=500),
-            "gemini-3.5-transcribe": ModelQuota("gemini-3.5-transcribe", rpm=3, tpm=10_000, rpd=25),
-            "gemini-3.1-flash-tts-preview": ModelQuota("gemini-3.1-flash-tts-preview", rpm=3, tpm=10_000, rpd=10),
-            "gemini-2.5-flash-preview-tts": ModelQuota("gemini-2.5-flash-preview-tts", rpm=3, tpm=10_000, rpd=10),
-            "gemini-3.8-live": ModelQuota("gemini-3.8-live", rpm=0, tpm=0, rpd=10**9),
-            "gemini-3.1-flash-live-preview": ModelQuota("gemini-3.1-flash-live-preview", rpm=0, tpm=0, rpd=10**9),
+            "gemini-3.5-flash-lite": ModelQuota(
+                "gemini-3.5-flash-lite",
+                rpm=15,
+                tpm=250_000,
+                rpd=500,
+                category="Text generation",
+                display_name="Gemini 3.5 Flash Lite",
+            ),
+            "gemini-3.1-flash-lite": ModelQuota(
+                "gemini-3.1-flash-lite",
+                rpm=15,
+                tpm=250_000,
+                rpd=500,
+                category="Text generation",
+                display_name="Gemini 3.1 Flash Lite",
+            ),
+            "gemini-2.5-flash-lite": ModelQuota(
+                "gemini-2.5-flash-lite",
+                rpm=10,
+                tpm=250_000,
+                rpd=20,
+                category="Text generation",
+                display_name="Gemini 2.5 Flash Lite",
+            ),
+            "gemma-4-31b-it": ModelQuota(
+                "gemma-4-31b-it",
+                rpm=30,
+                tpm=16_000,
+                rpd=14_400,
+                category="Other",
+                display_name="Gemma 4 31B",
+            ),
+            "gemma-4-26b-a4b-it": ModelQuota(
+                "gemma-4-26b-a4b-it",
+                rpm=30,
+                tpm=16_000,
+                rpd=14_400,
+                category="Other",
+                display_name="Gemma 4 26B",
+            ),
+            # --- Batch TTS ---
+            "gemini-3.8-flash-tts": ModelQuota(
+                "gemini-3.8-flash-tts",
+                rpm=3,
+                tpm=10_000,
+                rpd=10,
+                category="Multimodal",
+                display_name="Gemini 3.8 Flash TTS",
+            ),
+            "gemini-3.8-flash-lite-tts": ModelQuota(
+                "gemini-3.8-flash-lite-tts",
+                rpm=3,
+                tpm=10_000,
+                rpd=10,
+                category="Multimodal",
+                display_name="Gemini 3.8 Flash Lite TTS",
+            ),
+            "gemini-3.1-flash-tts-preview": ModelQuota(
+                "gemini-3.1-flash-tts-preview",
+                rpm=3,
+                tpm=10_000,
+                rpd=10,
+                category="Multimodal",
+                display_name="Gemini 3.1 Flash TTS",
+            ),
+            "gemini-2.5-flash-preview-tts": ModelQuota(
+                "gemini-2.5-flash-preview-tts",
+                rpm=3,
+                tpm=10_000,
+                rpd=10,
+                category="Multimodal",
+                display_name="Gemini 2.5 Flash TTS",
+            ),
+            # --- Live dubbing & live voice ---
+            "gemini-4-live-translate": ModelQuota(
+                "gemini-4-live-translate",
+                rpm=0,
+                tpm=20_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 4 Live Translate",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-3.5-live-translate-preview": ModelQuota(
+                "gemini-3.5-live-translate-preview",
+                rpm=0,
+                tpm=20_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 3.5 Live Translate",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-4-live": ModelQuota(
+                "gemini-4-live",
+                rpm=0,
+                tpm=65_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 4 Live",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-3.8-live-extended-thinking": ModelQuota(
+                "gemini-3.8-live-extended-thinking",
+                rpm=0,
+                tpm=65_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 3.8 Live Extended Thinking",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-3.8-live": ModelQuota(
+                "gemini-3.8-live",
+                rpm=0,
+                tpm=65_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 3.8 Live",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-3.1-flash-live-preview": ModelQuota(
+                "gemini-3.1-flash-live-preview",
+                rpm=0,
+                tpm=0,
+                rpd=10**9,
+                category="Live API",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-2.5-flash-native-audio-latest": ModelQuota(
+                "gemini-2.5-flash-native-audio-latest",
+                rpm=0,
+                tpm=1_000_000,
+                rpd=10**9,
+                category="Live API",
+                display_name="Gemini 2.5 Flash Native Audio Dialog",
+                rpm_unlimited=True,
+                rpd_unlimited=True,
+            ),
+            "gemini-live-1": ModelQuota(
+                "gemini-live-1",
+                rpm=5,
+                tpm=65_000,
+                rpd=20,
+                category="Live API",
+                display_name="Gemini Live 1",
+            ),
+            "gemini-live-duplex-1": ModelQuota(
+                "gemini-live-duplex-1",
+                rpm=5,
+                tpm=65_000,
+                rpd=5,
+                category="Live API",
+                display_name="Gemini Live Duplex 1",
+            ),
+            # --- Supporting (classification / glossary embeddings) ---
+            "gemini-decision-2": ModelQuota(
+                "gemini-decision-2",
+                rpm=200,
+                tpm=50_000,
+                rpd=10_000,
+                category="Decisions API",
+                display_name="Gemini Decision 2",
+            ),
+            "gemini-decision-1": ModelQuota(
+                "gemini-decision-1",
+                rpm=200,
+                tpm=50_000,
+                rpd=10_000,
+                category="Decisions API",
+                display_name="Gemini Decision 1",
+            ),
+            "gemini-embedding-2": ModelQuota(
+                "gemini-embedding-2",
+                rpm=100,
+                tpm=30_000,
+                rpd=1_000,
+                category="Other",
+                display_name="Gemini Embedding 2",
+            ),
+            "gemini-embedding-001": ModelQuota(
+                "gemini-embedding-001",
+                rpm=100,
+                tpm=30_000,
+                rpd=1_000,
+                category="Other",
+                display_name="Gemini Embedding 1",
+            ),
         }
     )
+    grounding_limits: tuple[ToolGroundingLimit, ...] = DEFAULT_GROUNDING_LIMITS
 
     def plan(self, requests: int, remaining: int = 10) -> DubbingExecutionPlan:
         # Fail fast if planned exceeds available (after reserve)

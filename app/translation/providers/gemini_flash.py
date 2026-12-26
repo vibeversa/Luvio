@@ -19,7 +19,14 @@ from app.translation.prompts import SYSTEM_INSTRUCTIONS, TRANSLATION_RESPONSE_SC
 logger = logging.getLogger("app.translation.gemini_flash")
 
 MODEL_ID = "gemini-3.8-flash"
-DEFAULT_FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+DEFAULT_FALLBACK_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+]
 
 
 def extract_json(text: str) -> dict[str, Any]:

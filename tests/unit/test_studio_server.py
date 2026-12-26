@@ -627,3 +627,32 @@ class TestStudioServerSourceUrl:
             assert body["status"] == 400
             assert "SECRET_LEAK" not in body["error"]
             assert "token=***" in body["error"]
+
+    def test_url_encoded_job_id_routes(self, studio_server):
+        base_url, _, tmp_path = studio_server
+        job_id = "British Humour 😂 #shorts"
+        job_dir = tmp_path / "jobs" / job_id
+        (job_dir / "output").mkdir(parents=True, exist_ok=True)
+        manifest = v2manifest.JobManifest(
+            job_id=job_id,
+            input_path="test.mp4",
+            artifacts={"final": "output/final.mp4"},
+        )
+        v2manifest.save_manifest(job_dir, manifest)
+        (job_dir / "output" / "final.mp4").write_bytes(b"mp4bytes")
+
+        encoded = urllib.parse.quote(job_id, safe="")
+
+        with urllib.request.urlopen(f"{base_url}/api/jobs/{encoded}") as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["job"]["job_id"] == job_id
+
+        with urllib.request.urlopen(f"{base_url}/api/jobs/{encoded}/segments") as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["job_id"] == job_id
+
+        with urllib.request.urlopen(f"{base_url}/media/{encoded}/final") as resp:
+            assert resp.status == 200
+            assert resp.read() == b"mp4bytes"

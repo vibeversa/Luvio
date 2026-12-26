@@ -25,7 +25,11 @@ from app.tts.prompts import build_tts_prompt
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 
 MODEL_ID = "gemini-3.1-flash-tts-preview"
-DEFAULT_FALLBACK_MODELS = ["gemini-2.5-flash-preview-tts"]
+DEFAULT_FALLBACK_MODELS = [
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-2.5-flash-preview-tts",
+]
 TTS_SAMPLE_RATE = 24000
 
 

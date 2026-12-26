@@ -24,7 +24,12 @@ from app.tts.providers.gemini_flash_tts import write_pcm_wav
 logger = logging.getLogger("app.tts.gemini_live")
 
 MODEL_ID = "gemini-3.8-live"
-DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-live-preview"]
+DEFAULT_FALLBACK_MODELS = [
+    "gemini-4-live",
+    "gemini-3.8-live-extended-thinking",
+    "gemini-2.5-flash-native-audio-latest",
+    "gemini-3.1-flash-live-preview",
+]
 
 
 class GeminiLiveTTSProvider:

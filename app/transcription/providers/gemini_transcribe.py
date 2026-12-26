@@ -169,7 +169,7 @@ def words_from_response(payload: object) -> list[WordTimestamp]:
     return out
 
 
-DEFAULT_FALLBACK_MODELS: list[str] = []
+DEFAULT_FALLBACK_MODELS: list[str] = ["gemini-transcribe-1", "gemini-2.5-flash"]
 
 
 class GeminiTranscribeProvider:

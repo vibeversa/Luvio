@@ -57,13 +57,29 @@ class AppConfig:
     source_language: str = "en"
     target_language: str = "fa"
     translation_model: str = "gemini-3.8-flash"
-    translation_fallbacks: tuple[str, ...] = ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite")
+    translation_fallbacks: tuple[str, ...] = (
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3-flash-preview",
+    )
     transcribe_model: str = "gemini-3.5-transcribe"
-    transcribe_fallbacks: tuple[str, ...] = ("gemini-2.5-flash",)
+    transcribe_fallbacks: tuple[str, ...] = ("gemini-transcribe-1", "gemini-2.5-flash")
     tts_model: str = "gemini-3.1-flash-tts-preview"
-    tts_fallbacks: tuple[str, ...] = ("gemini-2.5-flash-preview-tts",)
+    tts_fallbacks: tuple[str, ...] = (
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-flash-preview-tts",
+    )
     repair_model: str = "gemini-3.5-flash-lite"
-    repair_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
+    repair_fallbacks: tuple[str, ...] = (
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+    )
     gender: str = "auto"
     context: str = "auto"
     vocal_removal: str = "auto"
@@ -258,25 +274,41 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
     translation_model = env.get("DUB_TRANSLATION_MODEL", "gemini-3.8-flash").strip()
     translation_fallbacks = _parse_list(
         env.get("DUB_TRANSLATION_FALLBACKS", ""),
-        ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"),
+        (
+            "gemini-3.5-flash",
+            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3-flash-preview",
+        ),
     )
 
     transcribe_model = env.get("DUB_TRANSCRIBE_MODEL", "gemini-3.5-transcribe").strip()
     transcribe_fallbacks = _parse_list(
         env.get("DUB_TRANSCRIBE_FALLBACKS", ""),
-        ("gemini-2.5-flash",),
+        ("gemini-transcribe-1", "gemini-2.5-flash"),
     )
 
     tts_model = env.get("DUB_TTS_MODEL", "gemini-3.1-flash-tts-preview").strip()
     tts_fallbacks = _parse_list(
         env.get("DUB_TTS_FALLBACKS", ""),
-        ("gemini-2.5-flash-preview-tts",),
+        (
+            "gemini-3.8-flash-tts",
+            "gemini-3.8-flash-lite-tts",
+            "gemini-2.5-flash-preview-tts",
+        ),
     )
 
     repair_model = env.get("DUB_REPAIR_MODEL", "gemini-3.5-flash-lite").strip()
     repair_fallbacks = _parse_list(
         env.get("DUB_REPAIR_FALLBACKS", ""),
-        ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"),
+        (
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-2.5-flash",
+        ),
     )
 
     # Validate max_duration_seconds

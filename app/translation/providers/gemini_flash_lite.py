@@ -20,7 +20,12 @@ from app.translation.providers.gemini_flash import extract_json, response_text
 logger = logging.getLogger("app.translation.gemini_flash_lite")
 
 MODEL_ID = "gemini-3.5-flash-lite"
-DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
+DEFAULT_FALLBACK_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+]
 
 REPAIR_SCHEMA: dict[str, Any] = {
     "type": "object",
