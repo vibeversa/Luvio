@@ -188,10 +188,16 @@ class DubbingProject:
         ids = [s.id for s in self.segments]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate segment ids")
-        ordered = sorted(self.segments, key=lambda s: s.start_ms)
-        for a, b in zip(ordered, ordered[1:]):
-            if b.start_ms < a.end_ms:
-                raise ValueError(f"overlapping segments: {a.id} and {b.id}")
+        # In polyphonic dubbing, segments across different speakers may overlap.
+        # Enforce non-overlapping invariant within each speaker track.
+        by_speaker: dict[str, list[DubbingSegment]] = {}
+        for s in self.segments:
+            by_speaker.setdefault(s.speaker_id or "default", []).append(s)
+        for spk, spk_segs in by_speaker.items():
+            ordered = sorted(spk_segs, key=lambda s: s.start_ms)
+            for a, b in zip(ordered, ordered[1:]):
+                if b.start_ms < a.end_ms:
+                    raise ValueError(f"overlapping segments for speaker {spk}: {a.id} and {b.id}")
 
     @property
     def languages(self) -> dict[str, str]:

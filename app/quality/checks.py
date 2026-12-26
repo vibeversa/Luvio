@@ -12,12 +12,24 @@ def check_transcript(words: list) -> list[str]:
     issues = []
     if not words:
         issues.append("empty transcript")
-    for a, b in zip(words, words[1:]):
-        if b.start_ms < a.end_ms:
-            issues.append("overlapping timestamps")
-            break
     if any(w.start_ms is None or w.end_ms is None for w in words):
         issues.append("missing timestamps")
+    by_speaker: dict[str, list] = {}
+    for w in words:
+        if w.start_ms is None or w.end_ms is None:
+            continue
+        by_speaker.setdefault(getattr(w, "speaker", None) or "default", []).append(w)
+    has_overlap = False
+    for spk_words in by_speaker.values():
+        ordered_spk = sorted(spk_words, key=lambda w: w.start_ms)
+        for a, b in zip(ordered_spk, ordered_spk[1:]):
+            if b.start_ms < a.end_ms:
+                has_overlap = True
+                break
+        if has_overlap:
+            break
+    if has_overlap:
+        issues.append("overlapping timestamps")
     return issues
 
 

@@ -163,7 +163,12 @@ def calculate_segment_placements(
         # 2. Check word timestamps from transcript if available
         word_onset = 0
         if words:
-            seg_words = [w for w in words if (seg.start_ms - 100) <= w.start_ms < seg.end_ms]
+            seg_speaker = seg.speaker_id or "default"
+            seg_words = [
+                w
+                for w in words
+                if (w.speaker or "default") == seg_speaker and (seg.start_ms - 100) <= w.start_ms < seg.end_ms
+            ]
             if seg_words:
                 word_onset = max(0, seg_words[0].start_ms - seg.start_ms)
 

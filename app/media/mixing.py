@@ -83,29 +83,79 @@ def assemble_dialogue_track(
     *,
     sample_rate: int,
 ) -> bytes:
-    """Place per-segment PCM chunks at absolute start times with O(1) memory overhead.
+    """Place per-segment PCM chunks at absolute start times.
 
-    ``segments``: ``[(start_seconds, pcm_s16_mono)]``. Later segments win on
-    overlap; gaps stay silent. All chunks must share ``sample_rate``.
+    ``segments``: ``[(start_seconds, pcm_s16_mono)]``.
+    When segments overlap in time (e.g. multi-speaker polyphonic dialogue),
+    their audio samples are summed in unclipped integer space and clamped to int16.
+    Non-overlapping segments use an O(1) byte-slice copy path. Gaps stay silent.
+    All chunks must share ``sample_rate``.
     """
     total_samples = int(total_duration_s * sample_rate)
     if total_samples <= 0:
         return b""
-    track = bytearray(total_samples * 2)
-    for start_s, pcm in segments:
+
+    has_overlap = False
+    prev_end_sample = 0
+    valid_segments: list[tuple[int, bytes]] = []
+    for start_s, pcm in sorted(segments, key=lambda x: x[0]):
         if not pcm:
             continue
         offset_samples = int(start_s * sample_rate)
         if offset_samples >= total_samples:
             continue
         sample_bytes = len(pcm) - (len(pcm) % 2)
+        if sample_bytes <= 0:
+            continue
+        sample_count = sample_bytes // 2
+        if offset_samples + sample_count <= 0:
+            continue
         pcm_valid = pcm[:sample_bytes]
-        start_byte = max(0, offset_samples * 2)
-        end_byte = min(total_samples * 2, start_byte + len(pcm_valid))
-        slice_len = end_byte - start_byte
-        if slice_len > 0:
-            track[start_byte:end_byte] = pcm_valid[:slice_len]
-    return bytes(track)
+        valid_segments.append((offset_samples, pcm_valid))
+        if offset_samples < prev_end_sample:
+            has_overlap = True
+        prev_end_sample = max(prev_end_sample, offset_samples + sample_count)
+
+    # Fast path: strictly non-overlapping placement with O(1) bytearray slicing
+    if not has_overlap:
+        track = bytearray(total_samples * 2)
+        for offset_samples, pcm_valid in valid_segments:
+            if offset_samples < 0:
+                pcm_valid = pcm_valid[(-offset_samples) * 2 :]
+                offset_samples = 0
+            start_byte = offset_samples * 2
+            end_byte = min(total_samples * 2, start_byte + len(pcm_valid))
+            slice_len = end_byte - start_byte
+            if slice_len > 0:
+                track[start_byte:end_byte] = pcm_valid[:slice_len]
+        return bytes(track)
+
+    # Polyphonic path: accumulate overlapping samples in 32-bit int space
+    import array
+    import sys
+
+    track_samples = array.array("i", [0]) * total_samples
+    for offset_samples, pcm_valid in valid_segments:
+        sample_count = len(pcm_valid) // 2
+        seg_samples = struct.unpack(f"<{sample_count}h", pcm_valid)
+        if offset_samples < 0:
+            src_start = -offset_samples
+            dst_start = 0
+            place_count = min(sample_count - src_start, total_samples)
+        else:
+            src_start = 0
+            dst_start = offset_samples
+            place_count = min(sample_count, total_samples - dst_start)
+        for i in range(place_count):
+            track_samples[dst_start + i] += seg_samples[src_start + i]
+
+    clamped = array.array(
+        "h",
+        (-32768 if s < -32768 else (32767 if s > 32767 else s) for s in track_samples),
+    )
+    if sys.byteorder != "little":
+        clamped.byteswap()
+    return clamped.tobytes()
 
 
 def render_dialogue_track(

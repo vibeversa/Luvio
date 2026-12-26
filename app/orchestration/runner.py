@@ -725,10 +725,18 @@ async def run_studio_job(
             seg.target_audio_start_ms = 0
             seg.target_audio_end_ms = actual_dur
 
-            next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
+            seg_speaker = seg.speaker_id or "default"
+            next_start = min(
+                (
+                    s.start_ms
+                    for s in ctx.project.segments
+                    if s.id != seg.id and (s.speaker_id or "default") == seg_speaker and s.start_ms >= seg.start_ms
+                ),
+                default=None,
+            )
             available_ms = (
                 (next_start - seg.start_ms)
-                if next_start
+                if next_start is not None
                 else ((total_ms - seg.start_ms) if total_ms and total_ms > seg.start_ms else seg.source_duration_ms)
             )
             safe_window = max(500, available_ms - 30)
@@ -826,10 +834,18 @@ async def run_studio_job(
                 if (seg_src and seg_src.exists())
                 else (seg.target_audio_duration_ms or seg.source_duration_ms)
             )
-            next_start = ctx.project.segments[i + 1].start_ms if i + 1 < len(ctx.project.segments) else None
+            seg_speaker = seg.speaker_id or "default"
+            next_start = min(
+                (
+                    s.start_ms
+                    for s in ctx.project.segments
+                    if s.id != seg.id and (s.speaker_id or "default") == seg_speaker and s.start_ms >= seg.start_ms
+                ),
+                default=None,
+            )
             available_ms = (
                 (next_start - seg.start_ms)
-                if next_start
+                if next_start is not None
                 else ((total_ms - seg.start_ms) if total_ms and total_ms > seg.start_ms else seg.source_duration_ms)
             )
             collision_budget_ms = max(500, available_ms - 30)
