@@ -23,10 +23,13 @@ from app.domain.models import (
 )
 from app.errors import ConfigurationError
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import DEFAULT_BATCH_TTS_MODEL, DEFAULT_VOICE_DETECT_MODEL
 
 logger = logging.getLogger("app.voice")
 
-MODEL_ID = "gemini-3.1-flash-tts-preview"
+VOICE_DETECT_MODEL_ID = DEFAULT_VOICE_DETECT_MODEL
+DEFAULT_TTS_MODEL_ID = DEFAULT_BATCH_TTS_MODEL
+MODEL_ID = DEFAULT_TTS_MODEL_ID
 
 # Voice Profiles Registry
 VOICE_PROFILES: dict[str, VoiceProfile] = {
@@ -682,7 +685,7 @@ def estimate_pitch_f0(audio_path: Path, max_duration_s: float = 30.0) -> tuple[f
 def detect_speaker_voice_gemini(
     audio_path: Path,
     api_key: str | Sequence[str] | ApiKeyPool,
-    model: str = "gemini-3.5-flash",
+    model: str = VOICE_DETECT_MODEL_ID,
     target_language: str = "fa",
     max_duration_s: float = 30.0,
 ) -> VoiceCharacteristics:
@@ -992,9 +995,7 @@ def detect_speaker_voices(
         return {}
 
     if len(seen_order) == 1:
-        profile = detect_speaker_voice(
-            audio_path, api_key=api_key, model=model, target_language=target_language
-        )
+        profile = detect_speaker_voice(audio_path, api_key=api_key, model=model, target_language=target_language)
         return {seen_order[0]: profile}
 
     assigned: dict[str, VoiceProfile] = {}
@@ -1012,9 +1013,7 @@ def detect_speaker_voices(
                 model=model,
                 target_language=target_language,
             )
-            _, inferred_gender = GEMINI_PREBUILT_VOICES.get(
-                profile.voice_name.lower(), (profile.voice_name, "male")
-            )
+            _, inferred_gender = GEMINI_PREBUILT_VOICES.get(profile.voice_name.lower(), (profile.voice_name, "male"))
             if "female" in (profile.audio_profile or "").lower():
                 inferred_gender = "female"
             elif "male" in (profile.audio_profile or "").lower():

@@ -16,10 +16,13 @@ from typing import Any
 
 from app.domain.models import VoiceProfile
 from app.keys import ApiKeyPool
+from app.orchestration.model_catalog import DEFAULT_BATCH_TTS_MODEL, DEFAULT_CLASSIFIER_MODEL
 
 logger = logging.getLogger("app.content_classifier")
 
-MODEL_ID = "gemini-3.1-flash-tts-preview"
+CLASSIFIER_MODEL_ID = DEFAULT_CLASSIFIER_MODEL
+DEFAULT_TTS_MODEL_ID = DEFAULT_BATCH_TTS_MODEL
+MODEL_ID = CLASSIFIER_MODEL_ID
 
 # Recognized categories
 VALID_CATEGORIES = (
@@ -80,7 +83,7 @@ class VideoContext:
         rec_voice = voice_override or self.recommended_voice
         return VoiceProfile(
             id=profile_id,
-            model=MODEL_ID,
+            model=DEFAULT_TTS_MODEL_ID,
             voice_name=rec_voice,
             audio_profile=audio_prof,
             scene=f"{self.category.replace('_', ' ').title()} Persian dubbing.",
@@ -333,7 +336,7 @@ def classify_content_gemini(
     transcript_text: str,
     api_key: str | Sequence[str] | ApiKeyPool,
     gender: str = "male",
-    model: str = "gemini-3.5-flash",
+    model: str = CLASSIFIER_MODEL_ID,
 ) -> VideoContext:
     """Classify video content and generate persona via Gemini Flash."""
     from google import genai
