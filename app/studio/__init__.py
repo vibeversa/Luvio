@@ -1,1 +1,1 @@
-"""Local Web Studio package for youtube-dub."""
+"""Local Web Studio package for Luvio."""

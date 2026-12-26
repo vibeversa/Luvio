@@ -1,4 +1,4 @@
-"""StudioApplication service layer for youtube-dub.
+"""StudioApplication service layer for Luvio.
 
 Serves as the single seam between the CLI, the Web Studio UI, and the V2 Orchestrator.
 Neither the CLI nor the Web Studio reaches past this service into runner.py internals.

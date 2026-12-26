@@ -1,4 +1,4 @@
-"""Local HTTP Server for youtube-dub Web Studio.
+"""Local HTTP Server for Luvio Web Studio.
 
 Uses standard library http.server, binding strictly to 127.0.0.1.
 Routes requests cleanly between /static, /api, and (in Phase 2) /media.
@@ -998,7 +998,7 @@ def run_studio_server(
 
     url = f"http://127.0.0.1:{port}"
     print("\n=======================================================")
-    print(f"  [Studio] youtube-dub Local Web Studio running at: {url}")
+    print(f"  [Studio] Luvio Local Web Studio running at: {url}")
     print("  Press Ctrl+C to stop.")
     print("=======================================================\n")
 

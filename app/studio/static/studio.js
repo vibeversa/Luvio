@@ -1,5 +1,5 @@
 /**
- * youtube-dub Studio — Dubbing Studio UI controller
+ * Luvio Studio — Dubbing Studio UI controller
  *
  * Plain ES2018, no build step. Renders three views (dashboard, job detail,
  * settings) from the existing read-only job/segment/config endpoints, and

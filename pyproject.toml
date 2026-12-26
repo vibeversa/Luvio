@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "video-dubber"
+name = "luvio"
 version = "0.1.0"
-description = "Video dubbing with AI translation"
+description = "Luvio — Video dubbing with AI translation"
 requires-python = ">=3.11"
 dependencies = [
     "google-genai>=2.24.0,<3",

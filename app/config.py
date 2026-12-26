@@ -193,7 +193,7 @@ def update_env_file(updates: Mapping[str, str], path: str | Path = ".env") -> Pa
             out.pop()
         if out:
             out.append("")
-        out.append("# --- updated from Dubbing Studio Settings ---")
+        out.append("# --- updated from Luvio Studio Settings ---")
         for key in SETTABLE_ENV_KEYS:
             if key in remaining:
                 out.append(f"{key}={remaining.pop(key)}")

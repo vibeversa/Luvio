@@ -1,4 +1,4 @@
-"""CLI entry point for video dubber."""
+"""CLI entry point for Luvio."""
 
 import sys
 

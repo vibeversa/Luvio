@@ -1,4 +1,4 @@
-"""Core data models for the video dubber application."""
+"""Core data models for Luvio."""
 
 from __future__ import annotations
 

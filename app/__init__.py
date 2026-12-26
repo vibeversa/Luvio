@@ -1,4 +1,4 @@
-"""Video Dubber application package."""
+"""Luvio application package."""
 
 from app.config import AppConfig, load_config
 from app.errors import (

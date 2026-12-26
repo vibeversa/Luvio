@@ -35,7 +35,7 @@ class TestStudioServer:
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
             content = resp.read().decode("utf-8")
-            assert "youtube-dub" in content
+            assert "Luvio" in content
 
     def test_static_files(self, studio_server):
         base_url, _, _ = studio_server

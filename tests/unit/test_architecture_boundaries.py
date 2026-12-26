@@ -1,4 +1,4 @@
-"""Unit tests enforcing architectural boundaries in youtube-dub."""
+"""Unit tests enforcing architectural boundaries in Luvio."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
-# Video Dubbing with Gemini Live Translation
+# Luvio — Video Dubbing with Gemini Live Translation
 
-A Python CLI tool that dubs MP4 videos by translating the audio to Persian using Gemini Live Translation.
+Luvio is a Python CLI tool and Web Studio that dubs MP4 videos by translating the audio to Persian using Gemini Live Translation.
 
 ## Prerequisites
 

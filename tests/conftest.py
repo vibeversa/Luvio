@@ -1,4 +1,4 @@
-"""Pytest configuration and global fixtures for youtube-dub."""
+"""Pytest configuration and global fixtures for Luvio."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 /**
- * youtube-dub Studio — Segment Timeline & Fit Classification
+ * Luvio Studio — Segment Timeline & Fit Classification
  *
  * Fit classification is derived from the pipeline's own timing decisions in
  * app/media/timing.py, so nothing here is invented:

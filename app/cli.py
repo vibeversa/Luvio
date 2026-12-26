@@ -41,7 +41,7 @@ Examples:
 """
 
     parser = argparse.ArgumentParser(
-        description="YouTube Video Dubbing Studio\n"
+        description="Luvio — AI Video Dubbing Studio\n"
         "Automated speech-to-speech dubbing into Persian (Farsi) and other languages.",
         epilog=epilog_text,
         formatter_class=argparse.RawDescriptionHelpFormatter,

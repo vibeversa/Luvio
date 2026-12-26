@@ -2,7 +2,7 @@
 
 ## Project overview
 
-`youtube-dub` is a Python CLI tool and Web Studio that dubs MP4 videos by translating original audio to Persian (or other configured languages) using Gemini Live Translation and Gemini models. The entry point is `dub.py` (which delegates to `app.cli.main`). Source code lives in `app/`, tests in `tests/`. The project is a single package with a modular domain architecture.
+`Luvio` (`luvio`) is a Python CLI tool and Web Studio that dubs MP4 videos by translating original audio to Persian (or other configured languages) using Gemini Live Translation and Gemini models. The entry point is `dub.py` (which delegates to `app.cli.main`). Source code lives in `app/`, tests in `tests/`. The project is a single package with a modular domain architecture.
 
 ## Setup & dev environment
 

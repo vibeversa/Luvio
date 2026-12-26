@@ -26,7 +26,7 @@ distro==1.9.0
 google-auth[requests]==2.58.0
     # via google-genai
 google-genai==2.25.0
-    # via video-dubber (pyproject.toml)
+    # via luvio (pyproject.toml)
 h11==0.16.0
     # via httpcore
 httpcore==1.0.9

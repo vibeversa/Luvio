@@ -1,5 +1,5 @@
 /**
- * youtube-dub Studio UI - Waveform Visualizer (Phase 4a)
+ * Luvio Studio UI - Waveform Visualizer (Phase 4a)
  * Canvas-based audio waveform rendering with interactive playhead,
  * click-to-seek, and segment energy visualization.
  */
