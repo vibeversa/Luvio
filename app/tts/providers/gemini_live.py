@@ -24,7 +24,7 @@ from app.orchestration.model_catalog import (
     filter_chain_by_api_surface,
 )
 from app.providers.retry import execute_with_retry_async
-from app.tts.prompts import build_tts_prompt
+from app.tts.prompts import build_tts_text_only
 from app.tts.providers.gemini_flash_tts import write_pcm_wav
 
 logger = logging.getLogger("app.tts.gemini_live")
@@ -68,15 +68,28 @@ class GeminiLiveTTSProvider:
         missing = [s.id for s in segments if not (s.target_text or "").strip()]
         if missing:
             raise OutputError(f"TTS chunk missing translations for {missing}")
+        sys_instruction = (
+            "You are a professional voice-dubbing narrator. "
+            "Your ONLY job is to read aloud verbatim the exact utterances provided by the user, "
+            "in order, with a natural, expressive, human spoken Persian delivery and brief natural pauses "
+            "between blank-line-separated utterances. "
+            "Do NOT reply conversationally, do NOT acknowledge these instructions, do NOT add any intro "
+            "or outro words, and do NOT omit any sentence (especially the final line)."
+        )
+        if voice.audio_profile:
+            sys_instruction += f"\nVoice profile: {voice.audio_profile.strip()}"
+        if voice.director_notes:
+            sys_instruction += f"\nDelivery notes: {voice.director_notes.strip()}"
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
+            system_instruction=sys_instruction,
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice.voice_name)
                 ),
             ),
         )
-        prompt = build_tts_prompt(segments, voice)
+        prompt = build_tts_text_only(segments)
         rate = 24000
 
         async def _execute(model: str, api_key: str) -> Path:

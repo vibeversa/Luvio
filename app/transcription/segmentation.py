@@ -21,6 +21,8 @@ MIN_SEGMENT_MS = 2000
 MAX_SEGMENT_MS = 8000
 MIN_MERGE_MS = 1200
 SILENCE_THRESHOLD_MS = 500
+SENTENCE_PAUSE_MS = 400
+MIN_SENTENCE_PAUSE_SEGMENT_MS = 1000
 
 SENTENCE_ENDINGS = frozenset(".!?;…。؟")
 
@@ -153,6 +155,12 @@ def build_segments(
             if not is_last:
                 if gap >= max(silence_threshold_ms * 2, 1000):
                     boundary = True  # large silence gap is a natural boundary
+                elif (
+                    _is_sentence_end(w.word)
+                    and gap >= SENTENCE_PAUSE_MS
+                    and cur.duration_ms >= MIN_SENTENCE_PAUSE_SEGMENT_MS
+                ):
+                    boundary = True  # sentence end followed by an audible pause
                 elif gap > silence_threshold_ms and cur.duration_ms >= min_ms:
                     boundary = True
                 elif _is_sentence_end(w.word) and cur.duration_ms >= min_ms:
@@ -171,7 +179,19 @@ def build_segments(
             nxt_exists = i + 1 < len(raw)
             gap_to_nxt = (raw[i + 1].start_ms - seg.end_ms) if nxt_exists else 999999
             gap_from_prev = (seg.start_ms - spk_merged[-1].end_ms) if spk_merged else 999999
-            if dur < MIN_MERGE_MS and len(raw) > 1 and nxt_exists and gap_to_nxt <= silence_threshold_ms:
+            ends_sentence_gap = _is_sentence_end(seg.source_text) and gap_to_nxt >= SENTENCE_PAUSE_MS
+            prev_ends_sentence_gap = (
+                bool(spk_merged)
+                and _is_sentence_end(spk_merged[-1].source_text)
+                and gap_from_prev >= SENTENCE_PAUSE_MS
+            )
+            if (
+                dur < MIN_MERGE_MS
+                and len(raw) > 1
+                and nxt_exists
+                and gap_to_nxt <= silence_threshold_ms
+                and not ends_sentence_gap
+            ):
                 nxt = raw[i + 1]
                 seg = DubbingSegment(
                     id=seg.id,
@@ -182,7 +202,7 @@ def build_segments(
                     status=SegmentStatus.TRANSCRIBED,
                 )
                 i += 2
-            elif dur < MIN_MERGE_MS and spk_merged and gap_from_prev <= silence_threshold_ms:
+            elif dur < MIN_MERGE_MS and spk_merged and gap_from_prev <= silence_threshold_ms and not prev_ends_sentence_gap:
                 prev = spk_merged.pop()
                 seg = DubbingSegment(
                     id=prev.id,

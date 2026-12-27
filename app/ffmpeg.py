@@ -204,13 +204,16 @@ def mux_video_and_audio(
     output_path: Path,
     audio_bitrate: str = "128k",
     extra_args: list[str] | None = None,
+    allow_video_pad: bool = True,
 ) -> None:
     """Mux original video with dubbed audio into final MP4.
 
     If the dubbed audio is slightly longer than the video due to atempo/TTS
     rounding noise (<= PAD_TOLERANCE_SECONDS), stream-copy is preferred to avoid
     an expensive full video re-encode. If audio is materially longer (> PAD_TOLERANCE_SECONDS),
-    the video stream is padded with frozen last frames.
+    the video stream is padded with frozen last frames when ``allow_video_pad=True``.
+    When ``allow_video_pad=False``, video is never extended with cloned frames and
+    ``-shortest`` keeps the container aligned to the original video duration.
 
     Falls back to libx264 re-encode when stream-copy rejects the codec (e.g. VP8-in-MP4 from yt-dlp).
     """
@@ -228,8 +231,9 @@ def mux_video_and_audio(
 
     raw_gap = audio_info.duration_seconds - video_info.duration_seconds
     pad_seconds = 0.0
-    if raw_gap > PAD_TOLERANCE_SECONDS:
+    if allow_video_pad and raw_gap > PAD_TOLERANCE_SECONDS:
         pad_seconds = raw_gap + 0.25
+    shortest_args = ["-shortest"] if (not allow_video_pad and raw_gap > 0.0) else []
 
     # Create temporary output file
     temp_output = output_path.with_suffix(output_path.suffix + ".tmp")
@@ -297,6 +301,7 @@ def mux_video_and_audio(
                 "0:v:0",  # Map first video stream from first input
                 "-map",
                 "1:a:0",  # Map first audio stream from second input
+                *shortest_args,
                 "-y",  # Overwrite output file without asking
                 "-f",
                 "mp4",

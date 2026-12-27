@@ -23,6 +23,177 @@ DEFAULT_ATTACK_MS = 80.0
 DEFAULT_RELEASE_MS = 250.0
 DEFAULT_TARGET_PEAK = 30000
 DEFAULT_DIALOGUE_DB = 4.0
+DEFAULT_SEGMENT_TARGET_RMS_DB = -17.0
+DEFAULT_SEGMENT_MAX_GAIN_DB = 8.0
+DEFAULT_SEGMENT_MIN_GAIN_DB = -8.0
+
+
+def trim_pcm_silence(
+    pcm: bytes,
+    sample_rate: int,
+    *,
+    threshold: int = 200,
+    leading: bool = False,
+    trailing: bool = True,
+    pad_ms: int = 120,
+) -> bytes:
+    """Trim leading and/or trailing near-silence from mono s16 PCM.
+
+    Leaves ``pad_ms`` of natural margin around retained speech. If no sample
+    exceeds ``threshold`` (e.g. quiet synthetic test buffers), returns ``pcm``
+    unchanged so callers never lose audio accidentally.
+    """
+    if not pcm or sample_rate <= 0 or (not leading and not trailing):
+        return pcm
+    count = len(pcm) // 2
+    if count == 0:
+        return pcm
+    samples = struct.unpack(f"<{count}h", pcm[: count * 2])
+    pad_samples = max(0, int(round(pad_ms * sample_rate / 1000.0)))
+
+    first_idx = None
+    last_idx = None
+    if leading:
+        for i, s in enumerate(samples):
+            if abs(s) >= threshold:
+                first_idx = i
+                break
+        if first_idx is None:
+            return pcm
+    if trailing:
+        for i in range(count - 1, -1, -1):
+            if abs(samples[i]) >= threshold:
+                last_idx = i
+                break
+        if last_idx is None:
+            return pcm
+
+    start = max(0, first_idx - pad_samples) if (leading and first_idx is not None) else 0
+    end = min(count, last_idx + 1 + pad_samples) if (trailing and last_idx is not None) else count
+    if start >= end:
+        return pcm
+    return pcm[start * 2 : end * 2]
+
+
+def normalize_segment_rms(
+    pcm: bytes,
+    *,
+    target_rms_db: float = DEFAULT_SEGMENT_TARGET_RMS_DB,
+    max_gain_db: float = DEFAULT_SEGMENT_MAX_GAIN_DB,
+    min_gain_db: float = DEFAULT_SEGMENT_MIN_GAIN_DB,
+    max_peak: int = 29000,
+    silence_rms_floor: float = 150.0,
+) -> bytes:
+    """Match perceived segment loudness via bounded RMS gain + peak ceiling.
+
+    Leaves near-silent segments untouched to avoid boosting noise floor.
+    """
+    import math
+
+    samples = _unpack(pcm)
+    if not samples:
+        return pcm
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples))
+    if rms < silence_rms_floor:
+        return pcm
+    current_rms_db = 20.0 * math.log10(rms / 32768.0)
+    gain_db = max(min_gain_db, min(max_gain_db, target_rms_db - current_rms_db))
+    gain = 10.0 ** (gain_db / 20.0)
+    cur_peak = max((abs(s) for s in samples), default=0)
+    if cur_peak > 0 and cur_peak * gain > max_peak:
+        gain = max_peak / cur_peak
+    if 0.97 <= gain <= 1.03:
+        return pcm
+    return _pack([max(-32768, min(32767, int(round(s * gain)))) for s in samples])
+
+
+def apply_fade_ms(
+    pcm: bytes,
+    sample_rate: int,
+    *,
+    fade_in_ms: float = 10.0,
+    fade_out_ms: float = 15.0,
+) -> bytes:
+    """Apply short linear fade-in/fade-out ramps to prevent clicks at segment edges."""
+    if not pcm or sample_rate <= 0:
+        return pcm
+    samples = _unpack(pcm)
+    n = len(samples)
+    if n < 4:
+        return pcm
+    fade_in = min(n // 2, max(0, int(round(fade_in_ms * sample_rate / 1000.0))))
+    fade_out = min(n // 2, max(0, int(round(fade_out_ms * sample_rate / 1000.0))))
+    for i in range(fade_in):
+        samples[i] = int(round(samples[i] * (i / fade_in)))
+    for i in range(fade_out):
+        idx = n - 1 - i
+        samples[idx] = int(round(samples[idx] * (i / fade_out)))
+    return _pack(samples)
+
+
+def fit_wav_to_duration(
+    ffmpeg_path: Path,
+    src_wav: Path,
+    dst_wav: Path,
+    target_duration_ms: int,
+    *,
+    max_atempo: float = 1.25,
+    min_tolerance_ms: int = 50,
+) -> tuple[Path, float]:
+    """Fit ``src_wav`` into ``target_duration_ms`` via pitch-preserving FFmpeg atempo.
+
+    Returns ``(output_path, applied_ratio)``. Never speeds up beyond ``max_atempo``
+    and never truncates speech; if the source is already within tolerance, copies
+    it unchanged with ratio ``1.0``.
+    """
+    import shutil
+
+    from app.errors import OutputError
+    from app.ffmpeg import _build_atempo_chain
+    from app.util.process_manager import SubprocessManager
+
+    src_dur_ms = wav_duration_ms(src_wav)
+    if target_duration_ms <= 0 or src_dur_ms <= target_duration_ms + min_tolerance_ms:
+        if src_wav.resolve() != dst_wav.resolve():
+            dst_wav.parent.mkdir(parents=True, exist_ok=True)
+            dst_wav.write_bytes(src_wav.read_bytes())
+        return dst_wav, 1.0
+
+    required_ratio = src_dur_ms / float(target_duration_ms)
+    applied_ratio = min(required_ratio, max_atempo)
+    if applied_ratio <= 1.015:
+        if src_wav.resolve() != dst_wav.resolve():
+            dst_wav.parent.mkdir(parents=True, exist_ok=True)
+            dst_wav.write_bytes(src_wav.read_bytes())
+        return dst_wav, 1.0
+
+    if not Path(ffmpeg_path).exists() and shutil.which(str(ffmpeg_path)) is None:
+        raise OutputError(f"ffmpeg not found for duration fit: {ffmpeg_path}")
+
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst_wav.with_name(f"{dst_wav.stem}.fit.tmp.wav")
+    chain = _build_atempo_chain(applied_ratio)
+    cmd = [
+        str(ffmpeg_path),
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src_wav),
+        "-filter:a",
+        chain,
+        "-y",
+        "-f",
+        "wav",
+        str(tmp_dst),
+    ]
+    result = SubprocessManager.run_tracked(cmd)
+    if result.returncode != 0:
+        if tmp_dst.exists():
+            tmp_dst.unlink()
+        raise OutputError(f"duration fit atempo failed: {result.stderr}")
+    tmp_dst.replace(dst_wav)
+    return dst_wav, applied_ratio
 
 
 def _unpack(pcm: bytes) -> list[int]:
@@ -166,11 +337,15 @@ def render_dialogue_track(
     sample_rate: int | None = None,
     total_duration_ms: int | None = None,
     placements_ms: dict[str, int] | None = None,
+    normalize_segments: bool = True,
 ) -> Path:
     """Place per-segment fitted WAVs at their planned starts over silence.
 
     Placement defaults to source start timestamps unless explicit
-    voice onset placements are provided via placements_ms.
+    voice onset placements are provided via placements_ms. When
+    ``normalize_segments`` is True, applies bounded per-segment RMS loudness
+    matching and short fade-in/out ramps to keep perceived volume consistent
+    across segments and prevent clicks at transitions.
     """
     missing = [s.id for s in project.segments if s.id not in fitted_by_id]
     if missing:
@@ -183,6 +358,9 @@ def render_dialogue_track(
             rate = seg_rate
         if seg_rate != rate:
             pcm = resample_mono_s16(pcm, seg_rate, rate)
+        if normalize_segments:
+            pcm = normalize_segment_rms(pcm)
+            pcm = apply_fade_ms(pcm, rate)
         placed_ms = (placements_ms or {}).get(seg.id, seg.start_ms)
         placed.append((placed_ms / 1000.0, pcm))
     assert rate is not None

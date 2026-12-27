@@ -302,14 +302,17 @@ def default_studio_context(
 
     live_translator = None
     if mode == "live_translate":
-        from app.gemini import GeminiTranslator
+        from app.gemini import DEFAULT_LIVE_TRANSLATE_SYSTEM_INSTRUCTION, GeminiTranslator
 
         voice_for_live = None
         if voice_pinned and voice.voice_name and voice.voice_name.lower() not in ("mirror", "auto", "default"):
             voice_for_live = voice.voice_name
-        sys_inst = None
+        sys_parts: list[str] = []
+        if target_language.lower().startswith("fa"):
+            sys_parts.append(DEFAULT_LIVE_TRANSLATE_SYSTEM_INSTRUCTION)
         if context and context.strip().lower() not in ("auto", ""):
-            sys_inst = f"Video dubbing context / genre: {context.strip()}."
+            sys_parts.append(f"Video dubbing context / genre: {context.strip()}.")
+        sys_inst = "\n".join(sys_parts) if sys_parts else None
         live_translator = GeminiTranslator(
             key_pool,
             model_name=eff_gemini,
@@ -550,26 +553,38 @@ async def run_studio_job(
         manifest_now.models["voice"] = ctx.voice.voice_name
 
         v2manifest.save_manifest(job_dir, manifest_now)
-        qplan = QuotaPlanner().plan(info.duration_seconds)
-        logger.info(
-            "source %.1fs; plan: STT %d + TR %d + TTS %d+%d + ALIGN %d = ~%d calls",
-            info.duration_seconds,
-            qplan.source_stt_requests,
-            qplan.translation_requests,
-            qplan.primary_tts_chunks,
-            qplan.fallback_tts_chunks,
-            qplan.target_alignment_requests,
-            qplan.estimated_api_calls,
-        )
-        if qplan.fallback_tts_chunks > 0:
-            logger.warning(
-                "QUOTA: %d of %d TTS chunks will use fallback model %s — "
-                "expect an audible voice/prosody shift partway through the output. "
-                "Increase --api-key pool size or split the job to avoid this.",
-                qplan.fallback_tts_chunks,
-                qplan.primary_tts_chunks + qplan.fallback_tts_chunks,
-                FALLBACK_TTS_MODEL,
+        if pipeline_mode == "live_translate":
+            from app.gemini import MAX_CHUNK_SECONDS
+
+            est_chunks = max(1, int((info.duration_seconds + MAX_CHUNK_SECONDS - 1) // MAX_CHUNK_SECONDS))
+            logger.info(
+                "source %.1fs; plan: live_translate (%d chunk(s), <=%ds/chunk) -> MIXED -> RENDERED; "
+                "skips TRANSCRIBED..TIMED",
+                info.duration_seconds,
+                est_chunks,
+                int(MAX_CHUNK_SECONDS),
             )
+        else:
+            qplan = QuotaPlanner().plan(info.duration_seconds)
+            logger.info(
+                "source %.1fs; plan: STT %d + TR %d + TTS %d+%d + ALIGN %d = ~%d calls",
+                info.duration_seconds,
+                qplan.source_stt_requests,
+                qplan.translation_requests,
+                qplan.primary_tts_chunks,
+                qplan.fallback_tts_chunks,
+                qplan.target_alignment_requests,
+                qplan.estimated_api_calls,
+            )
+            if qplan.fallback_tts_chunks > 0:
+                logger.warning(
+                    "QUOTA: %d of %d TTS chunks will use fallback model %s — "
+                    "expect an audible voice/prosody shift partway through the output. "
+                    "Increase --api-key pool size or split the job to avoid this.",
+                    qplan.fallback_tts_chunks,
+                    qplan.primary_tts_chunks + qplan.fallback_tts_chunks,
+                    FALLBACK_TTS_MODEL,
+                )
         v2manifest.mark_stage_complete(job_dir, "SOURCE_READY", {"audio": "source/audio.wav"})
 
     async def h_transcribed(_: Path) -> None:
@@ -869,8 +884,13 @@ async def run_studio_job(
                 overlong.append((seg, actual_dur, budget_ms))
 
         # Step 2: Concise Re-translation & Re-dubbing (User Ideas 2 & 3)
+        from app.media.mixing import read_wav, trim_pcm_silence, write_wav
+
         repair_provider = ctx.repair_translator or getattr(ctx.translator, "repair", None)
-        tts_provider = getattr(ctx.tts_primary, "primary", ctx.tts_primary)
+        if getattr(ctx.tts_primary, "force_live_tts", False) and getattr(ctx.tts_primary, "overflow", None) is not None:
+            tts_provider = ctx.tts_primary.overflow
+        else:
+            tts_provider = getattr(ctx.tts_primary, "primary", ctx.tts_primary)
 
         if overlong and repair_provider is not None and tts_provider is not None:
             logger.info("Timing: %d segments exceed duration budget by >15%%; condensing & re-dubbing", len(overlong))
@@ -897,25 +917,50 @@ async def run_studio_job(
                     if item.get("id") and item.get("target")
                 }
 
-                # Re-synthesize each condensed segment
+                # Re-synthesize each condensed segment (bounded to 1 attempt per segment)
                 for seg, old_dur, budget_ms in overlong:
                     new_text = repaired_items.get(seg.id)
                     if not new_text or new_text.strip() == (seg.target_text or "").strip():
+                        logger.info("Re-dub skipped for %s: condensed text unchanged", seg.id)
                         continue
                     old_text = seg.target_text
                     seg.target_text = new_text
                     out_wav = aligned_dir / f"{seg.id}.wav"
                     tmp_wav = aligned_dir / f"{seg.id}.condensed.tmp.wav"
+                    word_count = max(1, len(new_text.split()))
+                    max_reasonable_ms = max(budget_ms * 2, old_dur + 1500, word_count * 900 + 1500)
                     try:
                         await tts_provider.synthesize_chunk([seg], ctx.voice, tmp_wav)
+                        try:
+                            pcm_rd, rate_rd = read_wav(tmp_wav)
+                            trimmed_rd = trim_pcm_silence(
+                                pcm_rd, rate_rd, threshold=200, leading=True, trailing=True, pad_ms=80
+                            )
+                            if len(trimmed_rd) != len(pcm_rd):
+                                write_wav(tmp_wav, trimmed_rd, rate_rd)
+                        except Exception:
+                            pass
                         new_dur = wav_duration_ms(tmp_wav)
-                        if new_dur < old_dur:
+                        if new_dur <= 0 or new_dur > max_reasonable_ms:
+                            seg.target_text = old_text
+                            if tmp_wav.exists():
+                                tmp_wav.unlink()
+                            logger.warning(
+                                "Re-dubbed segment %s rejected: runaway/invalid duration %d ms "
+                                "(max_reasonable=%d ms, budget=%d ms, words=%d); keeping original",
+                                seg.id,
+                                new_dur,
+                                max_reasonable_ms,
+                                budget_ms,
+                                word_count,
+                            )
+                        elif new_dur < old_dur:
                             tmp_wav.replace(out_wav)
                             seg.target_audio_start_ms = 0
                             seg.target_audio_end_ms = new_dur
                             src_by_id[seg.id] = out_wav
                             logger.info(
-                                "Re-dubbed segment %s shortened: %d ms -> %d ms (budget: %d ms)",
+                                "Re-dubbed segment %s accepted: shortened %d ms -> %d ms (budget: %d ms)",
                                 seg.id,
                                 old_dur,
                                 new_dur,
@@ -926,10 +971,11 @@ async def run_studio_job(
                             if tmp_wav.exists():
                                 tmp_wav.unlink()
                             logger.warning(
-                                "Re-dubbed segment %s did not shorten audio (%d ms -> %d ms); keeping original",
+                                "Re-dubbed segment %s rejected: did not shorten audio (%d ms -> %d ms, budget: %d ms); keeping original",
                                 seg.id,
                                 old_dur,
                                 new_dur,
+                                budget_ms,
                             )
                     except Exception as redub_err:
                         seg.target_text = old_text
@@ -939,6 +985,7 @@ async def run_studio_job(
             except Exception as exc:
                 logger.warning("Concise re-translation batch failed: %s; falling back to atempo fit", exc)
 
+        PREFERRED_MAX_ATEMPO = 1.12
         MAX_SAFE_ATEMPO = 1.30
         MAX_FALLBACK_ATEMPO = 1.50
 
@@ -972,7 +1019,24 @@ async def run_studio_job(
 
             base_plan = plan_timing(seg.id, seg.source_duration_ms, actual_dur)
             if actual_dur <= budget_ms:
-                if base_plan.action in ("accept", "atempo"):
+                # If a segment is noticeably shorter than its source window (< 78%),
+                # apply a very gentle pitch-preserving slow-down (down to 0.88x) so
+                # speech fills the window naturally instead of leaving awkward dead air.
+                if (
+                    seg.source_duration_ms >= 1500
+                    and actual_dur >= 900
+                    and actual_dur < int(seg.source_duration_ms * 0.78)
+                ):
+                    slow_ratio = max(0.88, actual_dur / float(seg.source_duration_ms))
+                    timing = SegmentTiming(
+                        segment_id=seg.id,
+                        source_ms=seg.source_duration_ms,
+                        target_ms=actual_dur,
+                        deviation=base_plan.deviation,
+                        action="atempo",
+                        forced_ratio=slow_ratio,
+                    )
+                elif base_plan.action in ("accept", "atempo"):
                     timing = base_plan
                 else:
                     timing = SegmentTiming(
@@ -984,7 +1048,18 @@ async def run_studio_job(
                     )
             else:
                 required_ratio = actual_dur / max(1, budget_ms)
-                if required_ratio <= MAX_SAFE_ATEMPO:
+                collision_ratio = actual_dur / max(1, collision_budget_ms)
+                if collision_ratio <= PREFERRED_MAX_ATEMPO and required_ratio > PREFERRED_MAX_ATEMPO:
+                    # Prefer natural pacing (<= 1.12x) whenever trailing silence absorbs it cleanly.
+                    timing = SegmentTiming(
+                        segment_id=seg.id,
+                        source_ms=seg.source_duration_ms,
+                        target_ms=actual_dur,
+                        deviation=base_plan.deviation,
+                        action="atempo",
+                        forced_ratio=min(PREFERRED_MAX_ATEMPO, max(1.0, collision_ratio)),
+                    )
+                elif required_ratio <= MAX_SAFE_ATEMPO:
                     timing = SegmentTiming(
                         segment_id=seg.id,
                         source_ms=seg.source_duration_ms,
@@ -994,7 +1069,6 @@ async def run_studio_job(
                         forced_ratio=required_ratio,
                     )
                 else:
-                    collision_ratio = actual_dur / max(1, collision_budget_ms)
                     applied_ratio = min(max(required_ratio, collision_ratio), MAX_FALLBACK_ATEMPO)
                     logger.warning(
                         "Segment %s exceeds safe atempo ratio (required=%.2fx, collision_ratio=%.2fx); applying bounded speedup %.2fx",
@@ -1056,6 +1130,42 @@ async def run_studio_job(
         )
 
         total_ms = v2manifest.load_manifest(job_dir).source_duration_ms or None
+        # Persist master-clock alignment report for inspection & QA.
+        timing_by_id: dict[str, Any] = {}
+        timing_path = job_dir / "mix" / "segment-timing.json"
+        if timing_path.is_file():
+            try:
+                for item in json.loads(timing_path.read_text(encoding="utf-8")):
+                    if isinstance(item, dict) and item.get("segment_id"):
+                        timing_by_id[str(item["segment_id"])] = item
+            except (OSError, json.JSONDecodeError):
+                pass
+        alignment_rows = []
+        for seg in ctx.project.segments:
+            placed_start = placements_ms.get(seg.id, seg.start_ms)
+            fitted_dur = durations.get(seg.id, 0)
+            t_info = timing_by_id.get(seg.id, {})
+            src_dur = max(1, seg.source_duration_ms)
+            raw_ratio = t_info.get("forced_ratio")
+            stretch_ratio = float(raw_ratio) if raw_ratio is not None else round(fitted_dur / src_dur, 3)
+            alignment_rows.append(
+                {
+                    "segment_id": seg.id,
+                    "source_start_ms": seg.start_ms,
+                    "source_end_ms": seg.end_ms,
+                    "target_start_ms": placed_start,
+                    "target_end_ms": placed_start + fitted_dur,
+                    "actual_audio_start_ms": placed_start,
+                    "actual_audio_end_ms": placed_start + fitted_dur,
+                    "alignment_error_ms": placed_start - seg.start_ms,
+                    "duration_delta_ms": fitted_dur - seg.source_duration_ms,
+                    "time_stretch_ratio": stretch_ratio,
+                    "segment_status": seg.status.value if hasattr(seg.status, "value") else str(seg.status),
+                }
+            )
+        (job_dir / "mix" / "alignment-report.json").write_text(
+            json.dumps(alignment_rows, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         dialogue = await run_blocking(
             render_dialogue_track,
             ctx.project,
@@ -1125,7 +1235,59 @@ async def run_studio_job(
             source_audio,
             live_out,
             checkpoint_dir=ckpt_dir,
+            ffmpeg_path=ctx.ffmpeg_path,
         )
+        # Final utterance recovery (never appends digital silence to the input stream).
+        from app.orchestration.live_recovery import detect_speech_gaps, recover_final_utterance
+
+        (job_dir / "mix").mkdir(parents=True, exist_ok=True)
+        raw_gap_report = detect_speech_gaps(source_audio, live_out, label="raw_pre_recovery")
+        (job_dir / "mix" / "streaming-gap-report-raw.json").write_text(
+            json.dumps(raw_gap_report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+        recovery_report: dict[str, Any] = {"status": "skipped_no_providers"}
+        live_tts_for_recovery = getattr(ctx.tts_primary, "live", None) or getattr(
+            ctx.tts_primary, "overflow", None
+        )
+        if (
+            ctx.source_transcriber is not None
+            and live_tts_for_recovery is not None
+            and ctx.key_pool is not None
+            and (meta.get("input_transcript") or meta.get("output_transcript"))
+        ):
+            src_dur_ms = int(v2manifest.load_manifest(job_dir).source_duration_ms or meta.get("input_duration_ms") or 0)
+            recovery_report = await recover_final_utterance(
+                source_audio=source_audio,
+                live_audio=live_out,
+                work_dir=job_dir / "tts" / "live-recovery",
+                source_transcriber=ctx.source_transcriber,
+                live_tts_provider=live_tts_for_recovery,
+                key_pool=ctx.key_pool,
+                voice=ctx.voice,
+                live_input_transcript=str(meta.get("input_transcript", "")),
+                live_output_transcript=str(meta.get("output_transcript", "")),
+                source_language=ctx.source_language,
+                target_language=ctx.target_language,
+                source_duration_ms=src_dur_ms,
+                ffmpeg_path=ctx.ffmpeg_path,
+                best_effort=True,
+            )
+            if recovery_report.get("status") == "recovered":
+                meta["duration_ms"] = int(wav_duration_ms(live_out))
+                meta["total_drift_ms"] = meta["duration_ms"] - int(meta.get("input_duration_ms") or 0)
+        final_gap_report = detect_speech_gaps(source_audio, live_out, label="final_post_recovery")
+        gap_report = {"raw": raw_gap_report, "final": final_gap_report}
+        (job_dir / "mix" / "final-utterance-recovery.json").write_text(
+            json.dumps(recovery_report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        (job_dir / "mix" / "streaming-gap-report-final.json").write_text(
+            json.dumps(final_gap_report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        (job_dir / "mix" / "streaming-gap-report.json").write_text(
+            json.dumps(gap_report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
         manifest_now = v2manifest.load_manifest(job_dir)
         manifest_now.artifacts["live_translated_audio"] = str(live_out.relative_to(job_dir))
         manifest_now.models["live_translate"] = str(meta.get("model_used", ""))
@@ -1133,6 +1295,8 @@ async def run_studio_job(
             **getattr(manifest_now, "mode_meta", {}),
             "pipeline_mode": "live_translate",
             "live_translated_audio": meta,
+            "final_utterance_recovery": recovery_report,
+            "streaming_gap_report": gap_report,
         }
         v2manifest.save_manifest(job_dir, manifest_now)
 
@@ -1174,11 +1338,183 @@ async def run_studio_job(
             },
         )
 
+    async def h_rendered_live_translate(_: Path) -> None:
+        from app.errors import MuxError
+        from app.ffmpeg import probe_media
+        from app.media.render import DEFAULT_DURATION_TOLERANCE_S, wav_peak
+        from app.orchestration.live_recovery import (
+            STATUS_FAILED_MEDIA_INTEGRITY,
+            STATUS_FAILED_MUX,
+            build_finalization_report,
+        )
+        from app.quality.checks import check_final_audio, check_final_video
+
+        mixed_audio = job_dir / "mix" / "mixed.wav"
+        final_path = final_output_path(job_dir)
+        manifest_now = v2manifest.load_manifest(job_dir)
+        mode_meta = dict(getattr(manifest_now, "mode_meta", {}) or {})
+        rec_report = dict(mode_meta.get("final_utterance_recovery") or {})
+        gap_bundle = dict(mode_meta.get("streaming_gap_report") or {})
+        raw_gap = dict(gap_bundle.get("raw") or {})
+        fin_gap = dict(gap_bundle.get("final") or {})
+
+        def _persist_finalization(report: dict[str, Any]) -> None:
+            (job_dir / "mix").mkdir(parents=True, exist_ok=True)
+            (job_dir / "mix" / "live-translate-finalization.json").write_text(
+                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            m = v2manifest.load_manifest(job_dir)
+            m.mode_meta = {
+                **getattr(m, "mode_meta", {}),
+                "finalization": report,
+                "finalization_status": report["status"],
+                "deliverable": report["deliverable"],
+                "quality_passed": report["quality_passed"],
+            }
+            v2manifest.save_manifest(job_dir, m)
+
+        # 1. Pre-mux technical audio integrity check (hard gate).
+        mixed_info = await run_blocking(probe_media, mixed_audio)
+        mixed_issues = check_final_audio(mixed_info, peak=wav_peak(mixed_audio))
+        source_info = await run_blocking(probe_media, ctx.input_path)
+        source_dur_ms = int(round(source_info.duration_seconds * 1000))
+        mixed_dur_ms = int(round(mixed_info.duration_seconds * 1000))
+        if mixed_issues:
+            report = build_finalization_report(
+                status=STATUS_FAILED_MEDIA_INTEGRITY,
+                deliverable=False,
+                source_duration_ms=source_dur_ms,
+                final_audio_duration_ms=mixed_dur_ms,
+                final_video_duration_ms=0,
+                mixed_audio_valid=False,
+                video_stream_present=source_info.has_video,
+                audio_stream_present=mixed_info.has_audio,
+                mux_succeeded=False,
+                strict_sync_issues=[],
+                deliverability_issues=[f"mixed audio failed gates: {', '.join(mixed_issues)}"],
+                duration_tolerance_s=DEFAULT_DURATION_TOLERANCE_S,
+                recovery_report=rec_report,
+                raw_gap_report=raw_gap,
+                final_gap_report=fin_gap,
+            )
+            _persist_finalization(report)
+            raise MuxError(f"mixed audio failed gates: {', '.join(mixed_issues)}")
+
+        # 2. Mux video + mixed audio (hard gate on genuine mux failure;
+        # allow_video_pad=False preserves source video duration without cloning frames).
+        try:
+            final = await run_blocking(
+                render_final,
+                ctx.ffmpeg_path,
+                ctx.input_path,
+                mixed_audio,
+                final_path,
+                audio_bitrate=ctx.audio_bitrate,
+                title=ctx.input_path.stem,
+                audio_language=ctx.target_language,
+                validate=False,
+                allow_video_pad=False,
+            )
+        except Exception as exc:
+            report = build_finalization_report(
+                status=STATUS_FAILED_MUX,
+                deliverable=False,
+                source_duration_ms=source_dur_ms,
+                final_audio_duration_ms=mixed_dur_ms,
+                final_video_duration_ms=0,
+                mixed_audio_valid=True,
+                video_stream_present=False,
+                audio_stream_present=False,
+                mux_succeeded=False,
+                strict_sync_issues=[],
+                deliverability_issues=[str(exc)],
+                duration_tolerance_s=DEFAULT_DURATION_TOLERANCE_S,
+                recovery_report=rec_report,
+                raw_gap_report=raw_gap,
+                final_gap_report=fin_gap,
+            )
+            _persist_finalization(report)
+            raise
+
+        # 3. Post-mux technical integrity check (never publish corrupt/streamless MP4).
+        final_info = await run_blocking(probe_media, final)
+        final_dur_ms = int(round(final_info.duration_seconds * 1000))
+        deliverability_issues: list[str] = []
+        if not final_info.has_video:
+            deliverability_issues.append("missing video stream")
+        if not final_info.has_audio:
+            deliverability_issues.append("missing audio stream")
+        if final_info.duration_seconds <= 0:
+            deliverability_issues.append("invalid zero/negative duration")
+        if deliverability_issues:
+            final.unlink(missing_ok=True)
+            report = build_finalization_report(
+                status=STATUS_FAILED_MEDIA_INTEGRITY,
+                deliverable=False,
+                source_duration_ms=source_dur_ms,
+                final_audio_duration_ms=mixed_dur_ms,
+                final_video_duration_ms=final_dur_ms,
+                mixed_audio_valid=True,
+                video_stream_present=final_info.has_video,
+                audio_stream_present=final_info.has_audio,
+                mux_succeeded=True,
+                strict_sync_issues=[],
+                deliverability_issues=deliverability_issues,
+                duration_tolerance_s=DEFAULT_DURATION_TOLERANCE_S,
+                recovery_report=rec_report,
+                raw_gap_report=raw_gap,
+                final_gap_report=fin_gap,
+            )
+            _persist_finalization(report)
+            raise MuxError(f"final video failed integrity gates: {', '.join(deliverability_issues)}")
+
+        # 4. Strict sync validation remains active and truthfully reported.
+        strict_sync_issues = check_final_video(
+            source_info, final_info, duration_tolerance_s=DEFAULT_DURATION_TOLERANCE_S
+        )
+        final_audio_ms = final_dur_ms if mixed_dur_ms > final_dur_ms else mixed_dur_ms
+        report = build_finalization_report(
+            status="SUCCESS",
+            deliverable=True,
+            source_duration_ms=source_dur_ms,
+            final_audio_duration_ms=final_audio_ms,
+            final_video_duration_ms=final_dur_ms,
+            mixed_audio_valid=True,
+            video_stream_present=final_info.has_video,
+            audio_stream_present=final_info.has_audio,
+            mux_succeeded=True,
+            strict_sync_issues=strict_sync_issues,
+            deliverability_issues=[],
+            duration_tolerance_s=DEFAULT_DURATION_TOLERANCE_S,
+            recovery_report=rec_report,
+            raw_gap_report=raw_gap,
+            final_gap_report=fin_gap,
+            allow_video_pad=False,
+            pre_mux_audio_duration_ms=mixed_dur_ms,
+        )
+        _persist_finalization(report)
+        if report["status"] == "SUCCESS_WITH_WARNINGS":
+            logger.warning(
+                "live_translate delivered with quality warnings (deliverable=True, quality_passed=False): %s",
+                "; ".join(report["warnings"]),
+            )
+        else:
+            logger.info("live_translate delivered cleanly (deliverable=True, quality_passed=True)")
+
+        v2manifest.mark_stage_complete(
+            job_dir,
+            "RENDERED",
+            {
+                "final": str(final.relative_to(job_dir)),
+                "finalization": "mix/live-translate-finalization.json",
+            },
+        )
+
     if pipeline_mode == "live_translate":
         handlers = {
             "SOURCE_READY": h_source_ready,
             "MIXED": h_mixed_live_translate,
-            "RENDERED": h_rendered,
+            "RENDERED": h_rendered_live_translate,
         }
     else:
         handlers = {

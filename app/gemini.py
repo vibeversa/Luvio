@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
+import re
 import struct
 import sys
 import time
@@ -32,6 +34,15 @@ from app.util.process_manager import current_cancel_token
 logger = logging.getLogger("app.gemini")
 
 
+def _sanitize_error_detail(exc: BaseException) -> str:
+    """Return a concise, secret-redacted description of an exception."""
+    text = f"{type(exc).__name__}: {exc}"
+    text = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "[REDACTED_KEY]", text)
+    text = re.sub(r"(?i)(api[_-]?key|token|authorization)\s*[:=]\s*\S+", r"\1=[REDACTED]", text)
+    text = " ".join(text.split())
+    return text[:300]
+
+
 def _gemini_debug_enabled() -> bool:
     return os.getenv("DUB_GEMINI_DEBUG", "").strip().lower() in {"1", "true", "yes"}
 
@@ -46,6 +57,16 @@ def _debug(msg: str) -> None:
 DEFAULT_MODEL = DEFAULT_LIVE_TRANSLATE_MODEL
 DEFAULT_FALLBACK_MODELS = list(DEFAULT_LIVE_TRANSLATE_FALLBACKS)
 DEFAULT_TARGET_LANGUAGE = "fa"
+DEFAULT_LIVE_TRANSLATE_SYSTEM_INSTRUCTION = (
+    "You are a professional voice-dubbing translator. "
+    "Translate into natural, everyday spoken Iranian Persian (محاوره‌ای طبیعی و امروزی), "
+    "NOT formal written Persian (e.g. say 'اگه' not 'اگر', 'می‌شه' not 'می‌توانید', "
+    "'چشماتو ببند' not 'چشمانت را ببند', 'انجام می‌دیم' not 'انجام می‌دهیم', "
+    "'هیچ کاری نمی‌شه کرد' not 'نمی‌شود کرد'). "
+    "Keep the speaker's pacing tightly aligned with the source audio, preserve pauses "
+    "and sentence boundaries instead of speaking continuously across silences, and make "
+    "sure the final sentence is translated completely without cutting off early."
+)
 
 INPUT_SAMPLE_RATE = 16000
 OUTPUT_SAMPLE_RATE = 24000
@@ -67,6 +88,8 @@ class LiveChunkCheckpoint:
     context_hash: str = ""
     source_sha256: str = ""
     wav_path: str = ""
+    input_transcript: str = ""
+    output_transcript: str = ""
 
     @property
     def input_duration_ms(self) -> int:
@@ -171,6 +194,8 @@ class GeminiTranslator:
         self.voice_name = (voice_name or "").strip() or None
         self.system_instruction = (system_instruction or "").strip() or None
         self.model_used = self.model_name
+        self.last_input_transcript = ""
+        self.last_output_transcript = ""
 
     @property
     def api_key(self) -> str:
@@ -204,6 +229,8 @@ class GeminiTranslator:
         output_sink: BinaryIO,
         *,
         model_override: str | None = None,
+        diagnostics_out: dict[str, Any] | None = None,
+        expected_input_chunks: int | None = None,
     ) -> TranslationStats:
         """Translate audio stream and write output to sink.
 
@@ -230,41 +257,157 @@ class GeminiTranslator:
 
         input_transcript_parts: list[str] = []
         output_transcript_parts: list[str] = []
+        diag_chunks: list[dict[str, Any]] = []
+        diag_transcripts: list[dict[str, Any]] = []
+        diag_send_events: list[dict[str, Any]] = []
+        diag_cancellations: list[dict[str, Any]] = []
+        diag_timeouts: list[dict[str, Any]] = []
+        diag_origin = asyncio.get_event_loop().time()
+
+        def _rel_ms() -> float:
+            return round((asyncio.get_event_loop().time() - diag_origin) * 1000.0, 2)
+
+        if diagnostics_out is not None:
+            diagnostics_out.update(
+                {
+                    "model": active_model,
+                    "target_language": self.target_language,
+                    "voice_name": self.voice_name,
+                    "system_instruction": self.system_instruction,
+                    # Session lifecycle
+                    "session_setup_started_ms": _rel_ms(),
+                    "session_setup_completed_ms": None,
+                    "sender_task_completed_ms": None,
+                    "receiver_task_completed_ms": None,
+                    "session_closed_ms": None,
+                    "cancellation_events": diag_cancellations,
+                    "timeout_events": diag_timeouts,
+                    # Sender diagnostics
+                    "expected_input_chunks": expected_input_chunks,
+                    "chunks_attempted": 0,
+                    "chunks_sent_ok": 0,
+                    "input_bytes_attempted": 0,
+                    "input_bytes_sent_ok": 0,
+                    "first_send_attempt_ms": None,
+                    "first_source_audio_sent_ms": None,
+                    "sender_completed_ms": None,
+                    "sender_end_reason": None,
+                    "sender_cancelled_ms": None,
+                    "sender_cancel_reason": None,
+                    "sender_error": None,
+                    # audio_stream_end diagnostics
+                    "audio_stream_end_attempted_ms": None,
+                    "audio_stream_end_sent_ms": None,
+                    "audio_stream_end_status": "not_attempted",
+                    "audio_stream_end_error": None,
+                    # Receiver diagnostics
+                    "first_server_message_ms": None,
+                    "first_input_transcript_ms": None,
+                    "first_output_transcript_ms": None,
+                    "first_output_audio_received_ms": None,
+                    "first_nonzero_output_audio_received_ms": None,
+                    "first_output_audio_played_ms": None,
+                    "total_output_chunks": 0,
+                    "total_output_bytes": 0,
+                    "silent_chunk_count": 0,
+                    "silent_duration_ms": 0.0,
+                    "last_nonzero_output_audio_ms": None,
+                    "receiver_finished_ms": None,
+                    "receiver_end_reason": None,
+                    "receiver_error": None,
+                    # Detailed events (preserved for V6 compatibility)
+                    "chunks": diag_chunks,
+                    "transcript_events": diag_transcripts,
+                    "send_summary": diag_send_events,
+                }
+            )
 
         send_error: BaseException | None = None
+        sender_cancel_reason: str | None = None
+        receiver_cancel_reason: str | None = None
 
         try:
             async with client.aio.live.connect(model=active_model, config=config) as session:
+                if diagnostics_out is not None:
+                    diagnostics_out["session_setup_completed_ms"] = _rel_ms()
 
                 async def sender():
                     nonlocal chunks_sent, input_bytes
                     _debug("sender: starting")
                     loop = asyncio.get_event_loop()
                     stream_start = loop.time()
-                    bytes_sent_for_pacing = 0
+                    bytes_for_pacing = 0
+                    chunks_attempted_local = 0
+                    bytes_attempted_local = 0
                     BYTES_PER_SECOND_16K_MONO_S16 = 32000
                     try:
                         async for chunk in pcm_chunks:
                             if cancel_token and hasattr(cancel_token, "check_cancelled"):
                                 cancel_token.check_cancelled()
-                            chunks_sent += 1
-                            input_bytes += len(chunk)
-                            bytes_sent_for_pacing += len(chunk)
+                            bytes_for_pacing += len(chunk)
 
-                            target_elapsed = bytes_sent_for_pacing / BYTES_PER_SECOND_16K_MONO_S16
+                            target_elapsed = bytes_for_pacing / BYTES_PER_SECOND_16K_MONO_S16
                             actual_elapsed = loop.time() - stream_start
                             sleep_for = target_elapsed - actual_elapsed
                             if sleep_for > 0:
                                 await asyncio.sleep(sleep_for)
 
+                            chunks_attempted_local += 1
+                            bytes_attempted_local += len(chunk)
+                            if diagnostics_out is not None:
+                                diagnostics_out["chunks_attempted"] = chunks_attempted_local
+                                diagnostics_out["input_bytes_attempted"] = bytes_attempted_local
+                                if diagnostics_out["first_send_attempt_ms"] is None:
+                                    diagnostics_out["first_send_attempt_ms"] = _rel_ms()
+
                             await session.send_realtime_input(
                                 audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
                             )
+
+                            # Increment successful-send counters ONLY after await returns.
+                            chunks_sent += 1
+                            input_bytes += len(chunk)
+                            if diagnostics_out is not None:
+                                diagnostics_out["chunks_sent_ok"] = chunks_sent
+                                diagnostics_out["input_bytes_sent_ok"] = input_bytes
+                                if diagnostics_out["first_source_audio_sent_ms"] is None:
+                                    diagnostics_out["first_source_audio_sent_ms"] = _rel_ms()
+                                if chunks_sent == 1 or chunks_sent % 50 == 0:
+                                    diag_send_events.append(
+                                        {
+                                            "chunk_index": chunks_sent - 1,
+                                            "sent_at_ms": _rel_ms(),
+                                            "input_timeline_ms": round(input_bytes * 1000.0 / 32000.0, 1),
+                                        }
+                                    )
+                        if diagnostics_out is not None:
+                            diagnostics_out["sender_end_reason"] = "completed"
+                            if chunks_sent > 0 and (
+                                not diag_send_events or diag_send_events[-1]["chunk_index"] != chunks_sent - 1
+                            ):
+                                diag_send_events.append(
+                                    {
+                                        "chunk_index": chunks_sent - 1,
+                                        "sent_at_ms": _rel_ms(),
+                                        "input_timeline_ms": round(input_bytes * 1000.0 / 32000.0, 1),
+                                    }
+                                )
                         _debug(
-                            f"sender: input exhausted — {chunks_sent} chunks, "
+                            f"sender: input exhausted — {chunks_sent}/{chunks_attempted_local} chunks sent ok, "
                             f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
                             f"paced send took {loop.time() - stream_start:.2f}s wall-clock"
                         )
+                    except asyncio.CancelledError:
+                        if diagnostics_out is not None:
+                            diagnostics_out["sender_end_reason"] = "cancelled"
+                            diagnostics_out["sender_cancelled_ms"] = _rel_ms()
+                            diagnostics_out["sender_cancel_reason"] = sender_cancel_reason or "cancelled"
+                        raise
+                    except Exception as e:
+                        if diagnostics_out is not None:
+                            diagnostics_out["sender_end_reason"] = "error"
+                            diagnostics_out["sender_error"] = _sanitize_error_detail(e)
+                        raise
                     finally:
                         # If we are cancelled (receiver finished first) the
                         # FFmpeg async generator behind pcm_chunks would stay
@@ -279,11 +422,29 @@ class GeminiTranslator:
                                 _debug(f"sender: pcm_chunks.aclose() failed: {e!r}")
                         # Signal end-of-audio-stream so the model can flush any
                         # remaining translated audio and the receiver can end.
+                        # Note: this records SDK call completion, NOT server receipt ack.
+                        if diagnostics_out is not None:
+                            diagnostics_out["audio_stream_end_attempted_ms"] = _rel_ms()
+                            diagnostics_out["audio_stream_end_status"] = "attempted"
                         try:
                             await session.send_realtime_input(audio_stream_end=True)
-                            _debug("sender: sent audio_stream_end=True")
+                            if diagnostics_out is not None:
+                                diagnostics_out["audio_stream_end_sent_ms"] = _rel_ms()
+                                diagnostics_out["audio_stream_end_status"] = "completed"
+                            _debug("sender: send_realtime_input(audio_stream_end=True) completed")
+                        except asyncio.CancelledError as e:
+                            if diagnostics_out is not None:
+                                diagnostics_out["audio_stream_end_status"] = "cancelled"
+                                diagnostics_out["audio_stream_end_error"] = _sanitize_error_detail(e)
+                            raise
                         except Exception as e:
+                            if diagnostics_out is not None:
+                                diagnostics_out["audio_stream_end_status"] = "failed"
+                                diagnostics_out["audio_stream_end_error"] = _sanitize_error_detail(e)
                             _debug(f"sender: audio_stream_end send failed: {e!r}")
+                        finally:
+                            if diagnostics_out is not None:
+                                diagnostics_out["sender_completed_ms"] = _rel_ms()
 
                 async def receiver():
                     nonlocal chunks_received, output_bytes
@@ -304,6 +465,8 @@ class GeminiTranslator:
                     trailing_silence_bytes = 0
                     silence_byte_threshold = int(TRAILING_SILENCE_SECONDS * OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH)
                     received_real_audio = False
+                    silent_chunk_count = 0
+                    silent_duration_ms = 0.0
 
                     def _is_silent(data: bytes) -> bool:
                         # Cheap check: max absolute sample amplitude in this chunk.
@@ -315,72 +478,181 @@ class GeminiTranslator:
                         samples = _struct.unpack(f"<{count}h", data[: count * 2])
                         return max(abs(s) for s in samples) < SILENCE_AMPLITUDE_THRESHOLD
 
-                    async for response in session.receive():
-                        if cancel_token and hasattr(cancel_token, "check_cancelled"):
-                            cancel_token.check_cancelled()
-                        server_content = getattr(response, "server_content", None)
-                        if not server_content:
-                            _debug(f"receiver: response with no server_content: {response!r}")
-                            continue
+                    prev_arrival_ms: float | None = None
+                    try:
+                        async for response in session.receive():
+                            if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                                cancel_token.check_cancelled()
+                            if diagnostics_out is not None and diagnostics_out["first_server_message_ms"] is None:
+                                diagnostics_out["first_server_message_ms"] = _rel_ms()
 
-                        input_transcription = getattr(server_content, "input_transcription", None)
-                        if input_transcription is not None:
-                            text = getattr(input_transcription, "text", None)
-                            if text:
-                                input_transcript_parts.append(text)
-                                _debug(f"receiver: [SOURCE TRANSCRIPT] {text!r}")
+                            server_content = getattr(response, "server_content", None)
+                            if not server_content:
+                                _debug(f"receiver: response with no server_content: {response!r}")
+                                continue
 
-                        output_transcription = getattr(server_content, "output_transcription", None)
-                        if output_transcription is not None:
-                            text = getattr(output_transcription, "text", None)
-                            if text:
-                                output_transcript_parts.append(text)
-                                _debug(f"receiver: [TRANSLATED TRANSCRIPT] {text!r}")
+                            # 1. Process input transcription
+                            input_transcription = getattr(server_content, "input_transcription", None)
+                            if input_transcription is not None:
+                                text = getattr(input_transcription, "text", None)
+                                if text:
+                                    input_transcript_parts.append(text)
+                                    if diagnostics_out is not None:
+                                        now_tx_ms = _rel_ms()
+                                        if diagnostics_out["first_input_transcript_ms"] is None:
+                                            diagnostics_out["first_input_transcript_ms"] = now_tx_ms
+                                        diag_transcripts.append(
+                                            {"kind": "input", "at_ms": now_tx_ms, "text": text}
+                                        )
+                                    _debug(f"receiver: [SOURCE TRANSCRIPT] {text!r}")
 
-                        model_turn = getattr(server_content, "model_turn", None)
-                        turn_complete = getattr(server_content, "turn_complete", None)
-                        interrupted = getattr(server_content, "interrupted", None)
-                        if turn_complete:
-                            _debug("receiver: server_content.turn_complete=True — model signaled it is done")
-                            return
-                        if interrupted:
-                            _debug("receiver: server_content.interrupted=True")
-                        if not model_turn:
-                            continue
-                        for part in model_turn.parts:
-                            inline_data = getattr(part, "inline_data", None)
-                            if inline_data and inline_data.data:
-                                data = inline_data.data
-                                output_sink.write(data)
-                                chunks_received += 1
-                                output_bytes += len(data)
+                            # 2. Process output transcription
+                            output_transcription = getattr(server_content, "output_transcription", None)
+                            if output_transcription is not None:
+                                text = getattr(output_transcription, "text", None)
+                                if text:
+                                    output_transcript_parts.append(text)
+                                    if diagnostics_out is not None:
+                                        now_tx_ms = _rel_ms()
+                                        if diagnostics_out["first_output_transcript_ms"] is None:
+                                            diagnostics_out["first_output_transcript_ms"] = now_tx_ms
+                                        diag_transcripts.append(
+                                            {"kind": "output", "at_ms": now_tx_ms, "text": text}
+                                        )
+                                    _debug(f"receiver: [TRANSLATED TRANSCRIPT] {text!r}")
 
-                                if _is_silent(data):
-                                    trailing_silence_bytes += len(data)
-                                else:
-                                    if not received_real_audio:
-                                        received_real_audio = True
-                                        _debug("receiver: first non-silent audio received")
-                                    trailing_silence_bytes = 0
+                            # 3. Process EVERY available model_turn.parts audio payload
+                            # BEFORE evaluating terminal flags (V7.1).
+                            model_turn = getattr(server_content, "model_turn", None)
+                            turn_complete = getattr(server_content, "turn_complete", None)
+                            interrupted = getattr(server_content, "interrupted", None)
+                            trailing_silence_hit = False
 
-                                if chunks_received % 20 == 0:
-                                    _debug(
-                                        f"receiver: {chunks_received} chunks, "
-                                        f"{output_bytes} bytes so far "
-                                        f"(~{output_bytes / 48000.0:.2f}s of 24kHz mono s16 audio), "
-                                        f"trailing silence ~{trailing_silence_bytes / 48000.0:.2f}s"
-                                    )
+                            parts = getattr(model_turn, "parts", None) if model_turn else None
+                            if parts:
+                                for part in parts:
+                                    inline_data = getattr(part, "inline_data", None)
+                                    if inline_data and inline_data.data:
+                                        data = inline_data.data
+                                        now_ms = _rel_ms()
+                                        silent = _is_silent(data)
+                                        pre_bytes = output_bytes
+                                        output_sink.write(data)
+                                        chunks_received += 1
+                                        output_bytes += len(data)
+                                        dur_ms = round(len(data) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH), 2)
 
-                                if received_real_audio and trailing_silence_bytes >= silence_byte_threshold:
-                                    _debug(
-                                        f"receiver: {TRAILING_SILENCE_SECONDS:.1f}s of trailing silence "
-                                        f"detected after real audio — treating as end of output"
-                                    )
-                                    return
-                    _debug(
-                        f"receiver: session.receive() generator ended naturally — "
-                        f"{chunks_received} chunks, {output_bytes} bytes total"
-                    )
+                                        if silent:
+                                            silent_chunk_count += 1
+                                            silent_duration_ms = round(silent_duration_ms + dur_ms, 2)
+                                            trailing_silence_bytes += len(data)
+                                        else:
+                                            if not received_real_audio:
+                                                received_real_audio = True
+                                                _debug("receiver: first non-silent audio received")
+                                            trailing_silence_bytes = 0
+
+                                        if diagnostics_out is not None:
+                                            diagnostics_out["total_output_chunks"] = chunks_received
+                                            diagnostics_out["total_output_bytes"] = output_bytes
+                                            diagnostics_out["silent_chunk_count"] = silent_chunk_count
+                                            diagnostics_out["silent_duration_ms"] = silent_duration_ms
+                                            if diagnostics_out["first_output_audio_received_ms"] is None:
+                                                diagnostics_out["first_output_audio_received_ms"] = now_ms
+                                                diagnostics_out["first_output_audio_played_ms"] = now_ms
+                                            if not silent:
+                                                if diagnostics_out["first_nonzero_output_audio_received_ms"] is None:
+                                                    diagnostics_out["first_nonzero_output_audio_received_ms"] = now_ms
+                                                diagnostics_out["last_nonzero_output_audio_ms"] = now_ms
+                                            import math as _math
+                                            import struct as _struct
+
+                                            cnt = len(data) // 2
+                                            if cnt > 0:
+                                                smps = _struct.unpack(f"<{cnt}h", data[: cnt * 2])
+                                                max_abs = max(abs(s) for s in smps)
+                                                rms = _math.sqrt(sum(s * s for s in smps) / cnt)
+                                                rms_db = round(20.0 * _math.log10(rms / 32768.0), 1) if rms > 0 else -120.0
+                                            else:
+                                                max_abs = 0
+                                                rms_db = -120.0
+                                            tl_start_ms = round(pre_bytes * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH), 2)
+                                            diag_chunks.append(
+                                                {
+                                                    "chunk_index": chunks_received - 1,
+                                                    "arrival_ms": now_ms,
+                                                    "inter_arrival_ms": (
+                                                        round(now_ms - prev_arrival_ms, 2)
+                                                        if prev_arrival_ms is not None
+                                                        else 0.0
+                                                    ),
+                                                    "duration_ms": dur_ms,
+                                                    "timeline_start_ms": tl_start_ms,
+                                                    "timeline_end_ms": round(tl_start_ms + dur_ms, 2),
+                                                    "max_abs": max_abs,
+                                                    "rms_db": rms_db,
+                                                    "is_silent": silent,
+                                                }
+                                            )
+                                            prev_arrival_ms = now_ms
+
+                                        if chunks_received % 20 == 0:
+                                            _debug(
+                                                f"receiver: {chunks_received} chunks, "
+                                                f"{output_bytes} bytes so far "
+                                                f"(~{output_bytes / 48000.0:.2f}s of 24kHz mono s16 audio), "
+                                                f"trailing silence ~{trailing_silence_bytes / 48000.0:.2f}s"
+                                            )
+
+                                        if received_real_audio and trailing_silence_bytes >= silence_byte_threshold:
+                                            trailing_silence_hit = True
+
+                            # 4. Only after processing ALL payload belonging to the current
+                            # message, evaluate terminal/status conditions (V7.1).
+                            if interrupted:
+                                _debug("receiver: server_content.interrupted=True")
+                            if turn_complete:
+                                if diagnostics_out is not None:
+                                    diagnostics_out["receiver_end_reason"] = "turn_complete"
+                                    diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                                _debug("receiver: server_content.turn_complete=True — model signaled it is done")
+                                return
+                            if trailing_silence_hit:
+                                if diagnostics_out is not None:
+                                    diagnostics_out["receiver_end_reason"] = "trailing_silence"
+                                    diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                                _debug(
+                                    f"receiver: {TRAILING_SILENCE_SECONDS:.1f}s of trailing silence "
+                                    f"detected after real audio — treating as end of output"
+                                )
+                                return
+                        if diagnostics_out is not None:
+                            diagnostics_out["receiver_end_reason"] = "stream_ended"
+                            diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                        _debug(
+                            f"receiver: session.receive() generator ended naturally — "
+                            f"{chunks_received} chunks, {output_bytes} bytes total"
+                        )
+                    except asyncio.CancelledError:
+                        if diagnostics_out is not None:
+                            if diagnostics_out["receiver_end_reason"] is None:
+                                diagnostics_out["receiver_end_reason"] = "cancelled"
+                            if diagnostics_out["receiver_finished_ms"] is None:
+                                diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                            diag_cancellations.append(
+                                {
+                                    "task": "receiver",
+                                    "at_ms": _rel_ms(),
+                                    "reason": receiver_cancel_reason or "cancelled",
+                                }
+                            )
+                        raise
+                    except Exception as e:
+                        if diagnostics_out is not None:
+                            diagnostics_out["receiver_end_reason"] = "error"
+                            diagnostics_out["receiver_error"] = _sanitize_error_detail(e)
+                            diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                        raise
 
                 sender_task = asyncio.create_task(sender())
                 receiver_task = asyncio.create_task(receiver())
@@ -402,6 +674,8 @@ class GeminiTranslator:
                         send_error = exc
 
                 if sender_task in done and send_error is None:
+                    if diagnostics_out is not None:
+                        diagnostics_out["sender_task_completed_ms"] = _rel_ms()
                     # Primary end-of-output signal is now silence detection
                     # inside receiver() (see above) — confirmed via testing
                     # that this model streams real audio briefly then
@@ -419,6 +693,18 @@ class GeminiTranslator:
                         try:
                             await asyncio.wait_for(receiver_task, timeout=drain_timeout)
                         except TimeoutError:
+                            timeout_at_ms = _rel_ms()
+                            receiver_cancel_reason = "drain_timeout"
+                            if diagnostics_out is not None:
+                                diagnostics_out["receiver_end_reason"] = "drain_timeout"
+                                diagnostics_out["receiver_finished_ms"] = timeout_at_ms
+                                diag_timeouts.append(
+                                    {
+                                        "kind": "drain_timeout",
+                                        "at_ms": timeout_at_ms,
+                                        "timeout_seconds": round(drain_timeout, 2),
+                                    }
+                                )
                             _debug(
                                 f"orchestrator: receiver TIMED OUT after {drain_timeout:.1f}s (safety net "
                                 f"triggered — silence detection did not fire) and was CANCELLED — "
@@ -429,23 +715,57 @@ class GeminiTranslator:
                                 await receiver_task
                             except (asyncio.CancelledError, Exception):
                                 pass
+                    if diagnostics_out is not None:
+                        diagnostics_out["receiver_task_completed_ms"] = _rel_ms()
                 elif receiver_task in done and send_error is None:
+                    if diagnostics_out is not None:
+                        diagnostics_out["receiver_task_completed_ms"] = _rel_ms()
                     # Receiver finished (e.g. server closed the stream) before
                     # the sender did — treat that as done too; cancel sender.
                     if sender_task in pending:
+                        sender_cancel_reason = "receiver_finished_first"
+                        if diagnostics_out is not None:
+                            diag_cancellations.append(
+                                {
+                                    "task": "sender",
+                                    "at_ms": _rel_ms(),
+                                    "reason": sender_cancel_reason,
+                                }
+                            )
                         sender_task.cancel()
                         try:
                             await sender_task
                         except (asyncio.CancelledError, Exception):
                             pass
+                    if diagnostics_out is not None:
+                        diagnostics_out["sender_task_completed_ms"] = _rel_ms()
                 else:
                     # One side raised; stop the other.
+                    sender_cancel_reason = "peer_error"
+                    receiver_cancel_reason = "peer_error"
                     for task in pending:
+                        if diagnostics_out is not None:
+                            diag_cancellations.append(
+                                {
+                                    "task": "sender" if task is sender_task else "receiver",
+                                    "at_ms": _rel_ms(),
+                                    "reason": "peer_error",
+                                }
+                            )
                         task.cancel()
                         try:
                             await task
                         except (asyncio.CancelledError, Exception):
                             pass
+                    if diagnostics_out is not None:
+                        now_done_ms = _rel_ms()
+                        if diagnostics_out["sender_task_completed_ms"] is None:
+                            diagnostics_out["sender_task_completed_ms"] = now_done_ms
+                        if diagnostics_out["receiver_task_completed_ms"] is None:
+                            diagnostics_out["receiver_task_completed_ms"] = now_done_ms
+
+            if diagnostics_out is not None:
+                diagnostics_out["session_closed_ms"] = _rel_ms()
 
             if send_error is not None:
                 raise send_error
@@ -455,6 +775,8 @@ class GeminiTranslator:
             # WAV so these persist past the terminal scrollback.
             full_input_transcript = " ".join(input_transcript_parts).strip()
             full_output_transcript = " ".join(output_transcript_parts).strip()
+            self.last_input_transcript = full_input_transcript
+            self.last_output_transcript = full_output_transcript
             _debug(f"=== SOURCE TRANSCRIPT (full) ===\n{full_input_transcript or '(empty)'}")
             _debug(f"=== TRANSLATED TRANSCRIPT (full) ===\n{full_output_transcript or '(empty)'}")
             try:
@@ -493,16 +815,26 @@ class GeminiTranslator:
         max_chunk_seconds: float = MAX_CHUNK_SECONDS,
         stream_chunk_bytes: int = 3200,
         drift_warn_ratio: float = DEFAULT_DRIFT_WARN_RATIO,
+        trim_trailing_silence: bool = True,
+        ffmpeg_path: Path | None = None,
+        max_live_atempo: float = 1.25,
+        trailing_source_silence_ms: int = 0,
     ) -> dict[str, Any]:
         """Translate a 16kHz mono s16 WAV using bounded, checkpointed chunks.
 
         - Splits input at silence boundaries (<= ``max_chunk_seconds``).
         - Saves ``live-chunk-XXX.wav`` + ``live-chunk-XXX.json`` sidecars.
         - On resume/retry, skips already-checkpointed valid chunks.
+        - Trims trailing detection silence emitted while awaiting end-of-stream.
+        - When ``ffmpeg_path`` is provided and a trimmed chunk still exceeds its
+          input window, applies gentle pitch-preserving ``atempo`` (bounded by
+          ``max_live_atempo``) so output matches the video timeline.
         - Falls back across ``fallback_models`` at chunk boundaries.
-        - Concatenates 24kHz mono s16 output chunks into ``output_wav`` and
-          computes total drift metadata.
+        - Places 24kHz mono s16 output chunks at ``input_start_ms`` offsets into
+          ``output_wav`` and computes drift metadata.
         """
+        from app.media.mixing import fit_wav_to_duration, trim_pcm_silence, wav_duration_ms
+
         input_wav = Path(input_wav)
         output_wav = Path(output_wav)
         ckpt_dir = Path(checkpoint_dir) if checkpoint_dir is not None else output_wav.parent / "live-chunks"
@@ -562,6 +894,8 @@ class GeminiTranslator:
                                 context_hash=context_hash,
                                 source_sha256=source_sha256,
                                 wav_path=str(chunk_wav),
+                                input_transcript=str(saved.get("input_transcript", "")),
+                                output_transcript=str(saved.get("output_transcript", "")),
                             )
                             checkpoints.append(ckpt)
                             total_input_ms += input_dur_ms
@@ -579,20 +913,47 @@ class GeminiTranslator:
                     samples = struct.unpack(f"<{len(raw_pcm) // 2}h", raw_pcm)
                     raw_pcm = struct.pack(f"<{len(samples) // in_channels}h", *samples[::in_channels])
 
-                async def _iter_pcm(data: bytes = raw_pcm) -> AsyncIterator[bytes]:
+                # Append trailing digital silence to the *input stream only* so
+                # the simultaneous Live Translate model receives a clean pause
+                # to finish transcribing and translating the final utterance
+                # before audio_stream_end=True arrives. Does not alter input_end_ms.
+                stream_pcm = raw_pcm
+                if trailing_source_silence_ms > 0 and idx == len(spans) - 1:
+                    pad_frames = int(round(trailing_source_silence_ms * in_rate / 1000.0))
+                    stream_pcm = raw_pcm + (b"\x00" * (pad_frames * SAMPLE_WIDTH_BYTES))
+
+                async def _iter_pcm(data: bytes = stream_pcm) -> AsyncIterator[bytes]:
                     for off in range(0, len(data), stream_chunk_bytes):
                         if cancel_token and hasattr(cancel_token, "check_cancelled"):
                             cancel_token.check_cancelled()
                         yield data[off : off + stream_chunk_bytes]
                         await asyncio.sleep(0)
 
+                expected_chunk_count = (
+                    (len(stream_pcm) + stream_chunk_bytes - 1) // stream_chunk_bytes if stream_pcm else 0
+                )
+                ts_sig = inspect.signature(self.translate_stream)
+                accepts_diag = "diagnostics_out" in ts_sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in ts_sig.parameters.values()
+                )
+                accepts_expected = "expected_input_chunks" in ts_sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in ts_sig.parameters.values()
+                )
+
                 last_exc: Exception | None = None
                 pcm_out = b""
                 used_model = self.model_name
+                chunk_diag: dict[str, Any] = {}
                 for cand in candidate_models:
                     sink = _ByteBufferSink(path=chunk_wav)
+                    chunk_diag = {}
+                    call_kwargs: dict[str, Any] = {"model_override": cand}
+                    if accepts_diag:
+                        call_kwargs["diagnostics_out"] = chunk_diag
+                    if accepts_expected:
+                        call_kwargs["expected_input_chunks"] = expected_chunk_count
                     try:
-                        await self.translate_stream(_iter_pcm(), sink, model_override=cand)  # type: ignore[arg-type]
+                        await self.translate_stream(_iter_pcm(), sink, **call_kwargs)  # type: ignore[arg-type]
                         pcm_out = sink.getvalue()
                         used_model = cand
                         last_exc = None
@@ -609,6 +970,41 @@ class GeminiTranslator:
                 if last_exc is not None:
                     raise last_exc
 
+                if chunk_diag:
+                    safe_diag = {
+                        k: v
+                        for k, v in chunk_diag.items()
+                        if k not in ("system_instruction", "transcript_events", "chunks")
+                    }
+                    diag_path = ckpt_dir / f"live-chunk-{idx:03d}.diagnostics.json"
+                    try:
+                        diag_path.write_text(json.dumps(safe_diag, indent=2, ensure_ascii=False), encoding="utf-8")
+                    except OSError as exc:
+                        logger.debug("Failed to write chunk diagnostics %s: %s", diag_path, exc)
+
+                raw_out_dur_ms = int(round(len(pcm_out) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES)))
+                if trim_trailing_silence:
+                    trimmed_pcm = trim_pcm_silence(
+                        pcm_out,
+                        OUTPUT_SAMPLE_RATE,
+                        threshold=200,
+                        leading=False,
+                        trailing=True,
+                        pad_ms=150,
+                    )
+                    trimmed_ms = raw_out_dur_ms - int(
+                        round(len(trimmed_pcm) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES))
+                    )
+                    if trimmed_ms > 0:
+                        logger.info(
+                            "Live translate chunk %d trimmed %dms trailing silence (%dms -> %dms)",
+                            idx,
+                            trimmed_ms,
+                            raw_out_dur_ms,
+                            raw_out_dur_ms - trimmed_ms,
+                        )
+                    pcm_out = trimmed_pcm
+
                 out_dur_ms = int(round(len(pcm_out) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES)))
                 chunk_wav.parent.mkdir(parents=True, exist_ok=True)
                 with wave.open(str(chunk_wav), "wb") as out_wf:
@@ -616,6 +1012,26 @@ class GeminiTranslator:
                     out_wf.setsampwidth(SAMPLE_WIDTH_BYTES)
                     out_wf.setframerate(OUTPUT_SAMPLE_RATE)
                     out_wf.writeframes(pcm_out)
+
+                if ffmpeg_path is not None and input_dur_ms > 0 and out_dur_ms > input_dur_ms + 50:
+                    pre_fit_ms = out_dur_ms
+                    _, applied_ratio = fit_wav_to_duration(
+                        ffmpeg_path,
+                        chunk_wav,
+                        chunk_wav,
+                        input_dur_ms,
+                        max_atempo=max_live_atempo,
+                    )
+                    out_dur_ms = int(wav_duration_ms(chunk_wav))
+                    if applied_ratio > 1.0:
+                        logger.info(
+                            "Live translate chunk %d duration-fitted with pitch-preserving atempo %.3fx (%dms -> %dms, input=%dms)",
+                            idx,
+                            applied_ratio,
+                            pre_fit_ms,
+                            out_dur_ms,
+                            input_dur_ms,
+                        )
 
                 ckpt = LiveChunkCheckpoint(
                     chunk_index=idx,
@@ -629,6 +1045,8 @@ class GeminiTranslator:
                     context_hash=context_hash,
                     source_sha256=source_sha256,
                     wav_path=str(chunk_wav),
+                    input_transcript=self.last_input_transcript,
+                    output_transcript=self.last_output_transcript,
                 )
                 chunk_meta.write_text(json.dumps(asdict(ckpt), indent=2, ensure_ascii=False), encoding="utf-8")
                 checkpoints.append(ckpt)
@@ -673,6 +1091,7 @@ class GeminiTranslator:
                     final_wf.writeframes(pcm_data)
                     cursor_frame += len(pcm_data) // bytes_per_frame
 
+        total_output_ms = int(round(cursor_frame * 1000.0 / OUTPUT_SAMPLE_RATE)) if checkpoints else 0
         total_drift_ms = total_output_ms - total_input_ms
         if total_input_ms > 0 and abs(total_drift_ms) / float(total_input_ms) > drift_warn_ratio:
             logger.warning(
@@ -683,6 +1102,8 @@ class GeminiTranslator:
             )
 
         self.model_used = checkpoints[-1].model_used if checkpoints else self.model_name
+        combined_input_transcript = " ".join(c.input_transcript for c in checkpoints if c.input_transcript).strip()
+        combined_output_transcript = " ".join(c.output_transcript for c in checkpoints if c.output_transcript).strip()
         return {
             "path": str(output_wav),
             "sample_rate": OUTPUT_SAMPLE_RATE,
@@ -694,6 +1115,8 @@ class GeminiTranslator:
             "model_used": self.model_used,
             "target_language": self.target_language,
             "voice_mode": voice_mode,
+            "input_transcript": combined_input_transcript,
+            "output_transcript": combined_output_transcript,
             "chunks": [asdict(c) for c in checkpoints],
         }
 

@@ -84,6 +84,7 @@ def render_final(
     audio_language: str | None = None,
     duration_tolerance_s: float = DEFAULT_DURATION_TOLERANCE_S,
     validate: bool = True,
+    allow_video_pad: bool = True,
 ) -> Path:
     """Mux stream-copied video + final mixed audio, then validate.
 
@@ -111,6 +112,7 @@ def render_final(
         output_path=output_path,
         audio_bitrate=audio_bitrate,
         extra_args=metadata_args(title=title, audio_language=audio_language),
+        allow_video_pad=allow_video_pad,
     )
 
     if validate:

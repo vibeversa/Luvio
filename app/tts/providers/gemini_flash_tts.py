@@ -8,8 +8,10 @@ director notes) for every chunk.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
+import struct
 import threading
 import wave
 from collections.abc import Sequence
@@ -24,7 +26,7 @@ from app.orchestration.model_catalog import (
     DEFAULT_BATCH_TTS_MODEL,
 )
 from app.providers.retry import execute_with_retry
-from app.tts.prompts import build_tts_prompt
+from app.tts.prompts import build_tts_text_only
 
 logger = logging.getLogger("app.tts.gemini_flash_tts")
 
@@ -44,6 +46,47 @@ def _response_rate(mime: str | None) -> int:
     return TTS_SAMPLE_RATE
 
 
+def _extract_riff_pcm(data: bytes) -> tuple[bytes, int | None]:
+    """Extract only the WAV ``data`` chunk payload and sample rate from RIFF bytes.
+
+    Gemini TTS responses may wrap PCM in a RIFF/WAVE container that includes
+    trailing metadata chunks (e.g. C2PA / JUMB / SynthID). Slicing ``data[44:]``
+    leaves those non-audio bytes in the PCM stream, producing loud crackling at
+    the end of every synthesized segment.
+    """
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data, None
+
+    sample_rate: int | None = None
+    pcm_data: bytes | None = None
+    offset = 12
+    total = len(data)
+    while offset + 8 <= total:
+        chunk_id = data[offset : offset + 4]
+        chunk_size = struct.unpack_from("<I", data, offset + 4)[0]
+        payload_start = offset + 8
+        payload_end = min(total, payload_start + chunk_size)
+        if chunk_id == b"fmt " and payload_end - payload_start >= 8:
+            sample_rate = struct.unpack_from("<I", data, payload_start + 4)[0]
+        elif chunk_id == b"data":
+            pcm_data = data[payload_start:payload_end]
+            # Ensure even byte length for s16 PCM
+            if len(pcm_data) % 2:
+                pcm_data = pcm_data[:-1]
+            break
+        # RIFF chunks are word-aligned (padded to even byte count)
+        offset = payload_start + chunk_size + (chunk_size & 1)
+
+    if pcm_data is not None:
+        return pcm_data, sample_rate
+
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wf:
+            return wf.readframes(wf.getnframes()), wf.getframerate()
+    except wave.Error:
+        return data[44:] if len(data) > 44 else data, None
+
+
 def extract_audio_parts(response: object) -> tuple[bytes, int]:
     """Concatenate inline audio parts in order -> (pcm, sample_rate)."""
     chunks: list[bytes] = []
@@ -56,12 +99,13 @@ def extract_audio_parts(response: object) -> tuple[bytes, int]:
                 continue
             data = bytes(inline.data)
             mime = getattr(inline, "mime_type", "") or ""
-            # Strip 44-byte WAV header if the SDK wrapped PCM in a container
-            if data.startswith(b"RIFF") and len(data) > 44:
-                m = re.search(r"rate=(\d+)", mime)
-                if m:
-                    rate = int(m.group(1))
-                data = data[44:]
+            if data.startswith(b"RIFF") and len(data) > 12:
+                pcm_data, riff_rate = _extract_riff_pcm(data)
+                if riff_rate and riff_rate > 0:
+                    rate = riff_rate
+                else:
+                    rate = _response_rate(mime)
+                data = pcm_data
             chunks.append(data)
     return b"".join(chunks), rate
 
@@ -113,7 +157,7 @@ class GeminiFlashTTSProvider:
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        prompt_content = build_tts_prompt(segments, voice)
+        prompt_content = build_tts_text_only(segments)
 
         def _execute(model: str, api_key: str) -> Path:
             client = genai.Client(api_key=api_key)

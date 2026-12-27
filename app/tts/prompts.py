@@ -6,6 +6,21 @@ from app.domain.models import DubbingSegment, VoiceProfile
 from app.translation.diacritics import apply_persian_diacritics
 
 
+def build_tts_text_only(segments: list[DubbingSegment]) -> str:
+    """Utterance text only for dedicated batch TTS models (e.g. gemini-3.8-flash-tts).
+
+    Dedicated TTS models recite ``contents`` verbatim and reject
+    ``system_instruction``, so English headers/director notes must NOT be
+    included or the model will read them aloud before the dialogue.
+    """
+    parts: list[str] = []
+    for seg in segments:
+        text = apply_persian_diacritics((seg.target_text or "").strip())
+        if text:
+            parts.append(text)
+    return "\n\n".join(parts)
+
+
 def build_tts_prompt(segments: list[DubbingSegment], voice: VoiceProfile) -> str:
     lines = [
         f"AUDIO PROFILE:\n{voice.audio_profile}",

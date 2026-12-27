@@ -101,6 +101,13 @@ class GeminiFlashTranslator:
                         pass
             else:
                 cfg_kwargs["temperature"] = 0.2
+            http_opts_cls = getattr(types, "HttpOptions", None)
+            if http_opts_cls is not None:
+                try:
+                    # Bound hung 503/network stalls so fallback happens in ~60s instead of ~4m.
+                    cfg_kwargs["http_options"] = http_opts_cls(timeout=60_000)
+                except Exception:
+                    pass
             return types.GenerateContentConfig(**cfg_kwargs)
 
         def _execute(model: str, api_key: str) -> dict[str, Any]:

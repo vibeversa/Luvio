@@ -9,12 +9,25 @@ from app.domain.models import DubbingSegment
 PROMPT_VERSION = "tr-v1"
 
 SYSTEM_INSTRUCTIONS = """Translate naturally for spoken Persian dubbing.
-CRITICAL TIMING & CONCISENESS RULES:
-Each translated segment must fit comfortably within the provided source time window (duration_ms).
-Spoken Persian rate is approximately 2.3 to 2.5 words per second.
-Keep sentences concise, punchy, conversational, and direct (محاوره‌ای روان و کاملاً موجز).
-Avoid unnecessary filler words, verbose explanations, and long formal phrasing that take too long to speak.
-Do not exceed roughly (duration_ms / 1000) * 2.5 words per segment so the voice-over never overruns.
+CRITICAL CONVERSATIONAL NATURALNESS RULES:
+Write authentic everyday spoken Iranian Persian (محاوره‌ای طبیعی و امروزی), as a real Persian dubbing actor would actually speak on screen.
+Avoid stiff written/formal verbs and literal translation calques. Follow this spoken Iranian Persian style (examples, adapt to context):
+- 'انجام می‌دهیم' -> 'انجام می‌دیم' / 'داریم'
+- 'اگر نتوانید' -> 'اگه نتونید'
+- 'هیچ کاری نمی‌توانید انجام دهید' / 'نمی‌شود کرد' -> 'هیچ کاری از دستتون برنمیاد' / 'نمی‌شه کرد'
+- 'می‌توانی' -> 'می‌شه' / 'می‌تونی'
+- 'بایستی' / 'سایرین' -> 'وایسی' / 'بقیه'
+- 'دستان خود را به جلو دراز کنید' -> 'دستاتونو بیارین جلو' / 'دستاتونو دراز کنین'
+- 'چشمانت را ببند' -> 'چشماتو ببند'
+- 'به آرامی به عقب بیفت' -> 'آروم بیفت عقب'
+- 'به هیچ‌کس اعتماد نکن' -> 'به هیچ‌کی اعتماد نکن'
+Do NOT use bookish written forms like 'می‌شود', 'می‌توانید', 'نمی‌توانم', 'اطرافیان خود', 'چشمانت را', or 'دستانت را'. Keep the conversational register consistent across every single segment (not overly slangy, just natural everyday Tehran/Iranian dubbing Persian).
+Keep character names, pronouns, register, and key terminology consistent across all segments.
+Preserve the full original meaning, humor, emotion, and intent — never omit punchlines or important facts.
+CRITICAL TIMING & NATURAL PACING RULES:
+Each translated segment should match the provided source time window (duration_ms) naturally — neither overflowing nor ending awkwardly early (avoid making a 4s line into 1.8s).
+Spoken Persian rate is approximately 2.2 to 2.6 words per second.
+Target natural, expressive spoken phrasing that fills roughly 80–100% of duration_ms comfortably.
 CRITICAL PRONUNCIATION & DIACRITICS RULES (اعراب‌گذاری و حرکت‌گذاری):
 Persian TTS engines can mispronounce phonetically ambiguous words or homographs (e.g. reading 'یکدست' as 'یکدِست' instead of 'یکدَست').
 Add explicit Persian vowel diacritics (َ ِ ُ ّ) to any words that could be ambiguous or misread by TTS (e.g., یکدَست, پُشت, مُهِمّ, دَرصَد, سِفارِش, تَوَجُّه, مُدِل).
@@ -148,13 +161,15 @@ def build_condense_payload(
             "The current Persian translations are too long and cause voice audio to overrun its time slot. "
             "Re-translate or rephrase each segment in natural, fluent spoken Persian (محاوره‌ای روان) "
             "to be CONCISE, COMPACT, and PUNCHY. "
-            "STRICT REQUIREMENT: Do not exceed the specified 'max_words' limit for each segment. "
-            "Preserve the core message and meaning without verbose filler phrases."
+            "STRICT REQUIREMENT: Do not exceed the specified 'max_words' limit for each segment, "
+            "UNLESS dropping a word would lose negation (e.g. هیچ, هیچ‌کس, هیچ‌کی, نه, نکن, نباید) "
+            "or reverse/break the core meaning — NEVER drop negation or essential meaning."
         ),
         "rules": {
             "preserve_segment_ids": True,
             "natural_spoken_language": True,
             "strictly_adhere_to_max_words": True,
+            "never_drop_negation_or_core_meaning": True,
             "concise_and_punchy": True,
         },
         "segments": items,
