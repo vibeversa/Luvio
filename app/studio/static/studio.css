@@ -465,8 +465,8 @@ code { font-family: var(--mono); }
 .badge-running  { background: var(--blue-soft);  border-color: rgba(59, 130, 246, 0.35);  color: #93c5fd; }
 .badge-completed, .badge-good { background: var(--green-soft); border-color: rgba(34, 197, 94, 0.35); color: #4ade80; }
 .badge-failed, .badge-overflow { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.4);  color: #f87171; }
-.badge-tight, .badge-warning, .badge-stopped { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.4); color: #fbbf24; }
-.badge-pending { background: var(--gray-soft); border-color: rgba(107, 114, 128, 0.4); color: #9ca3af; }
+.badge-tight, .badge-warning, .badge-stopped, .badge-paused { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.4); color: #fbbf24; }
+.badge-pending, .badge-cancelled { background: var(--gray-soft); border-color: rgba(107, 114, 128, 0.4); color: #9ca3af; }
 .badge-approved { background: var(--violet-soft); border-color: rgba(167, 139, 250, 0.42); color: #c4b5fd; }
 .badge-info { background: var(--blue-soft); border-color: rgba(59, 130, 246, 0.3); color: #93c5fd; }
 
@@ -1216,7 +1216,113 @@ code { font-family: var(--mono); }
 .confirm-type-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 8px; }
 .confirm-type-hint.is-match { color: #4ade80; }
 
-.meta-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+.meta-chips {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  margin-bottom: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.job-meta-specs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  min-width: 0;
+}
+.meta-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 13px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.meta-item:first-child { padding-left: 0; }
+.meta-item + .meta-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+}
+.meta-item svg {
+  width: 13.5px;
+  height: 13.5px;
+  color: var(--text-muted);
+  flex: 0 0 13.5px;
+}
+.meta-item-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.meta-strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.meta-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.meta-unit {
+  color: var(--text-muted);
+}
+.meta-arrow {
+  color: var(--text-faint);
+  font-size: 12px;
+  margin: 0 2px;
+}
+.meta-item-mode.is-live svg {
+  color: var(--blue);
+}
+.meta-item-mode.is-live .meta-strong {
+  color: #93c5fd;
+  font-weight: 600;
+}
+.job-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.meta-status-badge {
+  gap: 6px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 6px;
+}
+.badge-running .status-dot {
+  box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
+  animation: status-pulse 1.8s ease-out infinite;
+}
+@keyframes status-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(59, 130, 246, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .badge-running .status-dot { animation: none; }
+}
 .chip {
   display: inline-flex;
   align-items: center;
@@ -1230,7 +1336,30 @@ code { font-family: var(--mono); }
 }
 .chip svg { width: 12.5px; height: 12.5px; opacity: 0.85; }
 .chip .chip-strong { color: var(--text); font-weight: 600; }
-.chip-rel { color: var(--text-muted); font-size: 12px; padding-left: 2px; }
+.chip-rel {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 860px) {
+  .meta-chips {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .job-meta-specs {
+    gap: 6px 14px;
+  }
+  .meta-item {
+    padding: 0;
+  }
+  .meta-item + .meta-item::before {
+    content: none;
+  }
+  .job-meta-status {
+    margin-left: 0;
+  }
+}
 
 /* --- Pipeline progress --------------------------------------------------- */
 .pipeline-steps {

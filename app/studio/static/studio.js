@@ -2048,22 +2048,59 @@ function jobVoiceLabel(job) {
 }
 
 function renderMetaChips(job, state) {
-  const chip = (ic, inner, title = "") =>
-    `<span class="chip"${title ? ` title="${escapeHtml(title)}"` : ""}>${icon(ic)}${inner}</span>`;
+  const item = (ic, inner, opts = {}) => {
+    const cls = ["meta-item", opts.className || ""].filter(Boolean).join(" ");
+    const title = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+    return `<span class="${cls}"${title}>${icon(ic)}<span class="meta-item-body">${inner}</span></span>`;
+  };
   const segCount = job.segment_count != null ? job.segment_count : currentSegments.length;
   const voice = jobVoiceLabel(job);
   const mode = pipelineMode(job);
+  const isLiveMode = mode !== "regular";
   const modeIcon = mode === "regular" ? ICONS.grid : ICONS.zap;
+  const normalizedState = state === "pending" ? "pending" : state;
+  const updatedTitle = job.updated_at ? new Date(job.updated_at * 1000).toLocaleString() : "";
 
-  $("job-meta").innerHTML = [
-    chip(ICONS.languages, `<span class="chip-strong">${escapeHtml(languageName(job.source_language))}</span> → <span class="chip-strong">${escapeHtml(languageName(job.target_language))}</span>`),
-    chip(modeIcon, `<span class="chip-strong">${escapeHtml(pipelineModeLabel(mode))}</span>`, "Selected dubbing pipeline"),
-    chip(ICONS.clock, `<span class="chip-strong">${escapeHtml(humanDuration(job.source_duration_ms))}</span>`),
-    chip(ICONS.list, `<span class="chip-strong">${segCount}</span> segment${segCount === 1 ? "" : "s"}`),
-    voice ? chip(ICONS.mic, escapeHtml(voice)) : "",
-    `<span class="badge badge-${state === "pending" ? "pending" : state}">${escapeHtml(STATE_LABEL[state])}</span>`,
-    `<span class="chip-rel">${escapeHtml(relativeTime(job.updated_at))}</span>`,
+  const specs = [
+    item(
+      ICONS.languages,
+      `<span class="meta-strong">${escapeHtml(languageName(job.source_language))}</span><span class="meta-arrow" aria-hidden="true">→</span><span class="meta-strong">${escapeHtml(languageName(job.target_language))}</span>`,
+      { className: "meta-item-lang", title: "Source → target language" }
+    ),
+    item(
+      modeIcon,
+      `<span class="meta-strong">${escapeHtml(pipelineModeLabel(mode))}</span>`,
+      { className: isLiveMode ? "meta-item-mode is-live" : "meta-item-mode", title: "Selected dubbing pipeline" }
+    ),
+    item(
+      ICONS.clock,
+      `<span class="meta-strong meta-num">${escapeHtml(humanDuration(job.source_duration_ms))}</span>`,
+      { title: "Source duration" }
+    ),
+    item(
+      ICONS.list,
+      `<span class="meta-strong meta-num">${segCount}</span> <span class="meta-unit">segment${segCount === 1 ? "" : "s"}</span>`,
+      { title: "Total segments" }
+    ),
+    voice
+      ? item(
+          ICONS.mic,
+          `<span class="meta-strong">${escapeHtml(voice)}</span>`,
+          { title: "Voice profile" }
+        )
+      : "",
   ].filter(Boolean).join("");
+
+  $("job-meta").innerHTML = `
+    <div class="job-meta-specs" role="group" aria-label="Job details">${specs}</div>
+    <div class="job-meta-status" role="status" aria-live="polite">
+      <span class="badge meta-status-badge badge-${normalizedState}">
+        <span class="status-dot" aria-hidden="true"></span>
+        ${escapeHtml(STATE_LABEL[state] || state)}
+      </span>
+      <span class="chip-rel"${updatedTitle ? ` title="Updated ${escapeHtml(updatedTitle)}"` : ""}>${escapeHtml(relativeTime(job.updated_at))}</span>
+    </div>
+  `;
 }
 
 /* ---- action buttons: only the actions this backend actually supports */
