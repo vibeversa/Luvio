@@ -41,8 +41,11 @@
     </nav>
 
     <div class="sidebar-section">
-      <div class="sidebar-section-label">Pipeline Stages</div>
-      <ul class="stage-legend" id="stage-legend"></ul>
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-label">Quick Switch</span>
+        <span class="sidebar-section-meta" id="sidebar-jobs-meta"></span>
+      </div>
+      <div class="sidebar-jobs" id="sidebar-jobs" role="list" aria-label="Recent jobs"></div>
     </div>
 
     <div class="sidebar-foot">
@@ -393,7 +396,28 @@
               </div>
               <div class="field">
                 <span class="label">Default Voice Profile</span>
-                <div class="pill-group" id="cfg-voice-pills" role="group" aria-label="Default voice profile"></div>
+                <div class="voice-picker-compact" id="cfg-voice-picker">
+                  <button type="button" class="voice-picker-trigger" id="cfg-voice-toggle" aria-expanded="false" aria-controls="cfg-voice-panel">
+                    <span class="voice-picker-trigger-main" id="cfg-voice-summary">Loading default voice…</span>
+                    <span class="voice-picker-trigger-action">
+                      <span>Change</span>
+                      <svg class="voice-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </span>
+                  </button>
+                  <div class="voice-picker-panel" id="cfg-voice-panel" hidden>
+                    <div class="voice-picker-controls">
+                      <input type="search" class="input voice-search-input" id="cfg-voice-search" placeholder="Search voice, style, or use case…" aria-label="Search default voice profiles" autocomplete="off">
+                      <div class="voice-filter-bar" id="cfg-voice-filter-bar" role="group" aria-label="Filter default voices">
+                        <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
+                        <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
+                        <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
+                        <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+                      </div>
+                    </div>
+                    <div class="pill-group voice-pill-scroll" id="cfg-voice-pills" role="group" aria-label="Default voice profile"></div>
+                    <div class="voice-empty-state" id="cfg-voice-empty" hidden>No matching voice profiles.</div>
+                  </div>
+                </div>
                 <span class="field-hint">Pre-selected TTS voice for new jobs · <code>DUB_VOICE</code></span>
               </div>
             </div>

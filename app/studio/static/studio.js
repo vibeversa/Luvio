@@ -68,6 +68,8 @@ let VOICE_OPTIONS = [
 ];
 
 let voiceFilter = "all";
+let cfgVoiceFilter = "all";
+let cfgVoiceSearch = "";
 
 /** Mirrors GENERIC_VOICE_REQUESTS in app/voice.py: requests that carry no
     specific voice choice, so the pipeline may resolve them from the detected
@@ -150,6 +152,7 @@ const CLI_DEFAULTS = {
 };
 
 /* ---------------------------------------------------------------- state -- */
+let currentView = "dashboard";
 let activeJobId = null;
 let activeEventSource = null;
 let pollTimer = null;
@@ -355,6 +358,7 @@ function toast(message, kind = "success") {
 
 /* ------------------------------------------------------------------ view -- */
 function setView(name) {
+  currentView = name;
   ["dashboard", "job", "settings"].forEach((v) => {
     const el = $(`view-${v}`);
     if (el) el.hidden = v !== name;
@@ -362,6 +366,7 @@ function setView(name) {
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("is-active", b.dataset.view === (name === "job" ? "dashboard" : name));
   });
+  renderSidebarJobs();
 
   const headings = {
     dashboard: ["Dashboard", "Manage the local dubbing pipeline from source to final render"],
@@ -394,7 +399,6 @@ function setLive(mode) {
 
 /* -------------------------------------------------------------- boot ----- */
 document.addEventListener("DOMContentLoaded", () => {
-  buildStageLegend();
   buildLanguageSelects();
   buildVoicePills();
   bindEvents();
@@ -407,13 +411,85 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-function buildStageLegend() {
-  $("stage-legend").innerHTML = PIPELINE_STAGES.map((s, i) => `
-    <li>
-      <span class="legend-step">${i + 1}</span>
-      <span class="legend-dot s-${s.slug}"></span>
-      <span>${escapeHtml(s.short)}</span>
-    </li>`).join("");
+function sidebarJobMeta(job) {
+  const p = stageProgress(job);
+  const state = p.state;
+  if (state === "completed") {
+    return { text: "Completed", cls: "is-green" };
+  }
+  if (state === "failed") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === job.failed_stage);
+    return { text: stage ? `Failed · ${stage.short}` : "Failed", cls: "is-red" };
+  }
+  if (state === "paused") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return { text: stage ? `Paused · ${stage.short}` : "Paused", cls: "is-amber" };
+  }
+  if (state === "stopped") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return { text: `${p.percent}% · ${stage ? stage.short : "Stopped"}`, cls: "is-amber" };
+  }
+  if (state === "running") {
+    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
+    return { text: `${p.percent}% · ${stage ? stage.short : "Starting"}`, cls: "is-amber" };
+  }
+  if (state === "cancelled") {
+    return { text: "Cancelled", cls: "is-muted" };
+  }
+  return { text: "Not started", cls: "is-muted" };
+}
+
+function renderSidebarJobs() {
+  const wrap = $("sidebar-jobs");
+  const metaEl = $("sidebar-jobs-meta");
+  if (!wrap) return;
+
+  if (metaEl) {
+    let runningCount = 0;
+    let failedCount = 0;
+    allJobs.forEach((j) => {
+      const s = jobState(j);
+      if (s === "running") runningCount++;
+      else if (s === "failed") failedCount++;
+    });
+    metaEl.className = "sidebar-section-meta";
+    if (runningCount > 0) {
+      metaEl.textContent = `${runningCount} active`;
+      metaEl.classList.add("is-amber");
+    } else if (failedCount > 0) {
+      metaEl.textContent = `${failedCount} failed`;
+      metaEl.classList.add("is-red");
+    } else {
+      metaEl.textContent = "";
+    }
+  }
+
+  if (!allJobs.length) {
+    wrap.innerHTML = `<div class="sidebar-jobs-empty">No jobs yet</div>`;
+    return;
+  }
+
+  wrap.innerHTML = allJobs.slice(0, 20).map((job) => {
+    const state = jobState(job);
+    const title = job.job_id || basename(job.input_path);
+    const meta = sidebarJobMeta(job);
+    const isActive = currentView === "job" && job.job_id === activeJobId;
+    return `
+      <button type="button" class="sidebar-job-item${isActive ? " is-active" : ""}"
+              data-sidebar-job="${escapeHtml(job.job_id)}"
+              role="listitem"
+              title="${escapeHtml(title)} — ${escapeHtml(meta.text)}">
+        <span class="sidebar-job-icon">${STATE_ICON[state] || STATE_ICON.pending}</span>
+        <span class="sidebar-job-body">
+          <span class="sidebar-job-title">${escapeHtml(title)}</span>
+          <span class="sidebar-job-sub ${meta.cls}">${escapeHtml(meta.text)}</span>
+        </span>
+      </button>`;
+  }).join("");
+
+  wrap.querySelectorAll("[data-sidebar-job]").forEach((btn) => {
+    btn.addEventListener("click", () => selectJob(btn.dataset.sidebarJob));
+  });
 }
 
 function buildLanguageSelects() {
@@ -445,7 +521,7 @@ function voicePillHtml(v) {
   const cls = v.is_auto || v.id === "auto" ? "pill voice-card pill-auto" : "pill voice-card";
   const title = `${v.label} (${voiceGenderLabel(g)}${v.style ? " · " + v.style : ""}) — ${v.description || v.hint || ""}`;
   return (
-    `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(g)}" title="${escapeHtml(title)}">` +
+    `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(g)}" aria-pressed="false" title="${escapeHtml(title)}">` +
       `<span class="voice-card-top">` +
         `<span class="voice-card-name">${escapeHtml(v.label)}</span>` +
         `<span class="voice-dot ${dotCls}" aria-hidden="true"></span>` +
@@ -455,7 +531,7 @@ function voicePillHtml(v) {
   );
 }
 
-function updateVoiceFilterCounts() {
+function updateVoiceFilterCounts(barSelector = "#voice-filter-bar") {
   const total = VOICE_OPTIONS.length;
   const autoCount = VOICE_OPTIONS.filter((v) => (v.gender || "auto") === "auto").length;
   const maleCount = VOICE_OPTIONS.filter((v) => v.gender === "male").length;
@@ -466,14 +542,14 @@ function updateVoiceFilterCounts() {
     male: `Male (${maleCount})`,
     female: `Female (${femaleCount})`,
   };
-  document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
+  document.querySelectorAll(`${barSelector} .voice-filter-btn`).forEach((b) => {
     const key = b.dataset.voiceFilter;
     if (labels[key]) b.textContent = labels[key];
   });
 }
 
 function applyVoiceFilter() {
-  updateVoiceFilterCounts();
+  updateVoiceFilterCounts("#voice-filter-bar");
   document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
     b.classList.toggle("is-active", b.dataset.voiceFilter === voiceFilter);
   });
@@ -482,6 +558,74 @@ function applyVoiceFilter() {
     const show = voiceFilter === "all" || g === voiceFilter;
     p.hidden = !show;
   });
+}
+
+function applyCfgVoiceFilter() {
+  updateVoiceFilterCounts("#cfg-voice-filter-bar");
+  document.querySelectorAll("#cfg-voice-filter-bar .voice-filter-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.voiceFilter === cfgVoiceFilter);
+  });
+  const q = cfgVoiceSearch.trim().toLowerCase();
+  let visibleCount = 0;
+  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+    const g = p.dataset.gender || "auto";
+    const matchesGender = cfgVoiceFilter === "all" || g === cfgVoiceFilter;
+    let matchesQuery = true;
+    if (q) {
+      const v = VOICE_OPTIONS.find((o) => o.id === p.dataset.voice);
+      const hay = v
+        ? `${v.id} ${v.label} ${v.style || ""} ${v.description || ""} ${v.hint || ""} ${v.recommended_for || ""}`.toLowerCase()
+        : (p.dataset.voice || "").toLowerCase();
+      matchesQuery = hay.includes(q);
+    }
+    const show = matchesGender && matchesQuery;
+    p.hidden = !show;
+    if (show) visibleCount += 1;
+  });
+  const empty = $("cfg-voice-empty");
+  if (empty) empty.hidden = visibleCount > 0;
+}
+
+function renderCfgVoiceSummary(voiceId) {
+  const el = $("cfg-voice-summary");
+  if (!el) return;
+  const v = VOICE_OPTIONS.find((o) => o.id === voiceId) || VOICE_OPTIONS.find((o) => o.id === "fa-narrator-01") || VOICE_OPTIONS[0];
+  if (!v) {
+    el.textContent = voiceId || "Default Narrator";
+    return;
+  }
+  const g = v.gender || "auto";
+  const badgeClass = g === "male" ? "is-male" : g === "female" ? "is-female" : "is-auto";
+  const desc = v.description || v.hint || "";
+  el.innerHTML =
+    `<span class="voice-picker-trigger-title">` +
+      `<span>${escapeHtml(v.label)}</span>` +
+      `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(g))}</span>` +
+      (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
+    `</span>` +
+    (desc ? `<span class="voice-picker-trigger-desc">${escapeHtml(desc)}</span>` : "");
+}
+
+function selectCfgVoice(voiceId) {
+  const id = voiceId || "fa-narrator-01";
+  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+    const isSel = p.dataset.voice === id;
+    p.classList.toggle("is-selected", isSel);
+    p.setAttribute("aria-pressed", String(isSel));
+  });
+  renderCfgVoiceSummary(id);
+}
+
+function setCfgVoicePanelOpen(open) {
+  const toggle = $("cfg-voice-toggle");
+  const panel = $("cfg-voice-panel");
+  if (!toggle || !panel) return;
+  panel.hidden = !open;
+  toggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    const search = $("cfg-voice-search");
+    if (search) setTimeout(() => search.focus(), 0);
+  }
 }
 
 function buildVoicePills() {
@@ -498,7 +642,9 @@ function buildVoicePills() {
     });
   }
   applyVoiceFilter();
+  applyCfgVoiceFilter();
   selectVoice(selectedVoice);
+  selectCfgVoice((settingsCache && settingsCache.defaults && settingsCache.defaults.default_voice) || "fa-narrator-01");
   selectRerunVoice(rerunVoice);
 }
 
@@ -519,7 +665,9 @@ async function loadVoicesCatalog() {
 function selectVoice(voiceId) {
   selectedVoice = voiceId;
   document.querySelectorAll("#voice-pills .pill").forEach((p) => {
-    p.classList.toggle("is-selected", p.dataset.voice === voiceId);
+    const isSel = p.dataset.voice === voiceId;
+    p.classList.toggle("is-selected", isSel);
+    p.setAttribute("aria-pressed", String(isSel));
   });
   // Derive the caption from the same lookup that highlights the pill, so the two
   // can never describe different voices.
@@ -589,6 +737,7 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("new-job-modal").hidden) closeModal();
     if (e.key === "Escape" && !$("rerun-modal").hidden) closeRerunModal();
+    if (e.key === "Escape" && $("cfg-voice-panel") && !$("cfg-voice-panel").hidden) setCfgVoicePanelOpen(false);
     if (e.key === "Escape") disarmConfirm();
   });
   // A click anywhere outside the armed pair disarms it, so the confirmation
@@ -655,15 +804,39 @@ function bindEvents() {
   });
 
   // --- settings
+  const cfgVoiceToggle = $("cfg-voice-toggle");
+  if (cfgVoiceToggle) {
+    cfgVoiceToggle.addEventListener("click", () => {
+      const panel = $("cfg-voice-panel");
+      setCfgVoicePanelOpen(panel ? panel.hidden : false);
+    });
+  }
+  const cfgVoiceFilterBar = $("cfg-voice-filter-bar");
+  if (cfgVoiceFilterBar) {
+    cfgVoiceFilterBar.addEventListener("click", (e) => {
+      const btn = e.target.closest(".voice-filter-btn");
+      if (!btn) return;
+      cfgVoiceFilter = btn.dataset.voiceFilter || "all";
+      applyCfgVoiceFilter();
+    });
+  }
+  const cfgVoiceSearchInput = $("cfg-voice-search");
+  if (cfgVoiceSearchInput) {
+    cfgVoiceSearchInput.addEventListener("input", (e) => {
+      cfgVoiceSearch = e.target.value || "";
+      applyCfgVoiceFilter();
+    });
+  }
   $("cfg-voice-pills").addEventListener("click", (e) => {
     const pill = e.target.closest(".pill");
     if (!pill) return;
-    settingsCache.defaults.default_voice = pill.dataset.voice;
+    if (settingsCache && settingsCache.defaults) {
+      settingsCache.defaults.default_voice = pill.dataset.voice;
+    }
     // Only move the selection — a full syncSettingsForm() here would discard
     // whatever the user has typed into the other fields.
-    document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
-      p.classList.toggle("is-selected", p === pill);
-    });
+    selectCfgVoice(pill.dataset.voice);
+    setCfgVoicePanelOpen(false);
   });
   $("btn-save-settings").addEventListener("click", saveSettings);
   $("btn-reset-settings").addEventListener("click", loadSettings);
@@ -840,9 +1013,7 @@ function syncSettingsForm() {
     p.classList.toggle("is-selected", p.dataset.browser === ing.cookies_from_browser);
   });
 
-  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
-    p.classList.toggle("is-selected", p.dataset.voice === def.default_voice);
-  });
+  selectCfgVoice(def.default_voice || "fa-narrator-01");
 }
 
 function setSettingsStatus(message, kind) {
@@ -1095,7 +1266,9 @@ document.addEventListener("DOMContentLoaded", () => {
 function selectRerunVoice(voiceId) {
   rerunVoice = voiceId;
   document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
-    p.classList.toggle("is-selected", p.dataset.voice === voiceId);
+    const isSel = p.dataset.voice === voiceId;
+    p.classList.toggle("is-selected", isSel);
+    p.setAttribute("aria-pressed", String(isSel));
   });
   $("rerun-voice-hint").textContent = voiceCaption(voiceId);
 }
@@ -1419,6 +1592,7 @@ function renderThumb(job) {
 }
 
 function renderJobList() {
+  renderSidebarJobs();
   const list = $("job-list");
   if (!allJobs.length) {
     // A first-run dashboard should say what the tool is for and offer the one
