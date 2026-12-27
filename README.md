@@ -41,7 +41,29 @@ export DUB_DIALOGUE_DB=4.0
 
 ## Usage
 
-See below for the complete command-line reference.
+Luvio can be run via the command line or through the local Web Studio UI.
+
+### Web Studio UI
+
+Launch the local web interface to create, monitor, review, and manage dubbing jobs in your browser:
+
+```bash
+# Via the main CLI (opens http://127.0.0.1:8765 automatically)
+python dub.py --studio
+
+# Or run the Studio server module directly
+python -m app.studio
+
+# Custom port, job directory, and headless mode (no auto-open)
+python -m app.studio --port 9000 --job-dir .dub --no-browser
+```
+
+From the Web Studio UI you can:
+- **Start jobs** from a local video file path or a remote URL (with pre-flight media probe and TTS quota estimates).
+- **Monitor progress** live across all pipeline stages with pause, resume, and cancel controls.
+- **Review and edit segments** (update translation text, regenerate TTS chunks, or apply alignment overrides).
+- **Re-run or duplicate jobs** with updated parameters (previewing which cached stages will be reused before running) and delete jobs with confirmation.
+- **Configure settings** (non-secret options persisted to `.env`; API keys are never exposed in the UI).
 
 ### Command-line reference (all flags)
 
