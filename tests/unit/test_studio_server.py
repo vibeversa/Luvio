@@ -158,6 +158,48 @@ class TestStudioServer:
             urllib.request.urlopen(req_unsat)
         assert exc_info.value.code == 416
 
+    def test_source_video_resolution_and_audio_input_flags(self, studio_server):
+        base_url, app, tmp_path = studio_server
+        uploads = tmp_path / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        src_video = uploads / "origin.mp4"
+        src_video.write_bytes(b"source-video-bytes")
+        src_audio = uploads / "origin.mp3"
+        src_audio.write_bytes(b"source-audio-bytes")
+        secret_file = uploads / "secret.txt"
+        secret_file.write_text("nope", encoding="utf-8")
+
+        video_job = tmp_path / "jobs" / "video_job"
+        video_job.mkdir(parents=True, exist_ok=True)
+        v2manifest.save_manifest(video_job, v2manifest.JobManifest(job_id="video_job", input_path=str(src_video)))
+
+        audio_job = tmp_path / "jobs" / "audio_job"
+        audio_job.mkdir(parents=True, exist_ok=True)
+        v2manifest.save_manifest(audio_job, v2manifest.JobManifest(job_id="audio_job", input_path=str(src_audio)))
+
+        bad_job = tmp_path / "jobs" / "bad_job"
+        bad_job.mkdir(parents=True, exist_ok=True)
+        v2manifest.save_manifest(bad_job, v2manifest.JobManifest(job_id="bad_job", input_path=str(secret_file)))
+
+        video_status = app.get_status("video_job")
+        assert video_status["has_source_media"] is True
+        assert video_status["has_source_video"] is True
+        assert video_status["source_is_video"] is True
+        assert video_status["source_media_name"] == "origin.mp4"
+
+        with urllib.request.urlopen(f"{base_url}/media/video_job/source_video") as resp:
+            assert resp.status == 200
+            assert resp.read() == b"source-video-bytes"
+
+        audio_status = app.get_status("audio_job")
+        assert audio_status["has_source_media"] is True
+        assert audio_status["has_source_video"] is False
+        assert audio_status["source_is_video"] is False
+
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base_url}/media/bad_job/source_video")
+        assert exc_info.value.code == 403
+
     def test_media_path_traversal_rejected(self, studio_server):
         base_url, app, tmp_path = studio_server
         job_dir = tmp_path / "jobs" / "media_job"

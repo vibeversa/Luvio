@@ -113,10 +113,10 @@ function renderVoiceDetailHtml(voiceId) {
     : "";
   return (
     `<div class="voice-note-head">` +
-      `<strong>${escapeHtml(v.label)}</strong>` +
-      `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(v.gender))}</span>` +
-      (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
-      (v.id !== v.label.toLowerCase() ? `<code class="voice-note-id">${escapeHtml(v.id)}</code>` : "") +
+    `<strong>${escapeHtml(v.label)}</strong>` +
+    `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(v.gender))}</span>` +
+    (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
+    (v.id !== v.label.toLowerCase() ? `<code class="voice-note-id">${escapeHtml(v.id)}</code>` : "") +
     `</div>` +
     `<div class="voice-note-desc">${escapeHtml(desc)}</div>` +
     (bestFor || autoNote ? `<div class="voice-note-foot">${bestFor}${autoNote}</div>` : "")
@@ -523,11 +523,11 @@ function voicePillHtml(v) {
   const title = `${v.label} (${voiceGenderLabel(g)}${v.style ? " · " + v.style : ""}) — ${v.description || v.hint || ""}`;
   return (
     `<button type="button" class="${cls}" data-voice="${escapeHtml(v.id)}" data-gender="${escapeHtml(g)}" aria-pressed="false" title="${escapeHtml(title)}">` +
-      `<span class="voice-card-top">` +
-        `<span class="voice-card-name">${escapeHtml(v.label)}</span>` +
-        `<span class="voice-dot ${dotCls}" aria-hidden="true"></span>` +
-      `</span>` +
-      `<span class="voice-card-sub">${escapeHtml(v.style || voiceGenderLabel(g))}</span>` +
+    `<span class="voice-card-top">` +
+    `<span class="voice-card-name">${escapeHtml(v.label)}</span>` +
+    `<span class="voice-dot ${dotCls}" aria-hidden="true"></span>` +
+    `</span>` +
+    `<span class="voice-card-sub">${escapeHtml(v.style || voiceGenderLabel(g))}</span>` +
     `</button>`
   );
 }
@@ -612,9 +612,9 @@ function renderCfgVoiceSummary(voiceId) {
   const desc = v.description || v.hint || "";
   el.innerHTML =
     `<span class="voice-picker-trigger-title">` +
-      `<span>${escapeHtml(v.label)}</span>` +
-      `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(g))}</span>` +
-      (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
+    `<span>${escapeHtml(v.label)}</span>` +
+    `<span class="voice-badge ${badgeClass}">${escapeHtml(voiceGenderLabel(g))}</span>` +
+    (v.style ? `<span class="voice-badge is-style">${escapeHtml(v.style)}</span>` : "") +
     `</span>` +
     (desc ? `<span class="voice-picker-trigger-desc">${escapeHtml(desc)}</span>` : "");
 }
@@ -829,8 +829,10 @@ function bindEvents() {
     const tab = e.target.closest(".track-tab");
     if (!tab) return;
     const key = tab.dataset.track;
-    const names = { final: "output/final.mp4", mixed: "mix/mixed.wav", source: "source/audio.wav" };
-    loadMediaTrack(key, names[key] || key);
+    const info = resolvePlayerTrackInfo(currentJob, key);
+    if (info) {
+      loadMediaTrack(key, info.displayName, { mediaKey: info.mediaKey, audioOnly: info.audioOnly });
+    }
   });
   $("btn-toggle-expand").addEventListener("click", () => {
     expandAllState = !expandAllState;
@@ -1540,13 +1542,13 @@ async function submitRerun(e) {
     if (mode === "duplicate") {
       toast(
         `Duplicated ${sourceId} as ${data.new_job_id}, re-running from ` +
-          `${shortStageName(data.from_stage)}` + (reused ? ` — reused: ${reused}` : "")
+        `${shortStageName(data.from_stage)}` + (reused ? ` — reused: ${reused}` : "")
       );
       selectJob(data.new_job_id);
     } else {
       toast(
         `Re-running ${sourceId} from ${shortStageName(data.from_stage)}` +
-          (reused ? ` — reused: ${reused}` : "")
+        (reused ? ` — reused: ${reused}` : "")
       );
       pollJobStatus(sourceId);
     }
@@ -1891,7 +1893,7 @@ function connectSSE(jobId) {
           currentJob.error = payload.error;
           updateJobView(currentJob);
         }
-      } catch (_) {}
+      } catch (_) { }
       onChange();
     });
 
@@ -1913,7 +1915,7 @@ function connectSSE(jobId) {
               if (d.type === "job_failed" || d.event === "job_failed" || d.status === "FAILED" || (d.data && d.data.status === "FAILED")) {
                 stopDownloadIndicator();
               }
-            } catch (_) {}
+            } catch (_) { }
           }
           onChange();
         });
@@ -1956,7 +1958,7 @@ function connectSSE(jobId) {
             if (d.data) updateJobView(d.data);
             else onChange();
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     };
 
@@ -2084,10 +2086,10 @@ function renderMetaChips(job, state) {
     ),
     voice
       ? item(
-          ICONS.mic,
-          `<span class="meta-strong">${escapeHtml(voice)}</span>`,
-          { title: "Voice profile" }
-        )
+        ICONS.mic,
+        `<span class="meta-strong">${escapeHtml(voice)}</span>`,
+        { title: "Voice profile" }
+      )
       : "",
   ].filter(Boolean).join("");
 
@@ -2148,9 +2150,9 @@ const deleteConfirmMatches = window.studioDeleteConfirm
 const deleteUrl = window.studioDeleteConfirm
   ? window.studioDeleteConfirm.deleteUrl
   : (jobId, confirmation, action) => {
-      const path = "/api/jobs/" + encodeURIComponent(jobId) + (action ? "/" + action : "");
-      return path + "?confirm=" + encodeURIComponent(confirmation);
-    };
+    const path = "/api/jobs/" + encodeURIComponent(jobId) + (action ? "/" + action : "");
+    return path + "?confirm=" + encodeURIComponent(confirmation);
+  };
 
 /** Close any open inline confirmation, restoring every touched control. */
 function disarmConfirm() {
@@ -2553,13 +2555,76 @@ function renderStepper(job, p) {
 }
 
 /* ---- media player */
+const AUDIO_EXTENSIONS = /\.(wav|mp3|m4a|aac|ogg|opus|flac|wma)(?:[?#].*)?$/i;
+
+function isAudioOnlyPath(name) {
+  return Boolean(name && AUDIO_EXTENSIONS.test(String(name)));
+}
+
+function setPlayerAudioOnly(audioOnly) {
+  const wrap = document.querySelector("#panel-player .player-wrap");
+  if (wrap) wrap.classList.toggle("is-audio-only", Boolean(audioOnly));
+  const fullBtn = $("pc-full");
+  if (fullBtn) fullBtn.hidden = Boolean(audioOnly);
+}
+
+function resolvePlayerTrackInfo(job, tabKey) {
+  const artifacts = (job && job.artifacts) || {};
+  const inputPath = (job && job.input_path) || "";
+  const inputIsVideo =
+    job && typeof job.source_is_video === "boolean"
+      ? job.source_is_video
+      : !isAudioOnlyPath(inputPath);
+
+  if (tabKey === "final") {
+    const displayName = artifacts.final || "output/final.mp4";
+    return {
+      tabKey: "final",
+      mediaKey: "final",
+      displayName,
+      audioOnly: !inputIsVideo || isAudioOnlyPath(displayName),
+    };
+  }
+  if (tabKey === "mixed") {
+    return {
+      tabKey: "mixed",
+      mediaKey: "mixed",
+      displayName: artifacts.mixed || "mix/mixed.wav",
+      audioOnly: true,
+    };
+  }
+  if (tabKey === "source") {
+    if (job && job.has_source_video) {
+      return {
+        tabKey: "source",
+        mediaKey: "source_video",
+        displayName: job.source_media_name || "source video",
+        audioOnly: false,
+      };
+    }
+    const fallbackName = artifacts.source_audio || artifacts.audio || "source/audio.wav";
+    return {
+      tabKey: "source",
+      mediaKey: "source",
+      displayName: fallbackName,
+      audioOnly: true,
+    };
+  }
+  return {
+    tabKey,
+    mediaKey: tabKey,
+    displayName: tabKey,
+    audioOnly: isAudioOnlyPath(tabKey),
+  };
+}
+
 function renderPlayer(job) {
   const panel = $("panel-player");
   const artifacts = job.artifacts || {};
   const tracks = [
     ["final", Boolean(artifacts.final)],
     ["mixed", Boolean(artifacts.mixed)],
-    ["source", Boolean(artifacts.source_audio || artifacts.audio)],
+    ["source", Boolean(job.has_source_video || artifacts.source_audio || artifacts.audio)],
   ].filter(([, ok]) => ok);
 
   if (!tracks.length) { panel.hidden = true; return; }
@@ -2572,390 +2637,402 @@ function renderPlayer(job) {
 
   if (video && !video.getAttribute("src")) {
     const preferred = tracks.find(([k]) => k === "final") || tracks[0];
-    const names = { final: "output/final.mp4", mixed: "mix/mixed.wav", source: "source/audio.wav" };
-    loadMediaTrack(preferred[0], names[preferred[0]]);
+    const info = resolvePlayerTrackInfo(job, preferred[0]);
+    loadMediaTrack(info.tabKey, info.displayName, { mediaKey: info.mediaKey, audioOnly: info.audioOnly });
   }
 }
 
-function loadMediaTrack(trackKey, displayName) {
-  if (!activeJobId) return;
-  currentTrack = trackKey;
-  const video = $("studio-video");
-  if (!video) return;
+  function loadMediaTrack(trackKey, displayName, opts = {}) {
+    if (!activeJobId) return;
+    const mediaKey = opts.mediaKey || trackKey;
+    const audioOnly = typeof opts.audioOnly === "boolean" ? opts.audioOnly : isAudioOnlyPath(displayName || mediaKey);
+    currentTrack = trackKey;
+    const video = $("studio-video");
+    if (!video) return;
 
-  document.querySelectorAll("#track-tabs .track-tab").forEach((t) => {
-    t.classList.toggle("is-active", t.dataset.track === trackKey);
-  });
+    document.querySelectorAll("#track-tabs .track-tab").forEach((t) => {
+      t.classList.toggle("is-active", t.dataset.track === trackKey);
+    });
 
-  const url = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(trackKey)}`;
-  video.src = url;
-  video.load();
-  $("player-track-name").textContent = displayName || trackKey;
-  if (waveformInstance) waveformInstance.loadAudio(url);
-}
+    setPlayerAudioOnly(audioOnly);
 
-function playMediaArtifact(relPath) {
-  if (!activeJobId) return;
-  $("panel-player").hidden = false;
-  loadMediaTrack(relPath, relPath);
-  $("panel-player").scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
-/* ---- media player controls ----------------------------------------------
- * The native <video controls> bar renders light chrome that clashes with the
- * dark page, so the control surface is reimplemented here to match the design
- * system tokens. Keeps: play/pause, scrub, mute, speed, fullscreen. */
-const PLAYER_RATES = [1, 1.25, 1.5, 0.75];
-
-const PLAYER_GLYPHS = {
-  play: '<path d="M8 5.14v13.72a1 1 0 0 0 1.54.84l10.28-6.86a1 1 0 0 0 0-1.68L9.54 4.3A1 1 0 0 0 8 5.14z" fill="currentColor" stroke="none"/>',
-  pause: '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor" stroke="none"/>',
-  volumeOn: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
-  volumeOff: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M22 9l-5 6M17 9l5 6"/>',
-  fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
-  fullscreenExit: '<path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>',
-};
-
-function playerSvg(inner) {
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
-}
-
-function initPlayerControls() {
-  const video = $("studio-video");
-  const bar = $("player-controls");
-  if (!video || !bar) return;
-
-  const playBtn = $("pc-play");
-  const timeEl = $("pc-time");
-  const seek = $("pc-seek");
-  const fill = $("pc-seek-fill");
-  const buffer = $("pc-seek-buffer");
-  const knob = $("pc-seek-knob");
-  const muteBtn = $("pc-mute");
-  const rateBtn = $("pc-rate");
-  const fullBtn = $("pc-full");
-
-  const fmt = (s) => {
-    if (!isFinite(s) || s < 0) s = 0;
-    const m = Math.floor(s / 60);
-    return `${m}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  };
-
-  const paintProgress = () => {
-    const d = video.duration || 0;
-    const pct = d ? (video.currentTime / d) * 100 : 0;
-    fill.style.width = `${pct}%`;
-    knob.style.left = `${pct}%`;
-    timeEl.textContent = `${fmt(video.currentTime)} / ${fmt(d)}`;
-    seek.setAttribute("aria-valuenow", String(Math.round(pct)));
-    seek.setAttribute("aria-valuetext", `${fmt(video.currentTime)} of ${fmt(d)}`);
-  };
-
-  const paintPlay = () => {
-    const playing = !video.paused && !video.ended;
-    playBtn.innerHTML = playerSvg(playing ? PLAYER_GLYPHS.pause : PLAYER_GLYPHS.play);
-    playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
-  };
-
-  const paintMute = () => {
-    const muted = video.muted || video.volume === 0;
-    muteBtn.innerHTML = playerSvg(muted ? PLAYER_GLYPHS.volumeOff : PLAYER_GLYPHS.volumeOn);
-    muteBtn.setAttribute("aria-label", muted ? "Unmute" : "Mute");
-  };
-
-  const paintFull = () => {
-    const on = Boolean(document.fullscreenElement);
-    fullBtn.innerHTML = playerSvg(on ? PLAYER_GLYPHS.fullscreenExit : PLAYER_GLYPHS.fullscreen);
-    fullBtn.setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
-  };
-
-  video.addEventListener("loadedmetadata", () => { bar.hidden = false; paintProgress(); paintPlay(); });
-  video.addEventListener("timeupdate", paintProgress);
-  video.addEventListener("progress", () => {
-    if (!video.duration || !video.buffered || !video.buffered.length) return;
-    buffer.style.width = `${(video.buffered.end(video.buffered.length - 1) / video.duration) * 100}%`;
-  });
-  ["play", "pause", "ended", "emptied"].forEach((evt) => video.addEventListener(evt, paintPlay));
-  ["volumechange", "loadeddata"].forEach((evt) => video.addEventListener(evt, paintMute));
-  document.addEventListener("fullscreenchange", paintFull);
-
-  const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
-  playBtn.addEventListener("click", toggle);
-  video.addEventListener("click", toggle);
-  video.addEventListener("dblclick", () => fullBtn.click());
-
-  muteBtn.addEventListener("click", () => { video.muted = !video.muted; });
-
-  rateBtn.addEventListener("click", () => {
-    const i = PLAYER_RATES.indexOf(video.playbackRate);
-    const next = PLAYER_RATES[(i + 1) % PLAYER_RATES.length] || 1;
-    video.playbackRate = next;
-    rateBtn.textContent = `${next}×`;
-  });
-
-  fullBtn.addEventListener("click", () => {
-    const wrap = video.closest(".player-wrap");
-    if (!wrap) return;
-    if (document.fullscreenElement) document.exitFullscreen();
-    else if (wrap.requestFullscreen) wrap.requestFullscreen().catch(() => {});
-  });
-
-  /* --- scrubbing: pointer drag plus keyboard, since there is no native bar --- */
-  const seekToClientX = (clientX) => {
-    const rect = seek.getBoundingClientRect();
-    if (!rect.width) return;
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    if (video.duration) video.currentTime = ratio * video.duration;
-  };
-  let scrubbing = false;
-  seek.addEventListener("pointerdown", (e) => {
-    scrubbing = true;
-    try { seek.setPointerCapture(e.pointerId); } catch (_) { /* older engines */ }
-    seekToClientX(e.clientX);
-    e.preventDefault();
-  });
-  seek.addEventListener("pointermove", (e) => { if (scrubbing) seekToClientX(e.clientX); });
-  const endScrub = (e) => {
-    if (!scrubbing) return;
-    scrubbing = false;
-    try { seek.releasePointerCapture(e.pointerId); } catch (_) { /* noop */ }
-  };
-  seek.addEventListener("pointerup", endScrub);
-  seek.addEventListener("pointercancel", endScrub);
-
-  seek.addEventListener("keydown", (e) => {
-    const d = video.duration || 0;
-    if (e.key === "ArrowRight") { video.currentTime = Math.min(d, video.currentTime + 5); e.preventDefault(); }
-    else if (e.key === "ArrowLeft") { video.currentTime = Math.max(0, video.currentTime - 5); e.preventDefault(); }
-    else if (e.key === "Home") { video.currentTime = 0; e.preventDefault(); }
-    else if (e.key === "End" && d) { video.currentTime = d; e.preventDefault(); }
-    else if (e.key === " " || e.key === "Enter") { toggle(); e.preventDefault(); }
-  });
-
-  paintFull();
-  paintMute();
-}
-
-/* ---- artifacts */
-function renderArtifacts(job) {
-  const entries = Object.entries(job.artifacts || {});
-  $("artifacts-count").textContent = entries.length;
-  $("artifacts-hint").textContent = entries.length
-    ? `${entries.length} stage output${entries.length === 1 ? "" : "s"} re-confirmed on disk for this job.`
-    : "Nothing verified on disk yet.";
-  const list = $("artifacts-list");
-  if (!entries.length) {
-    list.innerHTML = "";
-    return;
+    const url = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(mediaKey)}`;
+    video.dataset.expectedAudioOnly = audioOnly ? "1" : "0";
+    video.src = url;
+    video.load();
+    $("player-track-name").textContent = displayName || trackKey;
+    if (waveformInstance) waveformInstance.loadAudio(url);
   }
-  list.innerHTML = entries.map(([k, v]) => {
-    const norm = String(v).replace(/\\/g, "/");
-    const isMedia = /\.(mp4|wav|m4a|mp3|mkv)$/i.test(norm);
-    return `<div class="artifact-pill${isMedia ? " clickable" : ""}"${isMedia ? ` data-media="${escapeHtml(norm)}"` : ""}>
+
+  function playMediaArtifact(relPath) {
+    if (!activeJobId) return;
+    $("panel-player").hidden = false;
+    loadMediaTrack(relPath, relPath, { mediaKey: relPath, audioOnly: isAudioOnlyPath(relPath) });
+    $("panel-player").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  /* ---- media player controls ----------------------------------------------
+   * The native <video controls> bar renders light chrome that clashes with the
+   * dark page, so the control surface is reimplemented here to match the design
+   * system tokens. Keeps: play/pause, scrub, mute, speed, fullscreen. */
+  const PLAYER_RATES = [1, 1.25, 1.5, 0.75];
+
+  const PLAYER_GLYPHS = {
+    play: '<path d="M8 5.14v13.72a1 1 0 0 0 1.54.84l10.28-6.86a1 1 0 0 0 0-1.68L9.54 4.3A1 1 0 0 0 8 5.14z" fill="currentColor" stroke="none"/>',
+    pause: '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor" stroke="none"/>',
+    volumeOn: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    volumeOff: '<path d="M11 5L6.5 9H3v6h3.5L11 19V5z" fill="currentColor"/><path d="M22 9l-5 6M17 9l5 6"/>',
+    fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+    fullscreenExit: '<path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>',
+  };
+
+  function playerSvg(inner) {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+  }
+
+  function initPlayerControls() {
+    const video = $("studio-video");
+    const bar = $("player-controls");
+    if (!video || !bar) return;
+
+    const playBtn = $("pc-play");
+    const timeEl = $("pc-time");
+    const seek = $("pc-seek");
+    const fill = $("pc-seek-fill");
+    const buffer = $("pc-seek-buffer");
+    const knob = $("pc-seek-knob");
+    const muteBtn = $("pc-mute");
+    const rateBtn = $("pc-rate");
+    const fullBtn = $("pc-full");
+
+    const fmt = (s) => {
+      if (!isFinite(s) || s < 0) s = 0;
+      const m = Math.floor(s / 60);
+      return `${m}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    };
+
+    const paintProgress = () => {
+      const d = video.duration || 0;
+      const pct = d ? (video.currentTime / d) * 100 : 0;
+      fill.style.width = `${pct}%`;
+      knob.style.left = `${pct}%`;
+      timeEl.textContent = `${fmt(video.currentTime)} / ${fmt(d)}`;
+      seek.setAttribute("aria-valuenow", String(Math.round(pct)));
+      seek.setAttribute("aria-valuetext", `${fmt(video.currentTime)} of ${fmt(d)}`);
+    };
+
+    const paintPlay = () => {
+      const playing = !video.paused && !video.ended;
+      playBtn.innerHTML = playerSvg(playing ? PLAYER_GLYPHS.pause : PLAYER_GLYPHS.play);
+      playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+    };
+
+    const paintMute = () => {
+      const muted = video.muted || video.volume === 0;
+      muteBtn.innerHTML = playerSvg(muted ? PLAYER_GLYPHS.volumeOff : PLAYER_GLYPHS.volumeOn);
+      muteBtn.setAttribute("aria-label", muted ? "Unmute" : "Mute");
+    };
+
+    const paintFull = () => {
+      const on = Boolean(document.fullscreenElement);
+      fullBtn.innerHTML = playerSvg(on ? PLAYER_GLYPHS.fullscreenExit : PLAYER_GLYPHS.fullscreen);
+      fullBtn.setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
+    };
+
+    video.addEventListener("loadedmetadata", () => {
+      bar.hidden = false;
+      if (video.dataset.expectedAudioOnly !== "1" && video.videoWidth === 0) {
+        setPlayerAudioOnly(true);
+      }
+      paintProgress();
+      paintPlay();
+    });
+    video.addEventListener("timeupdate", paintProgress);
+    video.addEventListener("progress", () => {
+      if (!video.duration || !video.buffered || !video.buffered.length) return;
+      buffer.style.width = `${(video.buffered.end(video.buffered.length - 1) / video.duration) * 100}%`;
+    });
+    ["play", "pause", "ended", "emptied"].forEach((evt) => video.addEventListener(evt, paintPlay));
+    ["volumechange", "loadeddata"].forEach((evt) => video.addEventListener(evt, paintMute));
+    document.addEventListener("fullscreenchange", paintFull);
+
+    const toggle = () => { if (video.paused) video.play().catch(() => { }); else video.pause(); };
+    playBtn.addEventListener("click", toggle);
+    video.addEventListener("click", toggle);
+    video.addEventListener("dblclick", () => fullBtn.click());
+
+    muteBtn.addEventListener("click", () => { video.muted = !video.muted; });
+
+    rateBtn.addEventListener("click", () => {
+      const i = PLAYER_RATES.indexOf(video.playbackRate);
+      const next = PLAYER_RATES[(i + 1) % PLAYER_RATES.length] || 1;
+      video.playbackRate = next;
+      rateBtn.textContent = `${next}×`;
+    });
+
+    fullBtn.addEventListener("click", () => {
+      const wrap = video.closest(".player-wrap");
+      if (!wrap) return;
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (wrap.requestFullscreen) wrap.requestFullscreen().catch(() => { });
+    });
+
+    /* --- scrubbing: pointer drag plus keyboard, since there is no native bar --- */
+    const seekToClientX = (clientX) => {
+      const rect = seek.getBoundingClientRect();
+      if (!rect.width) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      if (video.duration) video.currentTime = ratio * video.duration;
+    };
+    let scrubbing = false;
+    seek.addEventListener("pointerdown", (e) => {
+      scrubbing = true;
+      try { seek.setPointerCapture(e.pointerId); } catch (_) { /* older engines */ }
+      seekToClientX(e.clientX);
+      e.preventDefault();
+    });
+    seek.addEventListener("pointermove", (e) => { if (scrubbing) seekToClientX(e.clientX); });
+    const endScrub = (e) => {
+      if (!scrubbing) return;
+      scrubbing = false;
+      try { seek.releasePointerCapture(e.pointerId); } catch (_) { /* noop */ }
+    };
+    seek.addEventListener("pointerup", endScrub);
+    seek.addEventListener("pointercancel", endScrub);
+
+    seek.addEventListener("keydown", (e) => {
+      const d = video.duration || 0;
+      if (e.key === "ArrowRight") { video.currentTime = Math.min(d, video.currentTime + 5); e.preventDefault(); }
+      else if (e.key === "ArrowLeft") { video.currentTime = Math.max(0, video.currentTime - 5); e.preventDefault(); }
+      else if (e.key === "Home") { video.currentTime = 0; e.preventDefault(); }
+      else if (e.key === "End" && d) { video.currentTime = d; e.preventDefault(); }
+      else if (e.key === " " || e.key === "Enter") { toggle(); e.preventDefault(); }
+    });
+
+    paintFull();
+    paintMute();
+  }
+
+  /* ---- artifacts */
+  function renderArtifacts(job) {
+    const entries = Object.entries(job.artifacts || {});
+    $("artifacts-count").textContent = entries.length;
+    $("artifacts-hint").textContent = entries.length
+      ? `${entries.length} stage output${entries.length === 1 ? "" : "s"} re-confirmed on disk for this job.`
+      : "Nothing verified on disk yet.";
+    const list = $("artifacts-list");
+    if (!entries.length) {
+      list.innerHTML = "";
+      return;
+    }
+    list.innerHTML = entries.map(([k, v]) => {
+      const norm = String(v).replace(/\\/g, "/");
+      const isMedia = /\.(mp4|wav|m4a|mp3|mkv)$/i.test(norm);
+      return `<div class="artifact-pill${isMedia ? " clickable" : ""}"${isMedia ? ` data-media="${escapeHtml(norm)}"` : ""}>
       <span class="key">${escapeHtml(k)}</span>
       <span class="val">${escapeHtml(norm)}</span>
     </div>`;
-  }).join("");
-  list.querySelectorAll("[data-media]").forEach((el) => {
-    el.addEventListener("click", () => playMediaArtifact(el.dataset.media));
-  });
-}
-
-/* ---- segments */
-async function loadJobSegments(jobId, durationMs) {
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
-    if (!res.ok) return;
-    const data = await res.json();
-    currentSegments = data.segments || [];
-
-    const hasSegs = currentSegments.length > 0;
-    $("panel-timeline").hidden = !hasSegs;
-    $("panel-segments").hidden = !hasSegs;
-    if (!hasSegs) { $("segment-list").innerHTML = ""; return; }
-
-    $("timeline-count").textContent = `${currentSegments.length} segment${currentSegments.length === 1 ? "" : "s"}`;
-
-    if (timelineInstance) {
-      timelineInstance.setFailedSegments(activeJobFailedSegmentIds);
-      timelineInstance.setSegments(currentSegments, durationMs);
-    }
-    if (waveformInstance) waveformInstance.setSegments(currentSegments, durationMs);
-
-    renderSegments();
-    // The failure alert can only name a segment once segments are loaded, so
-    // re-render it now that currentSegments is populated.
-    if (currentJob) renderAlert(currentJob, jobState(currentJob));
-  } catch (err) {
-    console.error("Error loading segments:", err);
-  }
-}
-
-/**
- * What "flagged" means, in one place.
- *
- * The chip, the filter toggle and the on-screen definition all read this list,
- * so the number the user sees can never drift from the rows it filters.
- */
-const FLAGGED_FIT_KEYS = ["tight", "overflow", "failed"];
-
-function isFlagged(seg) {
-  if (activeJobFailedSegmentIds.includes(seg.id)) return true;
-  const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
-  return FLAGGED_FIT_KEYS.includes(fit.key);
-}
-
-/** "tight 2 · overflow 1" for the states actually present in this job. */
-function flaggedBreakdown() {
-  const counts = { tight: 0, overflow: 0, failed: 0 };
-  currentSegments.forEach((seg) => {
-    const key = classifySegmentFit(seg, activeJobFailedSegmentIds).key;
-    if (FLAGGED_FIT_KEYS.includes(key)) counts[key] += 1;
-  });
-  return counts;
-}
-
-function renderSegments() {
-  const list = $("segment-list");
-  if (!currentSegments.length) return;
-
-  $("segments-count").textContent = `${currentSegments.length}`;
-
-  const flaggedCount = currentSegments.filter(isFlagged).length;
-  const flaggedBadge = $("flagged-badge");
-  flaggedBadge.hidden = flaggedCount === 0;
-  flaggedBadge.textContent = `${flaggedCount} flagged`;
-
-  // Define "flagged" where the chip is, rather than leaving the term to be
-  // guessed from the badge colour.
-  const breakdown = flaggedBreakdown();
-  const parts = FLAGGED_FIT_KEYS.filter((k) => breakdown[k] > 0).map((k) => `${breakdown[k]} ${k}`);
-  const definition = `Flagged = ${FLAGGED_FIT_KEYS.join(" + ")} timing fit`;
-  const hint = $("segments-filter-hint");
-  if (hint) {
-    hint.textContent = flaggedCount
-      ? `${definition} — ${flaggedCount} of ${currentSegments.length} segments: ${parts.join(", ")}.`
-      : "Nothing flagged — every segment is a good or approved fit.";
-  }
-  const filterBtn = $("btn-filter-flagged");
-  filterBtn.title = `${definition}. Toggles between the flagged rows and all ${currentSegments.length} segments.`;
-
-  const showFilter = flaggedCount > 0;
-  $("btn-filter-flagged").hidden = !showFilter;
-  $("btn-filter-flagged").textContent = filterFlaggedOnly ? "Show all" : "Show flagged only";
-  $("btn-toggle-expand").textContent = expandAllState ? "Collapse all" : "Expand all";
-  const badge = $("flagged-badge");
-  badge.title = `${definition}. Hover a segment row to see why it was classified that way.`;
-
-  const visible = filterFlaggedOnly ? currentSegments.filter(isFlagged) : currentSegments;
-  if (!visible.length) {
-    list.innerHTML = '<div class="empty-state">No flagged segments in this job.</div>';
-    return;
-  }
-
-  list.innerHTML = visible.map((seg) => renderSegmentRow(seg)).join("");
-
-  list.querySelectorAll(".segment-head").forEach((head) => {
-    head.addEventListener("click", () => toggleSegment(head.dataset.seg));
-  });
-  list.querySelectorAll("[data-seg-action]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const segId = btn.dataset.seg;
-      const act = btn.dataset.segAction;
-      if (act === "save") saveSegmentTranslation(segId);
-      else if (act === "regenerate") regenerateSegment(segId);
-      else if (act === "approve") approveAlignment(segId);
-      else if (act === "play") seekToSegment(segId);
+    }).join("");
+    list.querySelectorAll("[data-media]").forEach((el) => {
+      el.addEventListener("click", () => playMediaArtifact(el.dataset.media));
     });
-  });
-  list.querySelectorAll(".target-text-editor").forEach((ta) => {
-    ta.addEventListener("input", () => onSegmentInput(ta.dataset.seg));
-  });
+  }
 
-  attachTruncationTooltips(list);
-}
+  /* ---- segments */
+  async function loadJobSegments(jobId, durationMs) {
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
+      if (!res.ok) return;
+      const data = await res.json();
+      currentSegments = data.segments || [];
 
-/**
- * Give a clipped segment preview a native tooltip carrying its full text.
- *
- * A tooltip on a row that already shows all of its text is noise, so the title
- * is only attached where the browser actually ellipsised the string. All the
- * measurements are read before any are written, so a long job costs one layout
- * pass rather than one per row.
- */
-function attachTruncationTooltips(list) {
-  const previews = Array.from(list.querySelectorAll(".segment-preview"));
-  const clipped = previews.map((el) => el.scrollWidth > el.clientWidth + 1);
-  previews.forEach((el, i) => {
-    if (clipped[i]) el.title = el.dataset.fullText || "";
-  });
-}
+      const hasSegs = currentSegments.length > 0;
+      $("panel-timeline").hidden = !hasSegs;
+      $("panel-segments").hidden = !hasSegs;
+      if (!hasSegs) { $("segment-list").innerHTML = ""; return; }
 
-/**
- * How to show a segment's alignment confidence.
- *
- * A manually-approved segment never went through the confidence gate, so its
- * stored 0.00 is an artefact of the bypass rather than a measurement. Showing
- * it as a plain "0%" made it indistinguishable from a genuine low-confidence
- * failure, so it is suppressed and the reason carries the explanation instead.
- */
-function confidenceDisplay(seg, fit) {
-  if (fit.key === "approved") {
+      $("timeline-count").textContent = `${currentSegments.length} segment${currentSegments.length === 1 ? "" : "s"}`;
+
+      if (timelineInstance) {
+        timelineInstance.setFailedSegments(activeJobFailedSegmentIds);
+        timelineInstance.setSegments(currentSegments, durationMs);
+      }
+      if (waveformInstance) waveformInstance.setSegments(currentSegments, durationMs);
+
+      renderSegments();
+      // The failure alert can only name a segment once segments are loaded, so
+      // re-render it now that currentSegments is populated.
+      if (currentJob) renderAlert(currentJob, jobState(currentJob));
+    } catch (err) {
+      console.error("Error loading segments:", err);
+    }
+  }
+
+  /**
+   * What "flagged" means, in one place.
+   *
+   * The chip, the filter toggle and the on-screen definition all read this list,
+   * so the number the user sees can never drift from the rows it filters.
+   */
+  const FLAGGED_FIT_KEYS = ["tight", "overflow", "failed"];
+
+  function isFlagged(seg) {
+    if (activeJobFailedSegmentIds.includes(seg.id)) return true;
+    const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
+    return FLAGGED_FIT_KEYS.includes(fit.key);
+  }
+
+  /** "tight 2 · overflow 1" for the states actually present in this job. */
+  function flaggedBreakdown() {
+    const counts = { tight: 0, overflow: 0, failed: 0 };
+    currentSegments.forEach((seg) => {
+      const key = classifySegmentFit(seg, activeJobFailedSegmentIds).key;
+      if (FLAGGED_FIT_KEYS.includes(key)) counts[key] += 1;
+    });
+    return counts;
+  }
+
+  function renderSegments() {
+    const list = $("segment-list");
+    if (!currentSegments.length) return;
+
+    $("segments-count").textContent = `${currentSegments.length}`;
+
+    const flaggedCount = currentSegments.filter(isFlagged).length;
+    const flaggedBadge = $("flagged-badge");
+    flaggedBadge.hidden = flaggedCount === 0;
+    flaggedBadge.textContent = `${flaggedCount} flagged`;
+
+    // Define "flagged" where the chip is, rather than leaving the term to be
+    // guessed from the badge colour.
+    const breakdown = flaggedBreakdown();
+    const parts = FLAGGED_FIT_KEYS.filter((k) => breakdown[k] > 0).map((k) => `${breakdown[k]} ${k}`);
+    const definition = `Flagged = ${FLAGGED_FIT_KEYS.join(" + ")} timing fit`;
+    const hint = $("segments-filter-hint");
+    if (hint) {
+      hint.textContent = flaggedCount
+        ? `${definition} — ${flaggedCount} of ${currentSegments.length} segments: ${parts.join(", ")}.`
+        : "Nothing flagged — every segment is a good or approved fit.";
+    }
+    const filterBtn = $("btn-filter-flagged");
+    filterBtn.title = `${definition}. Toggles between the flagged rows and all ${currentSegments.length} segments.`;
+
+    const showFilter = flaggedCount > 0;
+    $("btn-filter-flagged").hidden = !showFilter;
+    $("btn-filter-flagged").textContent = filterFlaggedOnly ? "Show all" : "Show flagged only";
+    $("btn-toggle-expand").textContent = expandAllState ? "Collapse all" : "Expand all";
+    const badge = $("flagged-badge");
+    badge.title = `${definition}. Hover a segment row to see why it was classified that way.`;
+
+    const visible = filterFlaggedOnly ? currentSegments.filter(isFlagged) : currentSegments;
+    if (!visible.length) {
+      list.innerHTML = '<div class="empty-state">No flagged segments in this job.</div>';
+      return;
+    }
+
+    list.innerHTML = visible.map((seg) => renderSegmentRow(seg)).join("");
+
+    list.querySelectorAll(".segment-head").forEach((head) => {
+      head.addEventListener("click", () => toggleSegment(head.dataset.seg));
+    });
+    list.querySelectorAll("[data-seg-action]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const segId = btn.dataset.seg;
+        const act = btn.dataset.segAction;
+        if (act === "save") saveSegmentTranslation(segId);
+        else if (act === "regenerate") regenerateSegment(segId);
+        else if (act === "approve") approveAlignment(segId);
+        else if (act === "play") seekToSegment(segId);
+      });
+    });
+    list.querySelectorAll(".target-text-editor").forEach((ta) => {
+      ta.addEventListener("input", () => onSegmentInput(ta.dataset.seg));
+    });
+
+    attachTruncationTooltips(list);
+  }
+
+  /**
+   * Give a clipped segment preview a native tooltip carrying its full text.
+   *
+   * A tooltip on a row that already shows all of its text is noise, so the title
+   * is only attached where the browser actually ellipsised the string. All the
+   * measurements are read before any are written, so a long job costs one layout
+   * pass rather than one per row.
+   */
+  function attachTruncationTooltips(list) {
+    const previews = Array.from(list.querySelectorAll(".segment-preview"));
+    const clipped = previews.map((el) => el.scrollWidth > el.clientWidth + 1);
+    previews.forEach((el, i) => {
+      if (clipped[i]) el.title = el.dataset.fullText || "";
+    });
+  }
+
+  /**
+   * How to show a segment's alignment confidence.
+   *
+   * A manually-approved segment never went through the confidence gate, so its
+   * stored 0.00 is an artefact of the bypass rather than a measurement. Showing
+   * it as a plain "0%" made it indistinguishable from a genuine low-confidence
+   * failure, so it is suppressed and the reason carries the explanation instead.
+   */
+  function confidenceDisplay(seg, fit) {
+    if (fit.key === "approved") {
+      return {
+        text: "—",
+        title: "Not scored — this segment was manually approved past the alignment gate",
+        muted: true,
+        pct: null,
+      };
+    }
+    const conf = seg.alignment_confidence;
+    if (conf == null) return { text: "—", title: "No alignment confidence recorded yet", muted: true, pct: null };
+    const pct = Math.round(Number(conf) * 100);
+    const low = pct < 50;
     return {
-      text: "—",
-      title: "Not scored — this segment was manually approved past the alignment gate",
-      muted: true,
-      pct: null,
+      text: `${pct}%`,
+      title: low ? `Alignment confidence ${pct}% — below the 50% gate` : "Alignment confidence",
+      muted: false,
+      pct,
     };
   }
-  const conf = seg.alignment_confidence;
-  if (conf == null) return { text: "—", title: "No alignment confidence recorded yet", muted: true, pct: null };
-  const pct = Math.round(Number(conf) * 100);
-  const low = pct < 50;
-  return {
-    text: `${pct}%`,
-    title: low ? `Alignment confidence ${pct}% — below the 50% gate` : "Alignment confidence",
-    muted: false,
-    pct,
-  };
-}
 
-/**
- * A few-pixel bar that restates the confidence number as a proportion, tinted
- * with the row's own fit colour.
- *
- * It augments the percentage rather than replacing it: scanning a long list is
- * about spotting the outliers (a 0% that should read as alarming next to a
- * column of 100% bars), not about reading every value. Approved rows render
- * nothing, because their "—" means not scored rather than zero.
- */
-function confidenceGauge(seg, fit, conf) {
-  if (conf.muted || conf.pct == null) return "";
-  const width = Math.max(2, Math.min(100, conf.pct));
-  return `<span class="conf-gauge g-${fit.key}" role="img"
+  /**
+   * A few-pixel bar that restates the confidence number as a proportion, tinted
+   * with the row's own fit colour.
+   *
+   * It augments the percentage rather than replacing it: scanning a long list is
+   * about spotting the outliers (a 0% that should read as alarming next to a
+   * column of 100% bars), not about reading every value. Approved rows render
+   * nothing, because their "—" means not scored rather than zero.
+   */
+  function confidenceGauge(seg, fit, conf) {
+    if (conf.muted || conf.pct == null) return "";
+    const width = Math.max(2, Math.min(100, conf.pct));
+    return `<span class="conf-gauge g-${fit.key}" role="img"
                 aria-label="Alignment confidence ${conf.pct} percent, ${fit.label} fit"
                 title="Alignment confidence ${conf.pct}% — ${fit.label} fit: ${fit.reason}">
             <span class="conf-gauge-fill" style="width:${width}%"></span>
           </span>`;
-}
+  }
 
-function renderSegmentRow(seg) {
-  const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
-  const open = expandedSegmentIds.has(seg.id) || expandAllState;
-  const conf = confidenceDisplay(seg, fit);
-  const failing = fit.key === "failed";
-  const action = describeTimingAction(seg.timing_outcome || seg.timing);
-  const timing = window.segmentTimingMs ? window.segmentTimingMs(seg) : { srcMs: seg.end_ms - seg.start_ms, tgtMs: null, diffMs: null, hasDub: false };
-  const tone = window.diffTone ? window.diffTone(timing.diffMs) : "none";
-  const diffLabel = window.formatDiffMs ? window.formatDiffMs(timing.diffMs) : "—";
-  const diffTitle = !timing.hasDub
-    ? "No dubbed audio yet — dub duration unknown"
-    : `Source ${window.formatSecMs ? window.formatSecMs(timing.srcMs) : ""} − dub ${window.formatSecMs ? window.formatSecMs(timing.tgtMs) : ""} = ${diffLabel} headroom`;
+  function renderSegmentRow(seg) {
+    const fit = classifySegmentFit(seg, activeJobFailedSegmentIds);
+    const open = expandedSegmentIds.has(seg.id) || expandAllState;
+    const conf = confidenceDisplay(seg, fit);
+    const failing = fit.key === "failed";
+    const action = describeTimingAction(seg.timing_outcome || seg.timing);
+    const timing = window.segmentTimingMs ? window.segmentTimingMs(seg) : { srcMs: seg.end_ms - seg.start_ms, tgtMs: null, diffMs: null, hasDub: false };
+    const tone = window.diffTone ? window.diffTone(timing.diffMs) : "none";
+    const diffLabel = window.formatDiffMs ? window.formatDiffMs(timing.diffMs) : "—";
+    const diffTitle = !timing.hasDub
+      ? "No dubbed audio yet — dub duration unknown"
+      : `Source ${window.formatSecMs ? window.formatSecMs(timing.srcMs) : ""} − dub ${window.formatSecMs ? window.formatSecMs(timing.tgtMs) : ""} = ${diffLabel} headroom`;
 
-  const preview = seg.source_text || "(no source text)";
+    const preview = seg.source_text || "(no source text)";
 
-  return `
+    return `
     <article class="segment-row${open ? " is-open" : ""}${failing || fit.key === "overflow" ? " is-flagged" : ""}"
              data-seg-row="${escapeHtml(seg.id)}" id="segment-${escapeHtml(seg.id)}">
       <button type="button" class="segment-head" data-seg="${escapeHtml(seg.id)}" aria-expanded="${open}">
@@ -2973,35 +3050,35 @@ function renderSegmentRow(seg) {
       </button>
       ${open ? renderSegmentDetail(seg, fit, action, timing) : ""}
     </article>`;
-}
+  }
 
-function renderSegmentDetail(seg, fit, action, timing) {
-  const conf = confidenceDisplay(seg, fit);
-  const failing = fit.key === "failed";
-  const isApproved = fit.key === "approved";
-  const originalText = seg.target_text || "";
-  // `timing` is the {srcMs,tgtMs,diffMs,hasDub} object from the row; accept a
-  // legacy plain-ms number so older callers keep working.
-  const tm = timing && typeof timing === "object" && "srcMs" in timing
-    ? timing
-    : { srcMs: Number(timing), tgtMs: null, diffMs: null, hasDub: false };
-  const fmtSec = window.formatSecMs || ((ms) => (ms == null ? "—" : `${(ms / 1000).toFixed(1)}s`));
-  const fmtDiff = window.formatDiffMs || (() => "—");
-  const toneOf = window.diffTone || (() => "none");
-  const tone = toneOf(tm.diffMs);
-  const diffLabel = fmtDiff(tm.diffMs);
-  const diffTitle = !tm.hasDub
-    ? "No dubbed audio yet — the dub duration is unknown"
-    : `Headroom = source − dub. Negative (red) means the dub overruns the window; positive (green) means it fits with room to spare.`;
+  function renderSegmentDetail(seg, fit, action, timing) {
+    const conf = confidenceDisplay(seg, fit);
+    const failing = fit.key === "failed";
+    const isApproved = fit.key === "approved";
+    const originalText = seg.target_text || "";
+    // `timing` is the {srcMs,tgtMs,diffMs,hasDub} object from the row; accept a
+    // legacy plain-ms number so older callers keep working.
+    const tm = timing && typeof timing === "object" && "srcMs" in timing
+      ? timing
+      : { srcMs: Number(timing), tgtMs: null, diffMs: null, hasDub: false };
+    const fmtSec = window.formatSecMs || ((ms) => (ms == null ? "—" : `${(ms / 1000).toFixed(1)}s`));
+    const fmtDiff = window.formatDiffMs || (() => "—");
+    const toneOf = window.diffTone || (() => "none");
+    const tone = toneOf(tm.diffMs);
+    const diffLabel = fmtDiff(tm.diffMs);
+    const diffTitle = !tm.hasDub
+      ? "No dubbed audio yet — the dub duration is unknown"
+      : `Headroom = source − dub. Negative (red) means the dub overruns the window; positive (green) means it fits with room to spare.`;
 
-  const metaItem = (ic, label, value) =>
-    `<span class="sm">${icon(ic)}${escapeHtml(label)}: <b>${escapeHtml(value)}</b></span>`;
+    const metaItem = (ic, label, value) =>
+      `<span class="sm">${icon(ic)}${escapeHtml(label)}: <b>${escapeHtml(value)}</b></span>`;
 
-  const chunkNote = seg.chunk_id
-    ? `TTS chunk <b>${escapeHtml(seg.chunk_id)}</b> (${seg.chunk_segment_count || 1} segments)`
-    : "";
+    const chunkNote = seg.chunk_id
+      ? `TTS chunk <b>${escapeHtml(seg.chunk_id)}</b> (${seg.chunk_segment_count || 1} segments)`
+      : "";
 
-  return `
+    return `
     <div class="segment-detail">
       <div class="segment-text-box segment-translation-box">
         <h4>Translated Text · ${escapeHtml(languageName(currentJob && currentJob.target_language))}</h4>
@@ -3019,8 +3096,8 @@ function renderSegmentDetail(seg, fit, action, timing) {
         ${metaItem(ICONS.zap, "Status", String(seg.status || "—").replace(/_/g, " "))}
         ${metaItem(ICONS.bolt, "Confidence", conf.text)}
         ${isApproved
-          ? `<span class="sm" title="No fit score applies — the alignment gate was bypassed">${icon(ICONS.checkCircle)}Fit: <b>not scored</b></span>`
-          : metaItem(ICONS.checkCircle, "Fit", fit.label)}
+        ? `<span class="sm" title="No fit score applies — the alignment gate was bypassed">${icon(ICONS.checkCircle)}Fit: <b>not scored</b></span>`
+        : metaItem(ICONS.checkCircle, "Fit", fit.label)}
         <span class="sm" title="Source window length (end − start)">${icon(ICONS.clock)}Source: <b>${escapeHtml(fmtSec(tm.srcMs))}</b></span>
         <span class="sm" title="${tm.hasDub ? "Measured dubbed-audio length" : "No dubbed audio yet"}">${icon(ICONS.mic)}Dub: <b>${escapeHtml(tm.hasDub ? fmtSec(tm.tgtMs) : "—")}</b></span>
         <span class="sm seg-diff-row" title="${escapeHtml(diffTitle)}">Diff: <b class="seg-diff diff-${tone}">${escapeHtml(diffLabel)}</b></span>
@@ -3052,293 +3129,293 @@ function renderSegmentDetail(seg, fit, action, timing) {
       </div>
       <p class="segment-actions-hint">${escapeHtml(segmentActionsHint(seg, fit))}</p>
     </div>`;
-}
-
-/**
- * One-line explanation of what the visible buttons actually do, so the row
- * never shows a bare verb. Mirrors the title attributes above.
- */
-function segmentActionsHint(seg, fit) {
-  const failing = fit.key === "failed";
-  if (failing) {
-    return "Accept keeps the current audio and unblocks the pipeline · Regenerate discards the audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first · Play previews this window.";
   }
-  if (fit.key === "overflow") {
-    return "Regenerate discards the overlong audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first (also invalidates the chunk) · Play previews this window.";
-  }
-  if (fit.key === "approved") {
-    return "Approved — the gate was bypassed. Save stores further translation edits (invalidates the chunk) · Play previews this window.";
-  }
-  return "Save stores an edited translation (invalidates the TTS chunk, 1 call on resume) · Play previews this window in the player above.";
-}
 
-function segmentErrorReason(seg, fit) {
-  if (currentJob && currentJob.error) {
-    const ids = extractSegmentIdsFromError(currentJob.error);
-    if (ids.includes(seg.id)) return parseError(currentJob.error).message;
+  /**
+   * One-line explanation of what the visible buttons actually do, so the row
+   * never shows a bare verb. Mirrors the title attributes above.
+   */
+  function segmentActionsHint(seg, fit) {
+    const failing = fit.key === "failed";
+    if (failing) {
+      return "Accept keeps the current audio and unblocks the pipeline · Regenerate discards the audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first · Play previews this window.";
+    }
+    if (fit.key === "overflow") {
+      return "Regenerate discards the overlong audio and re-synthesises it on resume (1 TTS call) · Save stores an edited translation first (also invalidates the chunk) · Play previews this window.";
+    }
+    if (fit.key === "approved") {
+      return "Approved — the gate was bypassed. Save stores further translation edits (invalidates the chunk) · Play previews this window.";
+    }
+    return "Save stores an edited translation (invalidates the TTS chunk, 1 call on resume) · Play previews this window in the player above.";
   }
-  return `${fit.reason}.`;
-}
 
-function toggleSegment(segId) {
-  if (expandedSegmentIds.has(segId)) expandedSegmentIds.delete(segId);
-  else expandedSegmentIds.add(segId);
-  renderSegments();
-}
-
-function expandAndScrollToSegment(segId) {
-  if (filterFlaggedOnly) {
-    const seg = currentSegments.find((s) => s.id === segId);
-    if (!seg || !isFlagged(seg)) { filterFlaggedOnly = false; }
+  function segmentErrorReason(seg, fit) {
+    if (currentJob && currentJob.error) {
+      const ids = extractSegmentIdsFromError(currentJob.error);
+      if (ids.includes(seg.id)) return parseError(currentJob.error).message;
+    }
+    return `${fit.reason}.`;
   }
-  expandedSegmentIds.add(segId);
-  renderSegments();
-  if (timelineInstance) timelineInstance.selectSegment(segId);
 
-  setTimeout(() => {
-    const row = $(`segment-${segId}`);
+  function toggleSegment(segId) {
+    if (expandedSegmentIds.has(segId)) expandedSegmentIds.delete(segId);
+    else expandedSegmentIds.add(segId);
+    renderSegments();
+  }
+
+  function expandAndScrollToSegment(segId) {
+    if (filterFlaggedOnly) {
+      const seg = currentSegments.find((s) => s.id === segId);
+      if (!seg || !isFlagged(seg)) { filterFlaggedOnly = false; }
+    }
+    expandedSegmentIds.add(segId);
+    renderSegments();
+    if (timelineInstance) timelineInstance.selectSegment(segId);
+
+    setTimeout(() => {
+      const row = $(`segment-${segId}`);
+      if (!row) return;
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row.classList.remove("is-targeted");
+      void row.offsetWidth;
+      row.classList.add("is-targeted");
+      setTimeout(() => row.classList.remove("is-targeted"), 3200);
+    }, 60);
+  }
+
+  function onSegmentInput(segId) {
+    const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
+    if (!ta) return;
+    const row = ta.closest(".segment-detail");
     if (!row) return;
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
-    row.classList.remove("is-targeted");
-    void row.offsetWidth;
-    row.classList.add("is-targeted");
-    setTimeout(() => row.classList.remove("is-targeted"), 3200);
-  }, 60);
-}
-
-function onSegmentInput(segId) {
-  const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
-  if (!ta) return;
-  const row = ta.closest(".segment-detail");
-  if (!row) return;
-  const changed = (ta.dataset.original || "").trim() !== ta.value.trim();
-  const save = row.querySelector('[data-seg-action="save"]');
-  if (save) save.disabled = !changed;
-  const callout = row.querySelector(".quota-callout");
-  if (callout) callout.hidden = !changed;
-}
-
-async function saveSegmentTranslation(segId) {
-  const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
-  if (!ta || !activeJobId) return;
-  const btn = ta.closest(".segment-detail").querySelector('[data-seg-action="save"]');
-  const newText = ta.value.trim();
-  btn.disabled = true;
-
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_text: newText }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.updated) throw new Error(data.error || `HTTP ${res.status}`);
-    ta.dataset.original = newText;
-    const callout = ta.closest(".segment-detail").querySelector(".quota-callout");
-    if (callout) callout.hidden = true;
-    toast(`Segment ${segId} saved — downstream stages invalidated`);
-    await loadJobSegments(activeJobId);
-    pollJobStatus(activeJobId);
-  } catch (err) {
-    console.error("Save segment failed:", err);
-    toast(`Save failed: ${err.message}`, "error");
-    btn.disabled = false;
-  }
-}
-
-async function regenerateSegment(segId) {
-  if (!activeJobId) return;
-  if (!confirm(`Regenerate ${segId}? Its TTS chunk and alignment audio will be invalidated, then re-synthesised on resume.`)) return;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/regenerate`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    toast(`Segment ${segId} invalidated (chunk ${data.chunk_id || "—"}) — resume to re-synthesise`);
-    await loadJobSegments(activeJobId);
-    pollJobStatus(activeJobId);
-  } catch (err) {
-    console.error("Regenerate failed:", err);
-    toast(`Regenerate failed: ${err.message}`, "error");
-  }
-}
-
-async function approveAlignment(segId) {
-  if (!activeJobId) return;
-  const reason = prompt("Approval note for the manifest audit record (optional):", "Audited in Studio player — pronunciation acceptable");
-  if (reason === null) return;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/override`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: reason || "Audited in Studio player" }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    toast(`Alignment override recorded for ${segId}`);
-    await loadJobSegments(activeJobId);
-    pollJobStatus(activeJobId);
-  } catch (err) {
-    console.error("Override failed:", err);
-    toast(`Override failed: ${err.message}`, "error");
-  }
-}
-
-/* The stop-at-end listener for the last Play Segment, so pressing play on
-   another row never leaves two listeners fighting over the pause point. */
-let segmentPlayStopHandler = null;
-
-function availableMediaTrack() {
-  const artifacts = (currentJob && currentJob.artifacts) || {};
-  if (artifacts.final) return ["final", "output/final.mp4"];
-  if (artifacts.mixed) return ["mixed", "mix/mixed.wav"];
-  if (artifacts.source_audio) return ["source", "source/audio.wav"];
-  if (artifacts.audio) return ["source", "source/audio.wav"];
-  return [null, null];
-}
-
-/** Isolated dub audio for one segment (fitted mix, else aligned TTS chunk). */
-function playIsolatedSegmentAudio(seg) {
-  if (!activeJobId) return;
-  // Keep the colon literal: the server matches `startswith("segment:")` on the
-  // raw path, so encoding it to %3A would 404.
-  const url = `/media/${encodeURIComponent(activeJobId)}/segment:${encodeURIComponent(seg.id)}`;
-  try {
-    const audio = new Audio(url);
-    audio.play()
-      .then(() => toast(`Playing ${seg.id} dub audio`))
-      .catch(() => toast(`No playable audio for ${seg.id} yet — run TTS first`, "error"));
-  } catch (err) {
-    toast(`No playable audio for ${seg.id} yet — run TTS first`, "error");
-  }
-}
-
-function seekToSegment(segId) {
-  const seg = currentSegments.find((s) => s.id === segId);
-  const video = $("studio-video");
-  if (!seg || !video) return;
-  const panel = $("panel-player");
-  if (panel) panel.hidden = false;
-
-  const startS = (Number(seg.start_ms) || 0) / 1000;
-  const stopS = (Number(seg.end_ms) || 0) / 1000;
-
-  if (segmentPlayStopHandler) {
-    video.removeEventListener("timeupdate", segmentPlayStopHandler);
-    segmentPlayStopHandler = null;
+    const changed = (ta.dataset.original || "").trim() !== ta.value.trim();
+    const save = row.querySelector('[data-seg-action="save"]');
+    if (save) save.disabled = !changed;
+    const callout = row.querySelector(".quota-callout");
+    if (callout) callout.hidden = !changed;
   }
 
-  const playWindow = () => {
-    const begin = () => {
-      try {
-        video.currentTime = startS;
-      } catch (err) {
-        toast(`Could not seek to ${seg.id}`, "error");
-        return;
-      }
-      const stopAtEnd = () => {
-        if (video.currentTime >= stopS - 0.05) {
-          video.pause();
-          video.removeEventListener("timeupdate", stopAtEnd);
-          if (segmentPlayStopHandler === stopAtEnd) segmentPlayStopHandler = null;
+  async function saveSegmentTranslation(segId) {
+    const ta = document.querySelector(`.target-text-editor[data-seg="${segId}"]`);
+    if (!ta || !activeJobId) return;
+    const btn = ta.closest(".segment-detail").querySelector('[data-seg-action="save"]');
+    const newText = ta.value.trim();
+    btn.disabled = true;
+
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_text: newText }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.updated) throw new Error(data.error || `HTTP ${res.status}`);
+      ta.dataset.original = newText;
+      const callout = ta.closest(".segment-detail").querySelector(".quota-callout");
+      if (callout) callout.hidden = true;
+      toast(`Segment ${segId} saved — downstream stages invalidated`);
+      await loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } catch (err) {
+      console.error("Save segment failed:", err);
+      toast(`Save failed: ${err.message}`, "error");
+      btn.disabled = false;
+    }
+  }
+
+  async function regenerateSegment(segId) {
+    if (!activeJobId) return;
+    if (!confirm(`Regenerate ${segId}? Its TTS chunk and alignment audio will be invalidated, then re-synthesised on resume.`)) return;
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/regenerate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      toast(`Segment ${segId} invalidated (chunk ${data.chunk_id || "—"}) — resume to re-synthesise`);
+      await loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } catch (err) {
+      console.error("Regenerate failed:", err);
+      toast(`Regenerate failed: ${err.message}`, "error");
+    }
+  }
+
+  async function approveAlignment(segId) {
+    if (!activeJobId) return;
+    const reason = prompt("Approval note for the manifest audit record (optional):", "Audited in Studio player — pronunciation acceptable");
+    if (reason === null) return;
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}/segments/${encodeURIComponent(segId)}/override`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason || "Audited in Studio player" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      toast(`Alignment override recorded for ${segId}`);
+      await loadJobSegments(activeJobId);
+      pollJobStatus(activeJobId);
+    } catch (err) {
+      console.error("Override failed:", err);
+      toast(`Override failed: ${err.message}`, "error");
+    }
+  }
+
+  /* The stop-at-end listener for the last Play Segment, so pressing play on
+     another row never leaves two listeners fighting over the pause point. */
+  let segmentPlayStopHandler = null;
+
+  function availableMediaTrack() {
+    const artifacts = (currentJob && currentJob.artifacts) || {};
+    if (artifacts.final) return ["final", "output/final.mp4"];
+    if (artifacts.mixed) return ["mixed", "mix/mixed.wav"];
+    if (artifacts.source_audio) return ["source", "source/audio.wav"];
+    if (artifacts.audio) return ["source", "source/audio.wav"];
+    return [null, null];
+  }
+
+  /** Isolated dub audio for one segment (fitted mix, else aligned TTS chunk). */
+  function playIsolatedSegmentAudio(seg) {
+    if (!activeJobId) return;
+    // Keep the colon literal: the server matches `startswith("segment:")` on the
+    // raw path, so encoding it to %3A would 404.
+    const url = `/media/${encodeURIComponent(activeJobId)}/segment:${encodeURIComponent(seg.id)}`;
+    try {
+      const audio = new Audio(url);
+      audio.play()
+        .then(() => toast(`Playing ${seg.id} dub audio`))
+        .catch(() => toast(`No playable audio for ${seg.id} yet — run TTS first`, "error"));
+    } catch (err) {
+      toast(`No playable audio for ${seg.id} yet — run TTS first`, "error");
+    }
+  }
+
+  function seekToSegment(segId) {
+    const seg = currentSegments.find((s) => s.id === segId);
+    const video = $("studio-video");
+    if (!seg || !video) return;
+    const panel = $("panel-player");
+    if (panel) panel.hidden = false;
+
+    const startS = (Number(seg.start_ms) || 0) / 1000;
+    const stopS = (Number(seg.end_ms) || 0) / 1000;
+
+    if (segmentPlayStopHandler) {
+      video.removeEventListener("timeupdate", segmentPlayStopHandler);
+      segmentPlayStopHandler = null;
+    }
+
+    const playWindow = () => {
+      const begin = () => {
+        try {
+          video.currentTime = startS;
+        } catch (err) {
+          toast(`Could not seek to ${seg.id}`, "error");
+          return;
         }
+        const stopAtEnd = () => {
+          if (video.currentTime >= stopS - 0.05) {
+            video.pause();
+            video.removeEventListener("timeupdate", stopAtEnd);
+            if (segmentPlayStopHandler === stopAtEnd) segmentPlayStopHandler = null;
+          }
+        };
+        segmentPlayStopHandler = stopAtEnd;
+        video.addEventListener("timeupdate", stopAtEnd);
+        video.play()
+          .then(() => {
+            if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          })
+          .catch(() => toast(`Could not play ${seg.id} — the preview media is not ready`, "error"));
       };
-      segmentPlayStopHandler = stopAtEnd;
-      video.addEventListener("timeupdate", stopAtEnd);
-      video.play()
-        .then(() => {
-          if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        })
-        .catch(() => toast(`Could not play ${seg.id} — the preview media is not ready`, "error"));
+
+      // Metadata may not be there yet (src was just set): seeking before it
+      // loads is silently ignored, which is why play appeared to do nothing.
+      if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) {
+        begin();
+      } else {
+        const onMeta = () => {
+          video.removeEventListener("loadedmetadata", onMeta);
+          begin();
+        };
+        video.addEventListener("loadedmetadata", onMeta);
+        const onErr = () => {
+          video.removeEventListener("loadedmetadata", onMeta);
+          playIsolatedSegmentAudio(seg);
+        };
+        video.addEventListener("error", onErr, { once: true });
+      }
     };
 
-    // Metadata may not be there yet (src was just set): seeking before it
-    // loads is silently ignored, which is why play appeared to do nothing.
-    if (video.readyState >= 1 && isFinite(video.duration) && video.duration > 0) {
-      begin();
-    } else {
-      const onMeta = () => {
-        video.removeEventListener("loadedmetadata", onMeta);
-        begin();
-      };
-      video.addEventListener("loadedmetadata", onMeta);
-      const onErr = () => {
-        video.removeEventListener("loadedmetadata", onMeta);
+    const hasSrc = Boolean(video.getAttribute("src") || video.currentSrc);
+    if (!hasSrc) {
+      const [trackKey, displayName] = availableMediaTrack();
+      if (!trackKey) {
         playIsolatedSegmentAudio(seg);
-      };
-      video.addEventListener("error", onErr, { once: true });
+        return;
+      }
+      loadMediaTrack(trackKey, displayName);
     }
-  };
+    playWindow();
+  }
 
-  const hasSrc = Boolean(video.getAttribute("src") || video.currentSrc);
-  if (!hasSrc) {
-    const [trackKey, displayName] = availableMediaTrack();
-    if (!trackKey) {
-      playIsolatedSegmentAudio(seg);
+  function resetJobView() {
+    if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    disarmConfirm();
+    stopDownloadIndicator();
+    activeJobId = null;
+    currentJob = null;
+    currentSegments = [];
+    activeJobFailedSegmentIds = [];
+    const video = $("studio-video");
+    if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+    ["panel-player", "panel-timeline", "panel-segments"].forEach((id) => { $(id).hidden = true; });
+    $("job-alert-slot").innerHTML = "";
+    renderStepperPlaceholder();
+  }
+
+  async function deleteJob(jobId, confirmation) {
+    // Defence in depth. The UI gate is the type-to-confirm panel, but this
+    // function is the single funnel for deletion, so it refuses to run at all
+    // unless the caller supplies the exact job id it is about to destroy.
+    // A mistyped or empty string is refused here, whatever the caller believed.
+    if (!deleteConfirmMatches(confirmation, jobId)) {
+      console.error("deleteJob refused: confirmation does not exactly match the job id", {
+        jobId, confirmation,
+      });
+      toast("Delete refused — the typed job name did not match exactly", "error");
       return;
     }
-    loadMediaTrack(trackKey, displayName);
-  }
-  playWindow();
-}
 
-function resetJobView() {
-  if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  disarmConfirm();
-  stopDownloadIndicator();
-  activeJobId = null;
-  currentJob = null;
-  currentSegments = [];
-  activeJobFailedSegmentIds = [];
-  const video = $("studio-video");
-  if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
-  ["panel-player", "panel-timeline", "panel-segments"].forEach((id) => { $(id).hidden = true; });
-  $("job-alert-slot").innerHTML = "";
-  renderStepperPlaceholder();
-}
+    if (activeJobId === jobId) resetJobView();
 
-async function deleteJob(jobId, confirmation) {
-  // Defence in depth. The UI gate is the type-to-confirm panel, but this
-  // function is the single funnel for deletion, so it refuses to run at all
-  // unless the caller supplies the exact job id it is about to destroy.
-  // A mistyped or empty string is refused here, whatever the caller believed.
-  if (!deleteConfirmMatches(confirmation, jobId)) {
-    console.error("deleteJob refused: confirmation does not exactly match the job id", {
-      jobId, confirmation,
-    });
-    toast("Delete refused — the typed job name did not match exactly", "error");
-    return;
-  }
-
-  if (activeJobId === jobId) resetJobView();
-
-  try {
-    // The confirmation is sent on the wire as well as checked in this function.
-    // The UI gate is for the human; the parameter is for the endpoint, which
-    // cannot tell a deliberate delete from a mis-aimed one.
-    const url = deleteUrl(jobId, confirmation);
-    let res = await fetch(url, { method: "DELETE" });
-    if (!res.ok && [404, 405].includes(res.status)) {
-      // Legacy POST alias. The confirmation is re-encoded for that path rather
-      // than appended to `url`: the first "?" already started the query, so
-      // stringing "/delete" onto the end would land inside the confirmation
-      // value and corrupt it.
-      res = await fetch(deleteUrl(jobId, confirmation, "delete"), { method: "POST" });
-    }
-    if (!res.ok) {
+    try {
+      // The confirmation is sent on the wire as well as checked in this function.
+      // The UI gate is for the human; the parameter is for the endpoint, which
+      // cannot tell a deliberate delete from a mis-aimed one.
+      const url = deleteUrl(jobId, confirmation);
+      let res = await fetch(url, { method: "DELETE" });
+      if (!res.ok && [404, 405].includes(res.status)) {
+        // Legacy POST alias. The confirmation is re-encoded for that path rather
+        // than appended to `url`: the first "?" already started the query, so
+        // stringing "/delete" onto the end would land inside the confirmation
+        // value and corrupt it.
+        res = await fetch(deleteUrl(jobId, confirmation, "delete"), { method: "POST" });
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
+      }
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
+      const n = data.details && Array.isArray(data.details.deleted_files) ? data.details.deleted_files.length : 0;
+      toast(`Deleted ${jobId}${n ? ` (${n} files removed)` : ""}`);
+      setView("dashboard");
+      await loadJobList();
+    } catch (err) {
+      console.error("Delete failed:", err);
+      toast(`Delete failed: ${err.message}`, "error");
     }
-    const data = await res.json().catch(() => ({}));
-    const n = data.details && Array.isArray(data.details.deleted_files) ? data.details.deleted_files.length : 0;
-    toast(`Deleted ${jobId}${n ? ` (${n} files removed)` : ""}`);
-    setView("dashboard");
-    await loadJobList();
-  } catch (err) {
-    console.error("Delete failed:", err);
-    toast(`Delete failed: ${err.message}`, "error");
   }
-}
 
 

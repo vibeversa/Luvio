@@ -259,6 +259,9 @@ class StudioApplication:
             except Exception as exc:
                 logger.debug("Error in event listener: %s", exc)
 
+    _VIDEO_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi"})
+    _AUDIO_EXTENSIONS: frozenset[str] = frozenset({".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wma"})
+
     def resolve_media_artifact(self, job_id: str, artifact_key: str, base_dir: Path | None = None) -> Path:
         """Resolve a media artifact key or path safely within job_dir, preventing path traversal."""
         job_dir = self.get_job_dir(job_id, base_dir)
@@ -270,6 +273,16 @@ class StudioApplication:
         # 1. Canonical shortcuts
         rel_path: str | None = None
         key_clean = artifact_key.strip("/")
+        if key_clean == "source_video":
+            input_path = getattr(manifest, "input_path", "") or ""
+            if not input_path:
+                raise FileNotFoundError(f"Source media not recorded for job {job_id}")
+            target = Path(input_path).resolve()
+            if target.suffix.lower() not in (self._VIDEO_EXTENSIONS | self._AUDIO_EXTENSIONS):
+                raise PermissionError(f"Access denied: unsupported source media type: {target.suffix}")
+            if not target.is_file():
+                raise FileNotFoundError(f"Source media not found: {target.name}")
+            return target
         if key_clean in ("final", "rendered", "video"):
             rel_path = manifest.artifacts.get("final", "output/final.mp4")
         elif key_clean in ("source", "audio"):
@@ -411,6 +424,18 @@ class StudioApplication:
                 }
             )
 
+        input_path_str = str(getattr(manifest, "input_path", "") or "")
+        input_path_obj = Path(input_path_str) if input_path_str else None
+        input_ext = input_path_obj.suffix.lower() if input_path_obj else ""
+        has_source_file = bool(
+            input_path_obj
+            and input_ext in (self._VIDEO_EXTENSIONS | self._AUDIO_EXTENSIONS)
+            and input_path_obj.is_file()
+            and input_path_obj.stat().st_size > 0
+        )
+        source_is_video = input_ext in self._VIDEO_EXTENSIONS
+        has_source_video = has_source_file and source_is_video
+
         rec_params = manifest_params(manifest)
         pipeline_mode = str(rec_params.get("pipeline_mode") or "regular").strip().lower()
         return {
@@ -427,6 +452,10 @@ class StudioApplication:
             "failure": manifest.failure,
             "input_path": manifest.input_path,
             "output_path": getattr(manifest, "output_path", ""),
+            "has_source_media": has_source_file,
+            "has_source_video": has_source_video,
+            "source_is_video": source_is_video,
+            "source_media_name": input_path_obj.name if (input_path_obj and input_path_str) else "",
             "source_language": manifest.source_language,
             "target_language": manifest.target_language,
             "source_duration_ms": manifest.source_duration_ms,

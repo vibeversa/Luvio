@@ -1499,6 +1499,19 @@ code { font-family: var(--mono); }
    dark page, so the control surface is skinned here to match the design system. */
 .player-wrap { position: relative; border-radius: var(--radius); overflow: hidden; background: #000; }
 .player-wrap video { display: block; width: 100%; max-height: 420px; background: #000; cursor: pointer; }
+.player-wrap.is-audio-only {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.player-wrap.is-audio-only video {
+  display: none;
+}
+.player-wrap.is-audio-only .player-controls {
+  border-top: 0;
+}
+.player-wrap.is-audio-only .pc-full {
+  display: none;
+}
 
 .player-controls {
   display: flex;
