@@ -398,8 +398,45 @@ function setLive(mode) {
   $("system-state").textContent = mode === "offline" ? "unreachable" : "ready";
 }
 
+/* ------------------------------------------------------------- theme ----- */
+const THEME_STORAGE_KEY = "luvio-theme";
+
+function currentTheme() {
+  const attr = document.documentElement && document.documentElement.dataset.theme;
+  if (attr === "light" || attr === "dark") return attr;
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch (e) {}
+  return "dark";
+}
+
+function applyTheme(theme, persist = true) {
+  const next = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (e) {}
+  }
+  const btn = $("btn-theme-toggle");
+  if (btn) {
+    const isLight = next === "light";
+    const label = isLight ? "Switch to dark theme" : "Switch to light theme";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-pressed", String(isLight));
+  }
+  if (typeof waveformInstance !== "undefined" && waveformInstance && typeof waveformInstance.render === "function") {
+    waveformInstance.render();
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === "light" ? "dark" : "light", true);
+}
+
 /* -------------------------------------------------------------- boot ----- */
 document.addEventListener("DOMContentLoaded", () => {
+  applyTheme(currentTheme(), false);
   buildLanguageSelects();
   buildVoicePills();
   bindEvents();
@@ -733,6 +770,8 @@ function bindEvents() {
     });
   });
   $("btn-back").addEventListener("click", () => setView("dashboard"));
+  const themeBtn = $("btn-theme-toggle");
+  if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
   $("btn-refresh-jobs").addEventListener("click", (e) => {
     const btn = e.currentTarget;
     btn.classList.add("is-spinning");
@@ -1677,13 +1716,15 @@ function jobStatusLine(job) {
   return `<span class="s-muted">Not started</span>`;
 }
 
-/** A real frame from the rendered artifact when one exists, else a film tile. */
+/** A real frame from the input video when available (or rendered fallback), else a film tile. */
 function renderThumb(job) {
+  const hasSourceVideo = Boolean(job.has_source_video);
   const hasFinal = Boolean(job.artifacts && job.artifacts.final);
-  if (!hasFinal) {
+  const artifactKey = hasSourceVideo ? "source_video" : hasFinal ? "final" : null;
+  if (!artifactKey) {
     return `<div class="job-thumb">${icon(ICONS.film)}</div>`;
   }
-  const src = `/media/${encodeURIComponent(job.job_id)}/final#t=0.1`;
+  const src = `/media/${encodeURIComponent(job.job_id)}/${artifactKey}#t=0.1`;
   const video = `<video muted playsinline preload="metadata" data-src="${src}" aria-hidden="true"></video>`;
   const glyph = `<span class="play-glyph">${icon(ICONS.film)}</span>`;
   return `<div class="job-thumb is-live">${glyph}${video}</div>`;

@@ -202,7 +202,8 @@ class StudioWaveform {
     }
 
     // Baseline center rule
-    this.ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+    const isLight = document.documentElement && document.documentElement.dataset.theme === "light";
+    this.ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.06)";
     this.ctx.lineWidth = 1;
     this.ctx.beginPath();
     this.ctx.moveTo(0, centerY);
