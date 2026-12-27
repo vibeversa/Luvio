@@ -325,16 +325,21 @@ function linkifySegmentErrorText(rawText) {
 /** Which stages are done / current / failed for a given job. */
 function stageProgress(job) {
   const done = new Set((job && job.completed_stages) || []);
+  const skipped = new Set((job && job.skipped_stages) || []);
   const failedStage = job && job.failed_stage;
   const state = jobState(job);
-  const currentId = STAGE_IDS.find((id) => !done.has(id)) || null;
+  const activeIds = STAGE_IDS.filter((id) => !skipped.has(id));
+  const currentId = activeIds.find((id) => !done.has(id)) || null;
+  const doneCount = activeIds.filter((id) => done.has(id)).length;
+  const total = activeIds.length || STAGE_IDS.length;
   return {
     done,
+    skipped,
     failedStage,
     currentId,
     state,
-    doneCount: STAGE_IDS.filter((id) => done.has(id)).length,
-    percent: Math.round((STAGE_IDS.filter((id) => done.has(id)).length / STAGE_IDS.length) * 100),
+    doneCount,
+    percent: Math.round((doneCount / total) * 100),
   };
 }
 
@@ -928,12 +933,14 @@ function applySettingsToJobForm() {
   $("dialogue-db").value = media.dialogue_db;
   $("mute-speech").checked = !!media.mute_speech;
   selectVoice(d.default_voice || "fa-narrator-01");
+  syncJobFormForPipelineMode();
 }
 
 /* -------------------------------------------------------------- new job --- */
 function openModal() {
   $("new-job-modal").hidden = false;
   $("new-job-error").hidden = true;
+  syncJobFormForPipelineMode();
   if (isDownloading && $("btn-start-job")) {
     $("btn-start-job").disabled = true;
   }
@@ -1288,7 +1295,11 @@ async function submitRerun(e) {
 async function inspectMedia(filePath) {
   const slot = $("inspect-slot");
   try {
-    const res = await fetch(`/api/inspect?path=${encodeURIComponent(filePath)}`);
+    const modeEl = $("pipeline-mode-select");
+    const mode = modeEl ? modeEl.value : "regular";
+    const res = await fetch(
+      `/api/inspect?path=${encodeURIComponent(filePath)}&pipeline_mode=${encodeURIComponent(mode)}`
+    );
     if (!res.ok) { slot.hidden = true; return; }
     const data = await res.json();
     $("inspect-duration").textContent = `${data.duration_seconds}s`;
@@ -1360,6 +1371,7 @@ function renderStepDots(job) {
     let cls = "";
     if (p.failedStage === id) cls = "is-failed";
     else if (p.done.has(id)) cls = "is-done";
+    else if (p.skipped && p.skipped.has(id)) cls = "is-skipped";
     else if (p.state === "running" && id === p.currentId) cls = "is-current";
     return `<span class="sd ${cls}"></span>`;
   }).join("")}</div>`;
@@ -2156,22 +2168,30 @@ function renderStepper(job, p) {
   wrap.innerHTML = PIPELINE_STAGES.map((stage, i) => {
     let cls = "";
     let inner = `<span>${i + 1}</span>`;
+    let sub = "";
+    let title = `${stage.name} — ${stage.desc}`;
     if (p.failedStage === stage.id) {
       cls = "is-failed";
       inner = icon(ICONS.alert);
+      sub = `<div class="pstep-sub">failed</div>`;
     } else if (p.done.has(stage.id)) {
       cls = "is-done";
       inner = icon(ICONS.checkCircle);
+    } else if (p.skipped && p.skipped.has(stage.id)) {
+      cls = "is-skipped";
+      inner = `<span>—</span>`;
+      sub = `<div class="pstep-sub">skipped</div>`;
+      title = `${stage.name} — skipped in ${job.pipeline_mode || "live_translate"} mode`;
     } else if (state === "running" && stage.id === p.currentId) {
       cls = "is-current";
       inner = "";
     }
     const label = stage.short;
     return `
-      <div class="pstep ${cls}" title="${escapeHtml(stage.name)} — ${escapeHtml(stage.desc)}">
+      <div class="pstep ${cls}" title="${escapeHtml(title)}">
         <div class="pstep-marker"><div class="pstep-dot">${inner}</div></div>
         <div class="pstep-label">${escapeHtml(label)}</div>
-        ${p.failedStage === stage.id ? `<div class="pstep-sub">failed</div>` : ""}
+        ${sub}
       </div>`;
   }).join("");
 
@@ -2180,16 +2200,24 @@ function renderStepper(job, p) {
   fill.className = `progress-fill${state === "failed" ? " is-failed" : state === "completed" ? " is-done" : ""}`;
 
   const summary = $("pipeline-summary");
+  const mode = (job.pipeline_mode || (job.mode_meta && job.mode_meta.pipeline_mode) || "regular").toLowerCase();
+  const modeLabel =
+    mode === "live_translate"
+      ? "Live Translate"
+      : mode === "live_segmented"
+        ? "Live Segmented"
+        : "";
+  const modeBadge = modeLabel ? `<span class="badge badge-muted">${escapeHtml(modeLabel)}</span> ` : "";
   if (state === "completed") {
-    summary.innerHTML = `<span class="badge badge-completed">Completed</span>`;
+    summary.innerHTML = `${modeBadge}<span class="badge badge-completed">Completed</span>`;
   } else if (state === "failed") {
-    summary.innerHTML = `<span class="badge badge-failed">Failed</span>`;
+    summary.innerHTML = `${modeBadge}<span class="badge badge-failed">Failed</span>`;
   } else if (state === "paused") {
-    summary.innerHTML = `<span class="badge badge-warning">Paused</span>`;
+    summary.innerHTML = `${modeBadge}<span class="badge badge-warning">Paused</span>`;
   } else if (state === "stopped") {
-    summary.innerHTML = `<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
+    summary.innerHTML = `${modeBadge}<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
   } else {
-    summary.innerHTML = `<span class="badge badge-running">${p.percent}%</span>`;
+    summary.innerHTML = `${modeBadge}<span class="badge badge-running">${p.percent}%</span>`;
   }
 }
 

@@ -656,3 +656,29 @@ class TestStudioServerSourceUrl:
         with urllib.request.urlopen(f"{base_url}/media/{encoded}/final") as resp:
             assert resp.status == 200
             assert resp.read() == b"mp4bytes"
+
+
+def test_run_studio_server_port_in_use_clean_exit(tmp_path, capsys):
+    """run_studio_server prints a clear message and cleans up on EADDRINUSE."""
+    import errno
+
+    from app.studio.server import run_studio_server
+
+    app = StudioApplication(base_dir=tmp_path)
+    blocker = create_server(app, host="127.0.0.1", port=0)
+    port = blocker.server_address[1]
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            run_studio_server(port=port, base_dir=tmp_path, open_browser=False)
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert f"Port {port} is already in use" in err
+        assert "--port" in err
+    finally:
+        blocker.server_close()
+        app.close()
+
+    with patch("app.studio.server.create_server", side_effect=OSError(errno.EACCES, "denied")):
+        with pytest.raises(OSError) as exc_info:
+            run_studio_server(port=port, base_dir=tmp_path, open_browser=False)
+        assert exc_info.value.errno == errno.EACCES

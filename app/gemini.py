@@ -8,11 +8,13 @@ import re
 import struct
 import sys
 import time
+import uuid
 import wave
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
 from app.errors import (
     AuthenticationError,
@@ -73,6 +75,25 @@ OUTPUT_SAMPLE_RATE = 24000
 SAMPLE_WIDTH_BYTES = 2
 MAX_CHUNK_SECONDS = 480.0  # <= 8 minutes per Live API session
 DEFAULT_DRIFT_WARN_RATIO = 0.10
+CLEANUP_WARN_TIMEOUT_S = 10.0
+
+_VALID_CANCEL_ORIGINS = (
+    "receiver_protocol_terminated",
+    "peer_error",
+    "peer_cancelled",
+    "drain_timeout",
+    "external_cancelled",
+)
+_VALID_ACTIVE_DISPOSITIONS = ("cancel", "await_naturally")
+_EOS_SKIP_ORIGINS = frozenset(
+    {
+        "receiver_protocol_terminated",
+        "external_cancelled",
+        "peer_error",
+        "peer_cancelled",
+    }
+)
+_CLEANUP_CANCELLED_SUMMARY = "[cleanup_cancelled] pcm_chunks.aclose() raised CancelledError"
 
 
 @dataclass(frozen=True)
@@ -231,6 +252,7 @@ class GeminiTranslator:
         model_override: str | None = None,
         diagnostics_out: dict[str, Any] | None = None,
         expected_input_chunks: int | None = None,
+        expected_input_bytes: int | None = None,
     ) -> TranslationStats:
         """Translate audio stream and write output to sink.
 
@@ -275,38 +297,52 @@ class GeminiTranslator:
                     "voice_name": self.voice_name,
                     "system_instruction": self.system_instruction,
                     # Session lifecycle
+                    "session_state": "connecting",
+                    "session_termination_reason": None,
                     "session_setup_started_ms": _rel_ms(),
                     "session_setup_completed_ms": None,
                     "sender_task_completed_ms": None,
                     "receiver_task_completed_ms": None,
                     "session_closed_ms": None,
+                    "cleanup_stuck_child": False,
                     "cancellation_events": diag_cancellations,
                     "timeout_events": diag_timeouts,
+                    # Completion (frozen at shutdown)
+                    "input_send_complete": False,
+                    "input_stream_finalized": False,
+                    "saw_valid_turn_complete": False,
+                    "translation_output_complete": False,
+                    "translation_output_unknown": False,
+                    "translation_incomplete": False,
                     # Sender diagnostics
                     "expected_input_chunks": expected_input_chunks,
+                    "expected_input_bytes": expected_input_bytes,
                     "chunks_attempted": 0,
                     "chunks_sent_ok": 0,
                     "input_bytes_attempted": 0,
                     "input_bytes_sent_ok": 0,
+                    "unsent_input_chunks": None,
+                    "unsent_input_bytes": None,
                     "first_send_attempt_ms": None,
                     "first_source_audio_sent_ms": None,
                     "sender_completed_ms": None,
                     "sender_end_reason": None,
                     "sender_cancelled_ms": None,
-                    "sender_cancel_reason": None,
+                    "sender_cancel_origin": None,
                     "sender_error": None,
                     # audio_stream_end diagnostics
                     "audio_stream_end_attempted_ms": None,
                     "audio_stream_end_sent_ms": None,
                     "audio_stream_end_status": "not_attempted",
+                    "audio_stream_end_cancel_origin": None,
                     "audio_stream_end_error": None,
+                    "aclose_cancelled": False,
                     # Receiver diagnostics
                     "first_server_message_ms": None,
                     "first_input_transcript_ms": None,
                     "first_output_transcript_ms": None,
                     "first_output_audio_received_ms": None,
                     "first_nonzero_output_audio_received_ms": None,
-                    "first_output_audio_played_ms": None,
                     "total_output_chunks": 0,
                     "total_output_bytes": 0,
                     "silent_chunk_count": 0,
@@ -315,6 +351,15 @@ class GeminiTranslator:
                     "receiver_finished_ms": None,
                     "receiver_end_reason": None,
                     "receiver_error": None,
+                    "receiver_cancel_origin": None,
+                    # Cancellation, errors & warnings
+                    "ext_cancel_count_seen": 0,
+                    "ext_cancel_batch_id": 0,
+                    "cancel_requests_issued_by_role": {"sender": 0, "receiver": 0},
+                    "sender_body_error_summary": None,
+                    "primary_error_summary": None,
+                    "secondary_errors": [],
+                    "quality_warnings": [],
                     # Detailed events (preserved for V6 compatibility)
                     "chunks": diag_chunks,
                     "transcript_events": diag_transcripts,
@@ -322,17 +367,114 @@ class GeminiTranslator:
                 }
             )
 
+        # V7.3 parent-owned lifecycle events & state bookkeeping
+        input_send_done = asyncio.Event()
+        audio_stream_end_done = asyncio.Event()
+        sender_task_done = asyncio.Event()
+
         send_error: BaseException | None = None
-        sender_cancel_reason: str | None = None
-        receiver_cancel_reason: str | None = None
+        sender_body_error: BaseException | None = None
+        sender_end_reason: str | None = None
+        receiver_end_reason: str | None = None
+        receiver_protocol_terminated = False
+        saw_valid_turn_complete = False
+        aclose_cancelled = False
+        eos_finalized = False
+        audio_stream_end_status = "not_attempted"
+        audio_stream_end_attempted_ms: float | None = None
+        audio_stream_end_sent_ms: float | None = None
+        audio_stream_end_cancel_origin: str | None = None
+        audio_stream_end_error: str | None = None
+        cleanup_stuck_child = False
+        session_state = "connecting"
+        session_termination_reason: str | None = None
+        parent_task = asyncio.current_task()
+        parent_cancelling_seen = parent_task.cancelling() if parent_task is not None else 0
+        ext_cancel: asyncio.CancelledError | None = None
+        ext_cancel_count_seen = 0
+        ext_cancel_batch_id = 0
+        ext_cancel_issued_batch_by_task: dict[asyncio.Task[Any], int] = {}
+        non_external_cancel_issued_tasks: set[asyncio.Task[Any]] = set()
+        cancel_requests_issued_by_role: dict[str, int] = {"sender": 0, "receiver": 0}
+        assigned_cancel_origin: dict[asyncio.Task[Any], str] = {}
+        cancel_origin_by_task: dict[asyncio.Task[Any], str] = {}
+        disposition: dict[asyncio.Task[Any], Literal["cancel", "await_naturally", "already_done"]] = {}
+        inspected_tasks: set[asyncio.Task[Any]] = set()
+        results_errors: dict[str, BaseException] = {}
+        secondary_records: list[tuple[int, int, int, BaseException | None, str]] = []
+        secondary_seq = 0
+        secondary_insert_idx = 0
+        secondary_errors: list[str] = []
+        quality_warnings: list[str] = []
+        completion_frozen = False
+        primary_error: BaseException | None = None
+        sender_task: asyncio.Task[Any] | None = None
+        receiver_task: asyncio.Task[Any] | None = None
+
+        def _append_secondary_diag(
+            *,
+            category: str,
+            text: str,
+            exc: BaseException | None = None,
+            seq_override: int | None = None,
+        ) -> None:
+            nonlocal secondary_seq, secondary_insert_idx
+            rank_map = {"sender": 1, "receiver": 2, "cleanup": 3, "other": 4}
+            rank = rank_map.get(category, 4)
+            if seq_override is None:
+                secondary_seq += 1
+                seq_val = secondary_seq
+            else:
+                seq_val = seq_override
+            secondary_insert_idx += 1
+            secondary_records.append((rank, seq_val, secondary_insert_idx, exc, text))
+
+        def _build_secondary_errors(primary: BaseException | None) -> list[str]:
+            seen_exc_ids: set[int] = {id(primary)} if primary is not None else set()
+            candidates: list[tuple[int, int, int, BaseException | None, str]] = []
+            # Rank 1: sender error
+            s_err = sender_body_error if sender_body_error is not None else results_errors.get("sender")
+            if s_err is not None:
+                candidates.append((1, 0, 0, s_err, _sanitize_error_detail(s_err)))
+            # Rank 2: receiver error
+            r_err = results_errors.get("receiver")
+            if r_err is not None:
+                candidates.append((2, 0, 0, r_err, _sanitize_error_detail(r_err)))
+            # Ranks 3 & 4: cleanup/cancel & remaining diagnostics
+            candidates.extend(secondary_records)
+            surviving: list[tuple[int, int, int, str]] = []
+            for rank, seq_val, ins_idx, exc_obj, fmt_text in candidates:
+                if exc_obj is not None:
+                    eid = id(exc_obj)
+                    if eid in seen_exc_ids:
+                        continue
+                    seen_exc_ids.add(eid)
+                surviving.append((rank, seq_val, ins_idx, fmt_text))
+            surviving.sort(key=lambda item: (item[0], item[1], item[2]))
+            return [item[3] for item in surviving]
 
         try:
             async with client.aio.live.connect(model=active_model, config=config) as session:
                 if diagnostics_out is not None:
                     diagnostics_out["session_setup_completed_ms"] = _rel_ms()
 
+                def _resolve_eos_skip_origin() -> str | None:
+                    if aclose_cancelled:
+                        return cancel_origin_by_task.get(sender_task, "unknown") if sender_task is not None else "unknown"
+                    if receiver_protocol_terminated:
+                        return "receiver_protocol_terminated"
+                    if sender_task is not None:
+                        origin = cancel_origin_by_task.get(sender_task)
+                        if origin in _EOS_SKIP_ORIGINS:
+                            return origin
+                    return None
+
                 async def sender():
-                    nonlocal chunks_sent, input_bytes
+                    nonlocal chunks_sent, input_bytes, sender_body_error, sender_end_reason
+                    nonlocal aclose_cancelled, eos_finalized
+                    nonlocal audio_stream_end_status, audio_stream_end_attempted_ms
+                    nonlocal audio_stream_end_sent_ms, audio_stream_end_cancel_origin
+                    nonlocal audio_stream_end_error
                     _debug("sender: starting")
                     loop = asyncio.get_event_loop()
                     stream_start = loop.time()
@@ -341,38 +483,54 @@ class GeminiTranslator:
                     bytes_attempted_local = 0
                     BYTES_PER_SECOND_16K_MONO_S16 = 32000
                     try:
-                        async for chunk in pcm_chunks:
-                            if cancel_token and hasattr(cancel_token, "check_cancelled"):
-                                cancel_token.check_cancelled()
-                            bytes_for_pacing += len(chunk)
+                        try:
+                            async for chunk in pcm_chunks:
+                                if cancel_token and hasattr(cancel_token, "check_cancelled"):
+                                    cancel_token.check_cancelled()
+                                bytes_for_pacing += len(chunk)
 
-                            target_elapsed = bytes_for_pacing / BYTES_PER_SECOND_16K_MONO_S16
-                            actual_elapsed = loop.time() - stream_start
-                            sleep_for = target_elapsed - actual_elapsed
-                            if sleep_for > 0:
-                                await asyncio.sleep(sleep_for)
+                                target_elapsed = bytes_for_pacing / BYTES_PER_SECOND_16K_MONO_S16
+                                actual_elapsed = loop.time() - stream_start
+                                sleep_for = target_elapsed - actual_elapsed
+                                if sleep_for > 0:
+                                    await asyncio.sleep(sleep_for)
 
-                            chunks_attempted_local += 1
-                            bytes_attempted_local += len(chunk)
+                                chunks_attempted_local += 1
+                                bytes_attempted_local += len(chunk)
+                                if diagnostics_out is not None:
+                                    diagnostics_out["chunks_attempted"] = chunks_attempted_local
+                                    diagnostics_out["input_bytes_attempted"] = bytes_attempted_local
+                                    if diagnostics_out["first_send_attempt_ms"] is None:
+                                        diagnostics_out["first_send_attempt_ms"] = _rel_ms()
+
+                                await session.send_realtime_input(
+                                    audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
+                                )
+
+                                # Increment successful-send counters ONLY after await returns.
+                                chunks_sent += 1
+                                input_bytes += len(chunk)
+                                if diagnostics_out is not None:
+                                    diagnostics_out["chunks_sent_ok"] = chunks_sent
+                                    diagnostics_out["input_bytes_sent_ok"] = input_bytes
+                                    if diagnostics_out["first_source_audio_sent_ms"] is None:
+                                        diagnostics_out["first_source_audio_sent_ms"] = _rel_ms()
+                                    if chunks_sent == 1 or chunks_sent % 50 == 0:
+                                        diag_send_events.append(
+                                            {
+                                                "chunk_index": chunks_sent - 1,
+                                                "sent_at_ms": _rel_ms(),
+                                                "input_timeline_ms": round(input_bytes * 1000.0 / 32000.0, 1),
+                                            }
+                                        )
+                            # Normal loop exhaustion: mark input_send_done BEFORE entering finally/EOS.
+                            input_send_done.set()
+                            sender_end_reason = "completed"
                             if diagnostics_out is not None:
-                                diagnostics_out["chunks_attempted"] = chunks_attempted_local
-                                diagnostics_out["input_bytes_attempted"] = bytes_attempted_local
-                                if diagnostics_out["first_send_attempt_ms"] is None:
-                                    diagnostics_out["first_send_attempt_ms"] = _rel_ms()
-
-                            await session.send_realtime_input(
-                                audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
-                            )
-
-                            # Increment successful-send counters ONLY after await returns.
-                            chunks_sent += 1
-                            input_bytes += len(chunk)
-                            if diagnostics_out is not None:
-                                diagnostics_out["chunks_sent_ok"] = chunks_sent
-                                diagnostics_out["input_bytes_sent_ok"] = input_bytes
-                                if diagnostics_out["first_source_audio_sent_ms"] is None:
-                                    diagnostics_out["first_source_audio_sent_ms"] = _rel_ms()
-                                if chunks_sent == 1 or chunks_sent % 50 == 0:
+                                diagnostics_out["sender_end_reason"] = "completed"
+                                if chunks_sent > 0 and (
+                                    not diag_send_events or diag_send_events[-1]["chunk_index"] != chunks_sent - 1
+                                ):
                                     diag_send_events.append(
                                         {
                                             "chunk_index": chunks_sent - 1,
@@ -380,84 +538,139 @@ class GeminiTranslator:
                                             "input_timeline_ms": round(input_bytes * 1000.0 / 32000.0, 1),
                                         }
                                     )
-                        if diagnostics_out is not None:
-                            diagnostics_out["sender_end_reason"] = "completed"
-                            if chunks_sent > 0 and (
-                                not diag_send_events or diag_send_events[-1]["chunk_index"] != chunks_sent - 1
-                            ):
-                                diag_send_events.append(
-                                    {
-                                        "chunk_index": chunks_sent - 1,
-                                        "sent_at_ms": _rel_ms(),
-                                        "input_timeline_ms": round(input_bytes * 1000.0 / 32000.0, 1),
-                                    }
-                                )
-                        _debug(
-                            f"sender: input exhausted — {chunks_sent}/{chunks_attempted_local} chunks sent ok, "
-                            f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
-                            f"paced send took {loop.time() - stream_start:.2f}s wall-clock"
-                        )
-                    except asyncio.CancelledError:
-                        if diagnostics_out is not None:
-                            diagnostics_out["sender_end_reason"] = "cancelled"
-                            diagnostics_out["sender_cancelled_ms"] = _rel_ms()
-                            diagnostics_out["sender_cancel_reason"] = sender_cancel_reason or "cancelled"
-                        raise
-                    except Exception as e:
-                        if diagnostics_out is not None:
-                            diagnostics_out["sender_end_reason"] = "error"
-                            diagnostics_out["sender_error"] = _sanitize_error_detail(e)
-                        raise
-                    finally:
-                        # If we are cancelled (receiver finished first) the
-                        # FFmpeg async generator behind pcm_chunks would stay
-                        # suspended with the child transport open, and its
-                        # __del__ would fire after the loop closes. Close it
-                        # here, while the loop is still running.
-                        aclose = getattr(pcm_chunks, "aclose", None)
-                        if callable(aclose):
-                            try:
-                                await aclose()
-                            except Exception as e:
-                                _debug(f"sender: pcm_chunks.aclose() failed: {e!r}")
-                        # Signal end-of-audio-stream so the model can flush any
-                        # remaining translated audio and the receiver can end.
-                        # Note: this records SDK call completion, NOT server receipt ack.
-                        if diagnostics_out is not None:
-                            diagnostics_out["audio_stream_end_attempted_ms"] = _rel_ms()
-                            diagnostics_out["audio_stream_end_status"] = "attempted"
-                        try:
-                            await session.send_realtime_input(audio_stream_end=True)
-                            if diagnostics_out is not None:
-                                diagnostics_out["audio_stream_end_sent_ms"] = _rel_ms()
-                                diagnostics_out["audio_stream_end_status"] = "completed"
-                            _debug("sender: send_realtime_input(audio_stream_end=True) completed")
-                        except asyncio.CancelledError as e:
-                            if diagnostics_out is not None:
-                                diagnostics_out["audio_stream_end_status"] = "cancelled"
-                                diagnostics_out["audio_stream_end_error"] = _sanitize_error_detail(e)
+                            _debug(
+                                f"sender: input exhausted — {chunks_sent}/{chunks_attempted_local} chunks sent ok, "
+                                f"{input_bytes} bytes (~{input_bytes / 32000.0:.2f}s of 16kHz mono s16 audio), "
+                                f"paced send took {loop.time() - stream_start:.2f}s wall-clock"
+                            )
+                        except asyncio.CancelledError:
+                            if sender_body_error is None and not input_send_done.is_set():
+                                sender_end_reason = "cancelled"
+                                if diagnostics_out is not None:
+                                    diagnostics_out["sender_end_reason"] = "cancelled"
+                                    diagnostics_out["sender_cancelled_ms"] = _rel_ms()
+                                    diagnostics_out["sender_cancel_origin"] = (
+                                        cancel_origin_by_task.get(sender_task, "unknown")
+                                        if sender_task is not None
+                                        else "unknown"
+                                    )
                             raise
                         except Exception as e:
+                            # Capture sender_body_error BEFORE entering finally/aclose cleanup.
+                            sender_body_error = e
+                            sender_end_reason = "error"
                             if diagnostics_out is not None:
-                                diagnostics_out["audio_stream_end_status"] = "failed"
-                                diagnostics_out["audio_stream_end_error"] = _sanitize_error_detail(e)
-                            _debug(f"sender: audio_stream_end send failed: {e!r}")
+                                sanitized = _sanitize_error_detail(e)
+                                diagnostics_out["sender_end_reason"] = "error"
+                                diagnostics_out["sender_error"] = sanitized
+                                diagnostics_out["sender_body_error_summary"] = sanitized
+                            raise
                         finally:
-                            if diagnostics_out is not None:
-                                diagnostics_out["sender_completed_ms"] = _rel_ms()
+                            # Close pcm_chunks inside the running event loop; ordinary exceptions
+                            # are secondary diagnostics and must not skip EOS. CancelledError during
+                            # aclose() skips EOS and still exits through the shared eos_finalized block.
+                            aclose = getattr(pcm_chunks, "aclose", None)
+                            if callable(aclose):
+                                try:
+                                    await aclose()
+                                except asyncio.CancelledError:
+                                    aclose_cancelled = True
+                                    if diagnostics_out is not None:
+                                        diagnostics_out["aclose_cancelled"] = True
+                                    _append_secondary_diag(
+                                        category="cleanup",
+                                        text=_CLEANUP_CANCELLED_SUMMARY,
+                                        exc=None,
+                                    )
+                                    # Still finalize EOS phase via the shared block without attempting EOS.
+                                    if not eos_finalized:
+                                        try:
+                                            audio_stream_end_status = "not_attempted"
+                                            audio_stream_end_cancel_origin = _resolve_eos_skip_origin()
+                                        finally:
+                                            eos_finalized = True
+                                            if diagnostics_out is not None:
+                                                diagnostics_out["audio_stream_end_status"] = audio_stream_end_status
+                                                diagnostics_out["audio_stream_end_cancel_origin"] = (
+                                                    audio_stream_end_cancel_origin
+                                                )
+                                            audio_stream_end_done.set()
+                                    raise
+                                except Exception as e:
+                                    _append_secondary_diag(
+                                        category="cleanup",
+                                        text=_sanitize_error_detail(e),
+                                        exc=e,
+                                    )
+                                    _debug(f"sender: pcm_chunks.aclose() failed: {e!r}")
+
+                            if not eos_finalized:
+                                try:
+                                    skip_origin = _resolve_eos_skip_origin()
+                                    if skip_origin is not None:
+                                        audio_stream_end_status = "not_attempted"
+                                        audio_stream_end_cancel_origin = skip_origin
+                                    else:
+                                        audio_stream_end_attempted_ms = _rel_ms()
+                                        audio_stream_end_status = "attempted"
+                                        if diagnostics_out is not None:
+                                            diagnostics_out["audio_stream_end_attempted_ms"] = (
+                                                audio_stream_end_attempted_ms
+                                            )
+                                            diagnostics_out["audio_stream_end_status"] = "attempted"
+                                        await session.send_realtime_input(audio_stream_end=True)
+                                        audio_stream_end_sent_ms = _rel_ms()
+                                        audio_stream_end_status = "completed"
+                                        if diagnostics_out is not None:
+                                            diagnostics_out["audio_stream_end_sent_ms"] = audio_stream_end_sent_ms
+                                            diagnostics_out["audio_stream_end_status"] = "completed"
+                                        _debug("sender: send_realtime_input(audio_stream_end=True) completed")
+                                except asyncio.CancelledError as e:
+                                    audio_stream_end_status = "cancelled"
+                                    audio_stream_end_cancel_origin = (
+                                        cancel_origin_by_task.get(sender_task, "unknown")
+                                        if sender_task is not None
+                                        else "unknown"
+                                    )
+                                    audio_stream_end_error = _sanitize_error_detail(e)
+                                    if diagnostics_out is not None:
+                                        diagnostics_out["audio_stream_end_status"] = "cancelled"
+                                        diagnostics_out["audio_stream_end_cancel_origin"] = (
+                                            audio_stream_end_cancel_origin
+                                        )
+                                        diagnostics_out["audio_stream_end_error"] = audio_stream_end_error
+                                    raise
+                                except Exception as e:
+                                    audio_stream_end_status = "failed"
+                                    audio_stream_end_error = _sanitize_error_detail(e)
+                                    if diagnostics_out is not None:
+                                        diagnostics_out["audio_stream_end_status"] = "failed"
+                                        diagnostics_out["audio_stream_end_error"] = audio_stream_end_error
+                                    _append_secondary_diag(
+                                        category="cleanup",
+                                        text=audio_stream_end_error,
+                                        exc=e,
+                                    )
+                                    _debug(f"sender: audio_stream_end send failed: {e!r}")
+                                finally:
+                                    eos_finalized = True
+                                    if diagnostics_out is not None:
+                                        diagnostics_out["audio_stream_end_status"] = audio_stream_end_status
+                                        diagnostics_out["audio_stream_end_cancel_origin"] = (
+                                            audio_stream_end_cancel_origin
+                                        )
+                                        diagnostics_out["audio_stream_end_error"] = audio_stream_end_error
+                                    audio_stream_end_done.set()
+                    finally:
+                        if diagnostics_out is not None:
+                            diagnostics_out["sender_completed_ms"] = _rel_ms()
+                        # Guaranteed strictly AFTER audio_stream_end_done.set().
+                        sender_task_done.set()
 
                 async def receiver():
-                    nonlocal chunks_received, output_bytes
+                    nonlocal chunks_received, output_bytes, receiver_end_reason, saw_valid_turn_complete
                     _debug("receiver: starting")
-                    # Silence-based end detection. Observed behavior: this
-                    # model streams real translated audio for a while, then
-                    # continues streaming indefinitely (steady 1:1 real-time
-                    # rate, no turn_complete) with the output apparently
-                    # silent after the real content ends — confirmed by ear
-                    # (audio audible to ~11s, file kept growing to 178s+).
-                    # Since turn_complete never arrives, detect "done" as a
-                    # sustained run of near-silent PCM after real audio has
-                    # already been received.
+                    # Silence-based end detection (V7.3: gated strictly on sender_task_done).
                     SAMPLE_WIDTH = 2  # s16
                     SILENCE_AMPLITUDE_THRESHOLD = 200  # out of 32767; near-zero noise floor
                     TRAILING_SILENCE_SECONDS = 3.0
@@ -467,6 +680,8 @@ class GeminiTranslator:
                     received_real_audio = False
                     silent_chunk_count = 0
                     silent_duration_ms = 0.0
+                    armed_post_input_silence = False
+                    trailing_silence_hit = False
 
                     def _is_silent(data: bytes) -> bool:
                         # Cheap check: max absolute sample amplitude in this chunk.
@@ -481,17 +696,24 @@ class GeminiTranslator:
                     prev_arrival_ms: float | None = None
                     try:
                         async for response in session.receive():
+                            # Step 1: check external cancel token.
                             if cancel_token and hasattr(cancel_token, "check_cancelled"):
                                 cancel_token.check_cancelled()
+                            # Step 2: arm post-input trailing-silence window once after sender_task_done.
+                            if sender_task_done.is_set() and not armed_post_input_silence:
+                                trailing_silence_bytes = 0
+                                trailing_silence_hit = False
+                                armed_post_input_silence = True
                             if diagnostics_out is not None and diagnostics_out["first_server_message_ms"] is None:
                                 diagnostics_out["first_server_message_ms"] = _rel_ms()
 
+                            # Step 3: skip frame if no server_content.
                             server_content = getattr(response, "server_content", None)
                             if not server_content:
                                 _debug(f"receiver: response with no server_content: {response!r}")
                                 continue
 
-                            # 1. Process input transcription
+                            # Step 4: process input transcription.
                             input_transcription = getattr(server_content, "input_transcription", None)
                             if input_transcription is not None:
                                 text = getattr(input_transcription, "text", None)
@@ -506,7 +728,7 @@ class GeminiTranslator:
                                         )
                                     _debug(f"receiver: [SOURCE TRANSCRIPT] {text!r}")
 
-                            # 2. Process output transcription
+                            # Step 5: process output transcription.
                             output_transcription = getattr(server_content, "output_transcription", None)
                             if output_transcription is not None:
                                 text = getattr(output_transcription, "text", None)
@@ -521,7 +743,7 @@ class GeminiTranslator:
                                         )
                                     _debug(f"receiver: [TRANSLATED TRANSCRIPT] {text!r}")
 
-                            # 3. Process EVERY available model_turn.parts audio payload
+                            # Step 6: process EVERY available model_turn.parts audio payload
                             # BEFORE evaluating terminal flags (V7.1).
                             model_turn = getattr(server_content, "model_turn", None)
                             turn_complete = getattr(server_content, "turn_complete", None)
@@ -551,6 +773,7 @@ class GeminiTranslator:
                                                 received_real_audio = True
                                                 _debug("receiver: first non-silent audio received")
                                             trailing_silence_bytes = 0
+                                            trailing_silence_hit = False
 
                                         if diagnostics_out is not None:
                                             diagnostics_out["total_output_chunks"] = chunks_received
@@ -559,7 +782,6 @@ class GeminiTranslator:
                                             diagnostics_out["silent_duration_ms"] = silent_duration_ms
                                             if diagnostics_out["first_output_audio_received_ms"] is None:
                                                 diagnostics_out["first_output_audio_received_ms"] = now_ms
-                                                diagnostics_out["first_output_audio_played_ms"] = now_ms
                                             if not silent:
                                                 if diagnostics_out["first_nonzero_output_audio_received_ms"] is None:
                                                     diagnostics_out["first_nonzero_output_audio_received_ms"] = now_ms
@@ -607,25 +829,29 @@ class GeminiTranslator:
                                         if received_real_audio and trailing_silence_bytes >= silence_byte_threshold:
                                             trailing_silence_hit = True
 
-                            # 4. Only after processing ALL payload belonging to the current
-                            # message, evaluate terminal/status conditions (V7.1).
+                            # Step 7: evaluate terminal/status conditions AFTER all payloads in
+                            # the current message have been processed (V7.1 + V7.3).
                             if interrupted:
                                 _debug("receiver: server_content.interrupted=True")
                             if turn_complete:
+                                saw_valid_turn_complete = True
+                                receiver_end_reason = "turn_complete"
                                 if diagnostics_out is not None:
                                     diagnostics_out["receiver_end_reason"] = "turn_complete"
                                     diagnostics_out["receiver_finished_ms"] = _rel_ms()
                                 _debug("receiver: server_content.turn_complete=True — model signaled it is done")
                                 return
-                            if trailing_silence_hit:
+                            if trailing_silence_hit and sender_task_done.is_set():
+                                receiver_end_reason = "trailing_silence"
                                 if diagnostics_out is not None:
                                     diagnostics_out["receiver_end_reason"] = "trailing_silence"
                                     diagnostics_out["receiver_finished_ms"] = _rel_ms()
                                 _debug(
                                     f"receiver: {TRAILING_SILENCE_SECONDS:.1f}s of trailing silence "
-                                    f"detected after real audio — treating as end of output"
+                                    f"detected after sender completion — treating as end of output"
                                 )
                                 return
+                        receiver_end_reason = "stream_ended"
                         if diagnostics_out is not None:
                             diagnostics_out["receiver_end_reason"] = "stream_ended"
                             diagnostics_out["receiver_finished_ms"] = _rel_ms()
@@ -634,139 +860,445 @@ class GeminiTranslator:
                             f"{chunks_received} chunks, {output_bytes} bytes total"
                         )
                     except asyncio.CancelledError:
+                        if receiver_end_reason is None:
+                            receiver_end_reason = "cancelled"
                         if diagnostics_out is not None:
                             if diagnostics_out["receiver_end_reason"] is None:
-                                diagnostics_out["receiver_end_reason"] = "cancelled"
+                                diagnostics_out["receiver_end_reason"] = receiver_end_reason
                             if diagnostics_out["receiver_finished_ms"] is None:
                                 diagnostics_out["receiver_finished_ms"] = _rel_ms()
-                            diag_cancellations.append(
-                                {
-                                    "task": "receiver",
-                                    "at_ms": _rel_ms(),
-                                    "reason": receiver_cancel_reason or "cancelled",
-                                }
-                            )
                         raise
                     except Exception as e:
+                        receiver_end_reason = "error"
                         if diagnostics_out is not None:
                             diagnostics_out["receiver_end_reason"] = "error"
                             diagnostics_out["receiver_error"] = _sanitize_error_detail(e)
                             diagnostics_out["receiver_finished_ms"] = _rel_ms()
                         raise
 
-                sender_task = asyncio.create_task(sender())
-                receiver_task = asyncio.create_task(receiver())
+                def _record_cancelled_origin(role: str, origin: str) -> None:
+                    if role == "sender":
+                        if diagnostics_out is not None:
+                            diagnostics_out["sender_cancel_origin"] = origin
+                    else:
+                        if diagnostics_out is not None:
+                            diagnostics_out["receiver_cancel_origin"] = origin
+                    if diagnostics_out is not None:
+                        diag_cancellations.append(
+                            {"task": role, "at_ms": _rel_ms(), "reason": origin}
+                        )
 
-                # Wait for whichever finishes first. sender() normally finishes
-                # first (it stops once all PCM chunks are sent + flushed);
-                # receiver() has no natural end signal from the server, so it
-                # must be bounded by a timeout once sending is done — it will
-                # never finish "on its own" for a short-input request/response
-                # style exchange like this one.
-                done, pending = await asyncio.wait(
-                    {sender_task, receiver_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-
-                for task in done:
+                def _collect_task_result(task: asyncio.Task[Any], role: str) -> None:
+                    if not task.done() or task in inspected_tasks:
+                        return
+                    inspected_tasks.add(task)
+                    if task.cancelled():
+                        _record_cancelled_origin(role, cancel_origin_by_task.get(task, "unknown"))
+                        return
                     exc = task.exception()
                     if exc is not None:
-                        send_error = exc
+                        results_errors[role] = exc
 
-                if sender_task in done and send_error is None:
-                    if diagnostics_out is not None:
-                        diagnostics_out["sender_task_completed_ms"] = _rel_ms()
-                    # Primary end-of-output signal is now silence detection
-                    # inside receiver() (see above) — confirmed via testing
-                    # that this model streams real audio briefly then
-                    # continues emitting silence indefinitely at real-time
-                    # pace with no turn_complete. This timeout is now just a
-                    # safety net in case silence detection somehow misses.
-                    if receiver_task in pending:
-                        input_seconds = input_bytes / 32000.0  # 16kHz mono s16
-                        drain_timeout = max(30.0, input_seconds * 2.0 + 15.0)
-                        _debug(
-                            f"orchestrator: sender done ({input_seconds:.2f}s of input sent), "
-                            f"waiting up to {drain_timeout:.1f}s (safety net; silence detection "
-                            f"should end the receiver sooner in the normal case)"
+                def _request_child_cancel(
+                    child: asyncio.Task[Any],
+                    role: str,
+                    origin: str,
+                    *,
+                    batch_id: int | None = None,
+                ) -> bool:
+                    if child.done():
+                        disposition[child] = "already_done"
+                        # Do NOT overwrite historical cancel_origin_by_task or call .cancel().
+                        return False
+                    if disposition.get(child) != "cancel":
+                        raise RuntimeError(
+                            f"V7.3 invariant violation: _request_child_cancel called for {role} "
+                            f"with disposition={disposition.get(child)!r}"
                         )
-                        try:
-                            await asyncio.wait_for(receiver_task, timeout=drain_timeout)
-                        except TimeoutError:
-                            timeout_at_ms = _rel_ms()
-                            receiver_cancel_reason = "drain_timeout"
-                            if diagnostics_out is not None:
-                                diagnostics_out["receiver_end_reason"] = "drain_timeout"
-                                diagnostics_out["receiver_finished_ms"] = timeout_at_ms
-                                diag_timeouts.append(
-                                    {
-                                        "kind": "drain_timeout",
-                                        "at_ms": timeout_at_ms,
-                                        "timeout_seconds": round(drain_timeout, 2),
-                                    }
+                    if origin not in _VALID_CANCEL_ORIGINS:
+                        raise RuntimeError(
+                            f"V7.3 invariant violation: invalid cancel origin {origin!r} for {role}"
+                        )
+                    if origin == "external_cancelled":
+                        if batch_id is None:
+                            raise RuntimeError(
+                                f"V7.3 invariant violation: missing batch_id for external cancel on {role}"
+                            )
+                        if ext_cancel_issued_batch_by_task.get(child) == batch_id:
+                            return False  # Idempotent: already issued for this batch
+                        cancel_origin_by_task[child] = "external_cancelled"
+                        ext_cancel_issued_batch_by_task[child] = batch_id
+                    else:
+                        if child in non_external_cancel_issued_tasks:
+                            return False
+                        cancel_origin_by_task[child] = origin
+                        non_external_cancel_issued_tasks.add(child)
+                    child.cancel()
+                    cancel_requests_issued_by_role[role] += 1
+                    return True
+
+                def _record_parent_cancel(ce: asyncio.CancelledError, *, from_parent_except: bool) -> None:
+                    nonlocal parent_cancelling_seen, ext_cancel_count_seen, ext_cancel_batch_id
+                    nonlocal ext_cancel, session_termination_reason, primary_error
+                    cur = parent_task.cancelling() if parent_task is not None else 0
+                    delta = 0
+                    if cur > parent_cancelling_seen:
+                        delta = cur - parent_cancelling_seen
+                        parent_cancelling_seen = cur
+                    elif from_parent_except and ext_cancel is None:
+                        # Observed parent CancelledError fallback count (not counter-confirmed)
+                        delta = 1
+                    if delta > 0:
+                        ext_cancel_count_seen += delta
+                        ext_cancel_batch_id += 1  # Exactly ONE batch ID per newly observed batch
+                    if ext_cancel is None:
+                        ext_cancel = ce
+                    # Confirmed external cancellation overrides any ordinary session_termination_reason.
+                    # Sole exception: locked "early_protocol_termination" must never be overwritten.
+                    if session_termination_reason != "early_protocol_termination":
+                        session_termination_reason = "external_cancelled"
+                    if completion_frozen:
+                        primary_error = ext_cancel
+                        if diagnostics_out is not None:
+                            diagnostics_out["session_termination_reason"] = session_termination_reason
+                            diagnostics_out["primary_error_summary"] = _sanitize_error_detail(primary_error)
+                            diagnostics_out["ext_cancel_count_seen"] = ext_cancel_count_seen
+                            diagnostics_out["ext_cancel_batch_id"] = ext_cancel_batch_id
+                            diagnostics_out["cancel_requests_issued_by_role"] = dict(cancel_requests_issued_by_role)
+
+                def _escalate_all_active_to_external_cancel() -> None:
+                    assert sender_task is not None and receiver_task is not None
+                    for child, role in ((sender_task, "sender"), (receiver_task, "receiver")):
+                        if child.done():
+                            disposition[child] = "already_done"
+                            # Do NOT rewrite historical cancellation origin of an already-completed child
+                        else:
+                            disposition[child] = "cancel"
+                            assigned_cancel_origin[child] = "external_cancelled"
+                            _request_child_cancel(
+                                child,
+                                role,
+                                "external_cancelled",
+                                batch_id=ext_cancel_batch_id,
+                            )
+
+                def _determine_primary_error() -> BaseException | None:
+                    if ext_cancel is not None:
+                        return ext_cancel
+                    if sender_body_error is not None:
+                        return sender_body_error
+                    if "sender" in results_errors:
+                        return results_errors["sender"]
+                    if "receiver" in results_errors:
+                        return results_errors["receiver"]
+                    return None
+
+                def _finalize_completion_metadata() -> None:
+                    nonlocal completion_frozen, primary_error, secondary_errors
+                    nonlocal session_termination_reason, session_state
+                    if completion_frozen:
+                        return
+                    SC = input_send_done.is_set()
+                    SF = audio_stream_end_status == "completed"
+                    TC = saw_valid_turn_complete
+                    OC = SC and SF and TC
+                    OU = SC and not OC
+                    TI = (
+                        not SC
+                        or not SF
+                        or receiver_end_reason in ("drain_timeout", "error", "cancelled")
+                    )
+
+                    unsent_chunks: int | None = None
+                    unsent_bytes: int | None = None
+                    if expected_input_chunks is not None:
+                        unsent_chunks = max(0, expected_input_chunks - chunks_sent)
+                    if expected_input_bytes is not None:
+                        unsent_bytes = max(0, expected_input_bytes - input_bytes)
+
+                    primary_error = _determine_primary_error()
+                    secondary_errors = _build_secondary_errors(primary_error)
+
+                    if session_termination_reason is None:
+                        if SC and audio_stream_end_status == "failed":
+                            session_termination_reason = "stream_finalization_failed"
+                        elif ext_cancel is not None:
+                            session_termination_reason = "external_cancelled"
+                        else:
+                            session_termination_reason = "normal_completed"
+
+                    if receiver_end_reason == "trailing_silence" and not TC:
+                        quality_warnings.append(
+                            "receiver ended on trailing_silence without server turn_complete; "
+                            "output completeness unknown"
+                        )
+                    if receiver_end_reason == "stream_ended" and not TC:
+                        quality_warnings.append(
+                            "receiver stream ended without server turn_complete; output completeness unknown"
+                        )
+                    if audio_stream_end_status == "failed":
+                        quality_warnings.append(
+                            "audio_stream_end failed; input stream not finalized and "
+                            "final utterance flush may be incomplete"
+                        )
+                    if audio_stream_end_status == "cancelled":
+                        origin_label = audio_stream_end_cancel_origin or "unknown"
+                        quality_warnings.append(
+                            f"audio_stream_end cancelled ({origin_label}); input stream not finalized"
+                        )
+                    if receiver_end_reason == "drain_timeout":
+                        quality_warnings.append(
+                            "receiver drain timed out; already-received audio preserved "
+                            "but output completeness unknown"
+                        )
+                    if session_termination_reason == "early_protocol_termination":
+                        n_chunks = unsent_chunks if unsent_chunks is not None else "unknown"
+                        n_bytes = unsent_bytes if unsent_bytes is not None else "unknown"
+                        quality_warnings.append(
+                            f"early protocol termination before all input sent "
+                            f"(unsent_chunks={n_chunks}, unsent_bytes={n_bytes})"
+                        )
+
+                    session_state = "failed" if primary_error is not None else "closed"
+                    completion_frozen = True
+
+                    if diagnostics_out is not None:
+                        diagnostics_out["session_state"] = session_state
+                        diagnostics_out["session_termination_reason"] = session_termination_reason
+                        diagnostics_out["cleanup_stuck_child"] = cleanup_stuck_child
+                        diagnostics_out["input_send_complete"] = SC
+                        diagnostics_out["input_stream_finalized"] = SF
+                        diagnostics_out["saw_valid_turn_complete"] = TC
+                        diagnostics_out["translation_output_complete"] = OC
+                        diagnostics_out["translation_output_unknown"] = OU
+                        diagnostics_out["translation_incomplete"] = TI
+                        diagnostics_out["unsent_input_chunks"] = unsent_chunks
+                        diagnostics_out["unsent_input_bytes"] = unsent_bytes
+                        diagnostics_out["sender_end_reason"] = sender_end_reason
+                        diagnostics_out["receiver_end_reason"] = receiver_end_reason
+                        diagnostics_out["audio_stream_end_status"] = audio_stream_end_status
+                        diagnostics_out["audio_stream_end_cancel_origin"] = audio_stream_end_cancel_origin
+                        diagnostics_out["audio_stream_end_error"] = audio_stream_end_error
+                        diagnostics_out["aclose_cancelled"] = aclose_cancelled
+                        diagnostics_out["ext_cancel_count_seen"] = ext_cancel_count_seen
+                        diagnostics_out["ext_cancel_batch_id"] = ext_cancel_batch_id
+                        diagnostics_out["cancel_requests_issued_by_role"] = dict(cancel_requests_issued_by_role)
+                        diagnostics_out["sender_body_error_summary"] = (
+                            _sanitize_error_detail(sender_body_error) if sender_body_error is not None else None
+                        )
+                        diagnostics_out["primary_error_summary"] = (
+                            _sanitize_error_detail(primary_error) if primary_error is not None else None
+                        )
+                        diagnostics_out["secondary_errors"] = list(secondary_errors)
+                        diagnostics_out["quality_warnings"] = list(quality_warnings)
+
+                def _run_cleanup_validation_and_wait_sync_check() -> None:
+                    assert sender_task is not None and receiver_task is not None
+                    for t, role in ((sender_task, "sender"), (receiver_task, "receiver")):
+                        if t.done():
+                            disposition[t] = "already_done"
+                            continue
+                        if t not in disposition:
+                            raise RuntimeError(f"V7.3 invariant violation: missing disposition for {role} task")
+                        if disposition[t] not in _VALID_ACTIVE_DISPOSITIONS:
+                            raise RuntimeError(
+                                f"V7.3 invariant violation: invalid active disposition "
+                                f"{disposition[t]!r} for {role} task"
+                            )
+                        if disposition[t] == "cancel":
+                            origin = assigned_cancel_origin.get(t)
+                            if origin not in _VALID_CANCEL_ORIGINS:
+                                raise RuntimeError(
+                                    f"V7.3 invariant violation: missing or invalid origin "
+                                    f"{origin!r} for active cancel {role} task"
                                 )
-                            _debug(
-                                f"orchestrator: receiver TIMED OUT after {drain_timeout:.1f}s (safety net "
-                                f"triggered — silence detection did not fire) and was CANCELLED — "
-                                f"{chunks_received} chunks / {output_bytes} bytes delivered"
-                            )
-                            receiver_task.cancel()
-                            try:
-                                await receiver_task
-                            except (asyncio.CancelledError, Exception):
-                                pass
-                    if diagnostics_out is not None:
-                        diagnostics_out["receiver_task_completed_ms"] = _rel_ms()
-                elif receiver_task in done and send_error is None:
-                    if diagnostics_out is not None:
-                        diagnostics_out["receiver_task_completed_ms"] = _rel_ms()
-                    # Receiver finished (e.g. server closed the stream) before
-                    # the sender did — treat that as done too; cancel sender.
-                    if sender_task in pending:
-                        sender_cancel_reason = "receiver_finished_first"
-                        if diagnostics_out is not None:
-                            diag_cancellations.append(
-                                {
-                                    "task": "sender",
-                                    "at_ms": _rel_ms(),
-                                    "reason": sender_cancel_reason,
-                                }
-                            )
-                        sender_task.cancel()
-                        try:
-                            await sender_task
-                        except (asyncio.CancelledError, Exception):
-                            pass
-                    if diagnostics_out is not None:
-                        diagnostics_out["sender_task_completed_ms"] = _rel_ms()
+                        elif disposition[t] == "await_naturally":
+                            if ext_cancel is not None or t in assigned_cancel_origin:
+                                raise RuntimeError(
+                                    f"V7.3 invariant violation: pending cancellation on "
+                                    f"await_naturally {role} task"
+                                )
+
+                session_state = "connected"
+                if diagnostics_out is not None:
+                    diagnostics_out["session_state"] = session_state
+                sender_task = asyncio.create_task(sender())
+                receiver_task = asyncio.create_task(receiver())
+                loop = asyncio.get_event_loop()
+
+                # Section 9: FIRST_COMPLETED coordination (single owner).
+                try:
+                    done, pending = await asyncio.wait(
+                        {sender_task, receiver_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError as ce:
+                    _record_parent_cancel(ce, from_parent_except=True)
+                    for t, role in ((sender_task, "sender"), (receiver_task, "receiver")):
+                        if t.done():
+                            disposition[t] = "already_done"
+                            _collect_task_result(t, role)
+                    _escalate_all_active_to_external_cancel()
                 else:
-                    # One side raised; stop the other.
-                    sender_cancel_reason = "peer_error"
-                    receiver_cancel_reason = "peer_error"
-                    for task in pending:
-                        if diagnostics_out is not None:
-                            diag_cancellations.append(
-                                {
-                                    "task": "sender" if task is sender_task else "receiver",
-                                    "at_ms": _rel_ms(),
-                                    "reason": "peer_error",
-                                }
+                    for t in done:
+                        _collect_task_result(t, "sender" if t is sender_task else "receiver")
+
+                    s_done = sender_task in done
+                    r_done = receiver_task in done
+                    s_err = sender_body_error if sender_body_error is not None else results_errors.get("sender")
+                    r_err = results_errors.get("receiver")
+                    s_cancelled = s_done and sender_task.cancelled() and sender_body_error is None
+                    r_cancelled = r_done and receiver_task.cancelled()
+
+                    if s_done and r_done:
+                        disposition[sender_task] = "already_done"
+                        disposition[receiver_task] = "already_done"
+                        if s_err is not None and r_err is not None:
+                            session_termination_reason = "both_error_sender_primary"
+                        elif s_err is not None:
+                            session_termination_reason = "sender_error"
+                        elif r_err is not None:
+                            session_termination_reason = "receiver_error"
+                        elif s_cancelled or r_cancelled:
+                            if ext_cancel is None:
+                                session_termination_reason = "cancelled"
+                    elif s_done and not r_done:
+                        disposition[sender_task] = "already_done"
+                        if s_err is not None:
+                            disposition[receiver_task] = "cancel"
+                            assigned_cancel_origin[receiver_task] = "peer_error"
+                            session_termination_reason = "sender_error"
+                        elif s_cancelled:
+                            disposition[receiver_task] = "cancel"
+                            assigned_cancel_origin[receiver_task] = "peer_cancelled"
+                            if ext_cancel is None:
+                                session_termination_reason = "cancelled"
+                        else:
+                            # S ok, R pending -> Section 12 bounded receiver drain (asyncio.wait).
+                            disposition[receiver_task] = "await_naturally"
+                            session_state = "draining"
+                            if diagnostics_out is not None:
+                                diagnostics_out["session_state"] = session_state
+                            input_seconds = input_bytes / 32000.0
+                            drain_timeout = max(30.0, input_seconds * 2.0 + 15.0)
+                            _debug(
+                                f"orchestrator: sender done ({input_seconds:.2f}s of input sent), "
+                                f"draining receiver up to {drain_timeout:.1f}s via asyncio.wait"
                             )
-                        task.cancel()
+                            try:
+                                drain_done, drain_pending = await asyncio.wait(
+                                    {receiver_task}, timeout=drain_timeout
+                                )
+                            except asyncio.CancelledError as ce:
+                                _record_parent_cancel(ce, from_parent_except=True)
+                                _escalate_all_active_to_external_cancel()
+                            else:
+                                if receiver_task in drain_pending:
+                                    session_termination_reason = "drain_timeout"
+                                    receiver_end_reason = "drain_timeout"
+                                    disposition[receiver_task] = "cancel"
+                                    assigned_cancel_origin[receiver_task] = "drain_timeout"
+                                    if diagnostics_out is not None:
+                                        diagnostics_out["receiver_end_reason"] = "drain_timeout"
+                                        diagnostics_out["receiver_finished_ms"] = _rel_ms()
+                                        diag_timeouts.append(
+                                            {
+                                                "kind": "drain_timeout",
+                                                "at_ms": _rel_ms(),
+                                                "timeout_seconds": round(drain_timeout, 2),
+                                            }
+                                        )
+                                    _request_child_cancel(receiver_task, "receiver", "drain_timeout")
+                                else:
+                                    disposition[receiver_task] = "already_done"
+                                    _collect_task_result(receiver_task, "receiver")
+                                    if "receiver" in results_errors:
+                                        session_termination_reason = "receiver_error"
+                                    elif receiver_task.cancelled() and ext_cancel is None:
+                                        session_termination_reason = "cancelled"
+                    elif r_done and not s_done:
+                        disposition[receiver_task] = "already_done"
+                        if r_err is not None:
+                            disposition[sender_task] = "cancel"
+                            assigned_cancel_origin[sender_task] = "peer_error"
+                            session_termination_reason = "receiver_error"
+                        elif r_cancelled:
+                            disposition[sender_task] = "cancel"
+                            assigned_cancel_origin[sender_task] = "peer_cancelled"
+                            if ext_cancel is None:
+                                session_termination_reason = "cancelled"
+                        elif not input_send_done.is_set():
+                            # Case A: early protocol termination before all input sent.
+                            receiver_protocol_terminated = True
+                            session_termination_reason = "early_protocol_termination"
+                            disposition[sender_task] = "cancel"
+                            assigned_cancel_origin[sender_task] = "receiver_protocol_terminated"
+                        else:
+                            # Case B: input already complete, EOS in flight -> wait naturally.
+                            disposition[sender_task] = "await_naturally"
+
+                # Section 8: validate dispositions/origins, execute cancellations, and await children.
+                session_state = "closing"
+                if diagnostics_out is not None:
+                    diagnostics_out["session_state"] = session_state
+                _run_cleanup_validation_and_wait_sync_check()
+
+                if ext_cancel is not None:
+                    _escalate_all_active_to_external_cancel()
+                else:
+                    for t, role in ((sender_task, "sender"), (receiver_task, "receiver")):
+                        if not t.done() and disposition[t] == "cancel":
+                            _request_child_cancel(t, role, assigned_cancel_origin[t])
+
+                for t, role in ((sender_task, "sender"), (receiver_task, "receiver")):
+                    cleanup_wait_started = loop.time()
+                    while not t.done():
                         try:
-                            await task
-                        except (asyncio.CancelledError, Exception):
-                            pass
+                            _, pending_wait = await asyncio.wait({t}, timeout=CLEANUP_WARN_TIMEOUT_S)
+                            if t in pending_wait and not cleanup_stuck_child:
+                                cleanup_stuck_child = True
+                                logger.warning(
+                                    "V7.3 cleanup waiting >%.1fs for %s task "
+                                    "(disposition=%s, origin=%s); keeping WS open for safety",
+                                    loop.time() - cleanup_wait_started,
+                                    role,
+                                    disposition[t],
+                                    cancel_origin_by_task.get(t, "unknown"),
+                                )
+                        except asyncio.CancelledError as ce:
+                            _record_parent_cancel(ce, from_parent_except=False)
+                            _escalate_all_active_to_external_cancel()
+                    _collect_task_result(t, role)
                     if diagnostics_out is not None:
-                        now_done_ms = _rel_ms()
-                        if diagnostics_out["sender_task_completed_ms"] is None:
-                            diagnostics_out["sender_task_completed_ms"] = now_done_ms
-                        if diagnostics_out["receiver_task_completed_ms"] is None:
-                            diagnostics_out["receiver_task_completed_ms"] = now_done_ms
+                        key = "sender_task_completed_ms" if role == "sender" else "receiver_task_completed_ms"
+                        if diagnostics_out[key] is None:
+                            diagnostics_out[key] = _rel_ms()
+
+                # Reconcile late errors discovered while awaiting children (e.g., Case B EOS failure
+                # or Scenario 11c where EOS fails before cancel applies).
+                if ext_cancel is None and session_termination_reason is None:
+                    if sender_body_error is not None or "sender" in results_errors:
+                        if "receiver" in results_errors:
+                            session_termination_reason = "both_error_sender_primary"
+                        else:
+                            session_termination_reason = "sender_error"
+                    elif "receiver" in results_errors:
+                        session_termination_reason = "receiver_error"
+                    elif (
+                        (sender_task.cancelled() and sender_body_error is None)
+                        or receiver_task.cancelled()
+                    ):
+                        session_termination_reason = "cancelled"
+
+                # Section 14: freeze completion metadata once after both children are done.
+                _finalize_completion_metadata()
+                send_error = primary_error
 
             if diagnostics_out is not None:
                 diagnostics_out["session_closed_ms"] = _rel_ms()
 
+            if ext_cancel is not None:
+                raise ext_cancel
             if send_error is not None:
                 raise send_error
 
@@ -803,8 +1335,28 @@ class GeminiTranslator:
                 session_duration_seconds=end_time - start_time,
             )
 
+        except asyncio.CancelledError as ce:
+            if completion_frozen:
+                # Scenario 17b: external cancel inside WS __aexit__ after metadata freeze.
+                _record_parent_cancel(ce, from_parent_except=True)
+            raise
         except Exception as e:
             raise _classify_gemini_error(e) from e
+        finally:
+            # Parent fallback guarantee for a never-started sender coroutine (Section 6).
+            if sender_task is not None and sender_task.done() and not sender_task_done.is_set():
+                if sender_end_reason is None:
+                    sender_end_reason = "never_started"
+                    if diagnostics_out is not None:
+                        diagnostics_out["sender_end_reason"] = "never_started"
+                if not audio_stream_end_done.is_set():
+                    audio_stream_end_status = "not_attempted"
+                    audio_stream_end_cancel_origin = cancel_origin_by_task.get(sender_task, "unknown")
+                    if diagnostics_out is not None:
+                        diagnostics_out["audio_stream_end_status"] = "not_attempted"
+                        diagnostics_out["audio_stream_end_cancel_origin"] = audio_stream_end_cancel_origin
+                    audio_stream_end_done.set()
+                sender_task_done.set()
 
     async def translate_wav_chunked(
         self,
@@ -939,6 +1491,9 @@ class GeminiTranslator:
                 accepts_expected = "expected_input_chunks" in ts_sig.parameters or any(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in ts_sig.parameters.values()
                 )
+                accepts_expected_bytes = "expected_input_bytes" in ts_sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in ts_sig.parameters.values()
+                )
 
                 last_exc: Exception | None = None
                 pcm_out = b""
@@ -952,6 +1507,8 @@ class GeminiTranslator:
                         call_kwargs["diagnostics_out"] = chunk_diag
                     if accepts_expected:
                         call_kwargs["expected_input_chunks"] = expected_chunk_count
+                    if accepts_expected_bytes:
+                        call_kwargs["expected_input_bytes"] = len(stream_pcm)
                     try:
                         await self.translate_stream(_iter_pcm(), sink, **call_kwargs)  # type: ignore[arg-type]
                         pcm_out = sink.getvalue()
@@ -976,11 +1533,21 @@ class GeminiTranslator:
                         for k, v in chunk_diag.items()
                         if k not in ("system_instruction", "transcript_events", "chunks")
                     }
-                    diag_path = ckpt_dir / f"live-chunk-{idx:03d}.diagnostics.json"
-                    try:
-                        diag_path.write_text(json.dumps(safe_diag, indent=2, ensure_ascii=False), encoding="utf-8")
-                    except OSError as exc:
-                        logger.debug("Failed to write chunk diagnostics %s: %s", diag_path, exc)
+                    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                    run_id = f"{stamp}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+                    diag_payload = json.dumps(safe_diag, indent=2, ensure_ascii=False)
+                    for attempt in range(2):
+                        suffix = run_id if attempt == 0 else f"{stamp}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+                        diag_path = ckpt_dir / f"live-chunk-{idx:03d}.{suffix}.diagnostics.json"
+                        try:
+                            with open(diag_path, "x", encoding="utf-8") as df:
+                                df.write(diag_payload)
+                            break
+                        except FileExistsError:
+                            continue
+                        except OSError as exc:
+                            logger.debug("Failed to write chunk diagnostics %s: %s", diag_path, exc)
+                            break
 
                 raw_out_dur_ms = int(round(len(pcm_out) * 1000.0 / (OUTPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES)))
                 if trim_trailing_silence:

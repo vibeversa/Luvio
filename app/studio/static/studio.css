@@ -593,6 +593,8 @@ code { font-family: var(--mono); }
 .step-dots .sd:first-child::after { left: 1px; }
 .step-dots .sd.is-done { background: var(--blue); }
 .step-dots .sd.is-done::after { background: var(--blue); }
+.step-dots .sd.is-skipped { background: transparent; border-top: 2px dashed var(--border-strong); height: 0; }
+.step-dots .sd.is-skipped::after { background: transparent; border: 1px dashed var(--border-strong); }
 .step-dots .sd.is-current::after {
   background: var(--blue);
   box-shadow: 0 0 0 3px var(--blue-soft);
@@ -1079,6 +1081,7 @@ code { font-family: var(--mono); }
 
 /* A connector takes the colour of the stage that produced it. */
 .pstep.is-done::before { background: var(--blue); }
+.pstep.is-skipped::before { background: transparent; border-top: 1px dashed var(--border-strong); height: 0; }
 /* Red on both sides of a failure: the stage that failed, and the run leading in. */
 .pstep.is-failed::before,
 .pstep:has(+ .pstep.is-failed)::before { background: var(--red); }
@@ -1115,9 +1118,12 @@ code { font-family: var(--mono); }
   animation: spin 0.9s linear infinite;
 }
 .pstep.is-failed .pstep-dot { background: var(--red); border-color: var(--red); color: #fff; }
+.pstep.is-skipped .pstep-dot { border-style: dashed; opacity: 0.55; }
 
 .pstep-label { font-size: 11.5px; color: var(--text-muted); text-align: center; max-width: 92px; }
 .pstep.is-done .pstep-label, .pstep.is-current .pstep-label { color: var(--text-dim); }
+.pstep.is-skipped .pstep-label { opacity: 0.55; text-decoration: line-through; }
+.pstep.is-skipped .pstep-sub { color: var(--text-faint); font-size: 10px; }
 .pstep.is-failed .pstep-label { color: #f87171; font-weight: 600; }
 .pstep.is-failed .pstep-sub { color: var(--amber); font-weight: 600; }
 

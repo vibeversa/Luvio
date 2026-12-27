@@ -7,11 +7,13 @@ Routes requests cleanly between /static, /api, and (in Phase 2) /media.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import mimetypes
 import queue
 import re
+import sys
 import threading
 import urllib.parse
 from http import HTTPStatus
@@ -1004,7 +1006,19 @@ def run_studio_server(
 
     studio_app = StudioApplication(base_dir=base_dir, loop=loop)
 
-    server = create_server(studio_app, host="127.0.0.1", port=port)
+    try:
+        server = create_server(studio_app, host="127.0.0.1", port=port)
+    except OSError as exc:
+        studio_app.close()
+        loop.close()
+        if exc.errno == errno.EADDRINUSE:
+            print(
+                f"Error: Port {port} is already in use (http://127.0.0.1:{port}). "
+                "Stop the existing server or pass --port <port>.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
+        raise
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 
