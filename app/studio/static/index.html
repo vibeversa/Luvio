@@ -746,54 +746,120 @@
         <span class="field-hint">Only used in duplicate mode. The copy gets its own source video and output file, so deleting it never touches this job.</span>
       </div>
 
-      <div class="field-row">
-        <div class="field">
-          <label class="label" for="rerun-target-lang">Target Language</label>
-          <select class="select" id="rerun-target-lang" name="target_language"></select>
-        </div>
-        <div class="field">
-          <label class="label" for="rerun-from-stage">Re-run From <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
-          <select class="select" id="rerun-from-stage" name="from_stage">
-            <option value="">Auto — from the earliest changed parameter</option>
-          </select>
-          <span class="field-hint">Never honoured if it is later than a changed parameter requires.</span>
-        </div>
-      </div>
-
       <div class="field">
-        <span class="label">Voice Profile</span>
-        <div class="pill-group" id="rerun-voice-pills" role="group" aria-label="Voice profile"></div>
-        <span class="field-hint" id="rerun-voice-hint"></span>
-      </div>
-
-      <div class="field-row">
-        <div class="field">
-          <label class="label" for="rerun-gender">Speaker Gender</label>
-          <select class="select" id="rerun-gender" name="gender">
-            <option value="auto">Auto — detect from source audio</option>
-            <option value="male">Force Male</option>
-            <option value="female">Force Female</option>
-          </select>
-        </div>
-        <div class="field">
-          <label class="label" for="rerun-context">Content Context</label>
-          <select class="select" id="rerun-context" name="context">
-            <option value="auto">Auto — detect from transcript</option>
-            <option value="tech">Tech / Review</option>
-            <option value="course">Course / Educational</option>
-            <option value="comedy">Comedy</option>
-            <option value="documentary">Documentary</option>
-            <option value="story">Story</option>
-            <option value="vlog">Vlog</option>
-          </select>
+        <label class="label" for="rerun-pipeline-mode">Pipeline Mode</label>
+        <select class="select" id="rerun-pipeline-mode" name="pipeline_mode">
+          <option value="regular">Regular — Batch STT, Translate &amp; Batch TTS (Production Baseline)</option>
+          <option value="live_segmented">Live Segmented — Batch STT &amp; Live API TTS (Translation Shares Project RPD)</option>
+          <option value="live_translate">Live Translate — Continuous Audio-to-Audio (Global Context &amp; Voice)</option>
+        </select>
+        <span class="field-hint" id="rerun-pipeline-mode-hint">Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.</span>
+        <div class="inspect-warn" id="rerun-live-translate-notice" hidden style="margin-top:8px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <span>Continuous audio-to-audio workflow. Individual transcript editing, per-line re-translation, and manual timing overrides are unavailable in this mode.</span>
         </div>
       </div>
 
       <div class="field">
         <label class="label" for="rerun-output-path">Output Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
         <input class="input" type="text" id="rerun-output-path" name="output_path" autocomplete="off">
-        <span class="field-hint">Changing this re-runs from Render only. The existing file is overwritten.</span>
+        <span class="field-hint">Changing this re-runs from Render only. In re-run mode, the existing file is overwritten.</span>
       </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label class="label" for="rerun-source-lang">Source Language</label>
+          <select class="select" id="rerun-source-lang" name="source_language"></select>
+        </div>
+        <div class="field">
+          <label class="label" for="rerun-target-lang">Target Language</label>
+          <select class="select" id="rerun-target-lang" name="target_language"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="voice-picker-head">
+          <span class="label">Voice Profile</span>
+          <div class="voice-filter-bar" id="rerun-voice-filter-bar" role="group" aria-label="Filter voices">
+            <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
+            <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+          </div>
+        </div>
+        <div class="pill-group voice-pill-scroll" id="rerun-voice-pills" role="group" aria-label="Voice profile"></div>
+        <div class="voice-note-card" id="rerun-voice-hint">Loading the job's voice…</div>
+      </div>
+
+      <div class="field">
+        <label class="label" for="rerun-from-stage">Re-run From <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
+        <select class="select" id="rerun-from-stage" name="from_stage">
+          <option value="">Auto — from the earliest changed parameter</option>
+        </select>
+        <span class="field-hint">Never honoured if it is later than a changed parameter requires.</span>
+      </div>
+
+      <details id="rerun-advanced-details">
+        <summary class="field-hint" style="cursor:pointer;list-style:none;">
+          Voice &amp; pipeline options — gender, context, TTS strategy, mixing
+        </summary>
+        <div class="settings-fields" style="margin-top:16px;">
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="rerun-gender">Speaker Gender</label>
+              <select class="select" id="rerun-gender" name="gender">
+                <option value="auto">Auto — detect from source audio</option>
+                <option value="male">Force Male</option>
+                <option value="female">Force Female</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="rerun-context">Content Context</label>
+              <select class="select" id="rerun-context" name="context">
+                <option value="auto">Auto — detect from transcript</option>
+                <option value="tech">Tech / Review</option>
+                <option value="course">Course / Educational</option>
+                <option value="comedy">Comedy</option>
+                <option value="documentary">Documentary</option>
+                <option value="story">Story</option>
+                <option value="vlog">Vlog</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="rerun-tts-strategy">TTS Strategy</label>
+              <select class="select" id="rerun-tts-strategy" name="tts_strategy">
+                <option value="balanced">Balanced — default routing</option>
+                <option value="quality">Quality — best available model</option>
+                <option value="throughput">Throughput — minimise calls</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="rerun-vocal-removal">Vocal Removal</label>
+              <select class="select" id="rerun-vocal-removal" name="vocal_removal">
+                <option value="auto">Auto — Demucs if installed</option>
+                <option value="demucs">Demucs — preserve BGM</option>
+                <option value="none">None — ducking only</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="label" for="rerun-bed-db">Background Bed (dB)</label>
+              <input class="input" type="number" id="rerun-bed-db" name="bed_db" step="0.5">
+            </div>
+            <div class="field">
+              <label class="label" for="rerun-dialogue-db">Dialogue Boost (dB)</label>
+              <input class="input" type="number" id="rerun-dialogue-db" name="dialogue_db" step="0.5">
+            </div>
+          </div>
+          <label class="checkbox">
+            <input type="checkbox" id="rerun-mute-speech" name="mute_speech">
+            <span>Mute original audio under speech windows instead of ducking</span>
+          </label>
+        </div>
+      </details>
 
       <div class="inspect-card" id="rerun-preview" hidden>
         <div class="label">What This Will Do</div>

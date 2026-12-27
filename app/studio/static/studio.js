@@ -69,6 +69,7 @@ let VOICE_OPTIONS = [
 
 let voiceFilter = "all";
 let cfgVoiceFilter = "all";
+let rerunVoiceFilter = "all";
 let cfgVoiceSearch = "";
 
 /** Mirrors GENERIC_VOICE_REQUESTS in app/voice.py: requests that carry no
@@ -496,7 +497,7 @@ function buildLanguageSelects() {
   const opts = LANGUAGE_OPTIONS.map(
     (l) => `<option value="${l.id}">${escapeHtml(l.label)}${l.id !== "auto" ? ` (${l.id})` : ""}</option>`
   ).join("");
-  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select", "rerun-target-lang"]
+  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select", "rerun-source-lang", "rerun-target-lang"]
     .forEach((id) => {
       const el = $(id);
       if (el) el.innerHTML = opts;
@@ -556,6 +557,18 @@ function applyVoiceFilter() {
   document.querySelectorAll("#voice-pills .pill").forEach((p) => {
     const g = p.dataset.gender || "auto";
     const show = voiceFilter === "all" || g === voiceFilter;
+    p.hidden = !show;
+  });
+}
+
+function applyRerunVoiceFilter() {
+  updateVoiceFilterCounts("#rerun-voice-filter-bar");
+  document.querySelectorAll("#rerun-voice-filter-bar .voice-filter-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.voiceFilter === rerunVoiceFilter);
+  });
+  document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
+    const g = p.dataset.gender || "auto";
+    const show = rerunVoiceFilter === "all" || g === rerunVoiceFilter;
     p.hidden = !show;
   });
 }
@@ -643,6 +656,7 @@ function buildVoicePills() {
   }
   applyVoiceFilter();
   applyCfgVoiceFilter();
+  applyRerunVoiceFilter();
   selectVoice(selectedVoice);
   selectCfgVoice((settingsCache && settingsCache.defaults && settingsCache.defaults.default_voice) || "fa-narrator-01");
   selectRerunVoice(rerunVoice);
@@ -757,12 +771,38 @@ function bindEvents() {
   $("rerun-mode").addEventListener("change", applyRerunMode);
   // The preview is what tells the user what a change costs, so refresh it on
   // every field change rather than only on submit.
-  ["rerun-target-lang", "rerun-gender", "rerun-context", "rerun-from-stage", "rerun-output-path"]
-    .forEach((id) => $(id).addEventListener("change", refreshRerunPreview));
+  [
+    "rerun-pipeline-mode",
+    "rerun-source-lang",
+    "rerun-target-lang",
+    "rerun-gender",
+    "rerun-context",
+    "rerun-tts-strategy",
+    "rerun-vocal-removal",
+    "rerun-bed-db",
+    "rerun-dialogue-db",
+    "rerun-mute-speech",
+    "rerun-from-stage",
+    "rerun-output-path",
+  ].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("change", refreshRerunPreview);
+  });
+  const rerunModeEl = $("rerun-pipeline-mode");
+  if (rerunModeEl) rerunModeEl.addEventListener("change", syncRerunFormForPipelineMode);
   $("rerun-new-name").addEventListener("input", refreshRerunPreview);
   $("rerun-voice-pills").addEventListener("click", (e) => {
     if (e.target.closest(".pill")) refreshRerunPreview();
   });
+  const rerunFilterBar = $("rerun-voice-filter-bar");
+  if (rerunFilterBar) {
+    rerunFilterBar.addEventListener("click", (e) => {
+      const btn = e.target.closest(".voice-filter-btn");
+      if (!btn) return;
+      rerunVoiceFilter = btn.dataset.voiceFilter || "all";
+      applyRerunVoiceFilter();
+    });
+  }
 
   $("voice-pills").addEventListener("click", (e) => {
     const pill = e.target.closest(".pill");
@@ -1263,6 +1303,33 @@ document.addEventListener("DOMContentLoaded", () => {
  * unchanged, and the server treats an unchanged value as a no-op rather than a
  * reason to redo the stage it feeds.
  */
+function syncRerunFormForPipelineMode() {
+  const sel = $("rerun-pipeline-mode");
+  if (!sel) return;
+  const mode = sel.value || "regular";
+  const hint = $("rerun-pipeline-mode-hint");
+  const notice = $("rerun-live-translate-notice");
+  const ttsStrategy = $("rerun-tts-strategy");
+  const genderSelect = $("rerun-gender");
+
+  if (notice) notice.hidden = mode !== "live_translate";
+  if (ttsStrategy) ttsStrategy.disabled = mode !== "regular";
+  if (genderSelect) genderSelect.disabled = mode === "live_translate";
+
+  if (hint) {
+    if (mode === "live_segmented") {
+      hint.textContent =
+        "Uses batch STT & word-level alignment with Live API TTS (subject to TPM, concurrency & session limits; translation shares project RPD).";
+    } else if (mode === "live_translate") {
+      hint.textContent =
+        "Continuous audio-to-audio translation. Global context and preset/mirrored voice are supported; per-segment editing is unavailable.";
+    } else {
+      hint.textContent =
+        "Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.";
+    }
+  }
+}
+
 function selectRerunVoice(voiceId) {
   rerunVoice = voiceId;
   document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
@@ -1270,7 +1337,8 @@ function selectRerunVoice(voiceId) {
     p.classList.toggle("is-selected", isSel);
     p.setAttribute("aria-pressed", String(isSel));
   });
-  $("rerun-voice-hint").textContent = voiceCaption(voiceId);
+  const hint = $("rerun-voice-hint");
+  if (hint) hint.innerHTML = renderVoiceDetailHtml(voiceId) || voiceCaption(voiceId);
 }
 
 const MODE_HINTS = {
@@ -1297,21 +1365,34 @@ function applyRerunMode() {
 function openRerunModal(job, mode = "rerun") {
   rerunJob = job;
   const params = job.params || {};
+  const media = CLI_DEFAULTS.media;
   $("rerun-error").hidden = true;
   $("rerun-preview").hidden = true;
   $("rerun-summary").textContent =
     `Change the settings for "${job.job_id}". Stages the new settings do not affect are reused from cache.`;
 
+  $("rerun-pipeline-mode").value = pipelineMode(job);
+  $("rerun-source-lang").value = params.source_language || job.source_language || "en";
   $("rerun-target-lang").value = params.target_language || job.target_language || "fa";
   $("rerun-gender").value = params.gender || "auto";
   $("rerun-context").value = params.context || "auto";
+  $("rerun-tts-strategy").value = params.tts_strategy || "balanced";
+  $("rerun-vocal-removal").value = params.vocal_removal || media.vocal_removal;
+  $("rerun-bed-db").value = params.bed_db != null ? params.bed_db : media.bed_db;
+  $("rerun-dialogue-db").value = params.dialogue_db != null ? params.dialogue_db : media.dialogue_db;
+  $("rerun-mute-speech").checked = Boolean(params.mute_speech);
   $("rerun-output-path").value = params.output_path || job.output_path || "";
   $("rerun-from-stage").value = "";
   $("rerun-new-name").value = "";
+  const adv = $("rerun-advanced-details");
+  if (adv) adv.open = false;
   // Set from the button that opened the form, not hard-coded: resetting it here
   // would silently turn a Duplicate click back into a Re-run.
   $("rerun-mode").value = mode === "duplicate" ? "duplicate" : "rerun";
+  rerunVoiceFilter = "all";
+  applyRerunVoiceFilter();
   selectRerunVoice(params.voice || "fa-narrator-01");
+  syncRerunFormForPipelineMode();
 
   // The baseline is what the form was *prefilled* with, i.e. what the job
   // already ran with. Only a departure from it is an override — this is the
@@ -1320,10 +1401,17 @@ function openRerunModal(job, mode = "rerun") {
   // never recorded the unchanged voice would look like a change and drag the
   // re-run all the way back to Segment.
   rerunBaseline = {
+    pipeline_mode: $("rerun-pipeline-mode").value,
+    source_language: $("rerun-source-lang").value,
     target_language: $("rerun-target-lang").value,
     voice: rerunVoice,
     gender: $("rerun-gender").value,
     context: $("rerun-context").value,
+    tts_strategy: $("rerun-tts-strategy").value,
+    vocal_removal: $("rerun-vocal-removal").value,
+    bed_db: parseFloat($("rerun-bed-db").value),
+    dialogue_db: parseFloat($("rerun-dialogue-db").value),
+    mute_speech: Boolean($("rerun-mute-speech").checked),
     output_path: $("rerun-output-path").value.trim(),
   };
 
@@ -1344,13 +1432,21 @@ function rerunOverrides() {
   if (!rerunBaseline) return {};
   const out = {};
   const current = {
+    pipeline_mode: $("rerun-pipeline-mode").value,
+    source_language: $("rerun-source-lang").value,
     target_language: $("rerun-target-lang").value,
     voice: rerunVoice,
     gender: $("rerun-gender").value,
     context: $("rerun-context").value,
+    tts_strategy: $("rerun-tts-strategy").value,
+    vocal_removal: $("rerun-vocal-removal").value,
+    bed_db: parseFloat($("rerun-bed-db").value),
+    dialogue_db: parseFloat($("rerun-dialogue-db").value),
+    mute_speech: Boolean($("rerun-mute-speech").checked),
     output_path: $("rerun-output-path").value.trim(),
   };
   for (const [key, value] of Object.entries(current)) {
+    if (typeof value === "number" && Number.isNaN(value)) continue;
     if (value !== rerunBaseline[key]) out[key] = value;
   }
   return out;
@@ -1618,7 +1714,7 @@ function renderJobList() {
     const state = jobState(job);
     const title = job.job_id || basename(job.input_path);
     const dur = humanDuration(job.source_duration_ms);
-    const voice = (job.models && job.models.voice) || null;
+    const voice = jobVoiceLabel(job);
     const segCount = job.segment_count != null ? job.segment_count : null;
 
     return `
@@ -1923,13 +2019,45 @@ function updateJobView(job) {
 }
 
 /* ---- meta chips */
+function pipelineMode(job) {
+  return String((job && (job.pipeline_mode || (job.mode_meta && job.mode_meta.pipeline_mode))) || "regular")
+    .trim()
+    .toLowerCase();
+}
+
+function pipelineModeLabel(mode) {
+  if (mode === "live_translate") return "Live Translate";
+  if (mode === "live_segmented") return "Live Segmented";
+  return "Regular";
+}
+
+function jobVoiceLabel(job) {
+  const modeMeta = (job && job.mode_meta) || {};
+  const liveAudio = modeMeta.live_translated_audio || {};
+  const paramsVoice = String((job && job.params && job.params.voice) || "").trim().toLowerCase();
+  const modelVoice = (job && job.models && job.models.voice) || null;
+  const mode = pipelineMode(job);
+  if (mode === "live_translate" && (liveAudio.voice_mode === "mirror" || paramsVoice === "auto")) {
+    return "Auto Match";
+  }
+  const doneStages = (job && job.completed_stages) || [];
+  if (paramsVoice === "auto" && (!modelVoice || modelVoice === "Kore") && !doneStages.includes("SEGMENTED")) {
+    return "Auto Match";
+  }
+  return modelVoice || (paramsVoice === "auto" ? "Auto Match" : null);
+}
+
 function renderMetaChips(job, state) {
-  const chip = (ic, inner) => `<span class="chip">${icon(ic)}${inner}</span>`;
+  const chip = (ic, inner, title = "") =>
+    `<span class="chip"${title ? ` title="${escapeHtml(title)}"` : ""}>${icon(ic)}${inner}</span>`;
   const segCount = job.segment_count != null ? job.segment_count : currentSegments.length;
-  const voice = (job.models && job.models.voice) || null;
+  const voice = jobVoiceLabel(job);
+  const mode = pipelineMode(job);
+  const modeIcon = mode === "regular" ? ICONS.grid : ICONS.zap;
 
   $("job-meta").innerHTML = [
     chip(ICONS.languages, `<span class="chip-strong">${escapeHtml(languageName(job.source_language))}</span> → <span class="chip-strong">${escapeHtml(languageName(job.target_language))}</span>`),
+    chip(modeIcon, `<span class="chip-strong">${escapeHtml(pipelineModeLabel(mode))}</span>`, "Selected dubbing pipeline"),
     chip(ICONS.clock, `<span class="chip-strong">${escapeHtml(humanDuration(job.source_duration_ms))}</span>`),
     chip(ICONS.list, `<span class="chip-strong">${segCount}</span> segment${segCount === 1 ? "" : "s"}`),
     voice ? chip(ICONS.mic, escapeHtml(voice)) : "",
@@ -2355,7 +2483,7 @@ function renderStepper(job, p) {
       cls = "is-skipped";
       inner = `<span>—</span>`;
       sub = `<div class="pstep-sub">skipped</div>`;
-      title = `${stage.name} — skipped in ${job.pipeline_mode || "live_translate"} mode`;
+      title = `${stage.name} — skipped in ${pipelineMode(job)} mode`;
     } else if (state === "running" && stage.id === p.currentId) {
       cls = "is-current";
       inner = "";
@@ -2374,24 +2502,16 @@ function renderStepper(job, p) {
   fill.className = `progress-fill${state === "failed" ? " is-failed" : state === "completed" ? " is-done" : ""}`;
 
   const summary = $("pipeline-summary");
-  const mode = (job.pipeline_mode || (job.mode_meta && job.mode_meta.pipeline_mode) || "regular").toLowerCase();
-  const modeLabel =
-    mode === "live_translate"
-      ? "Live Translate"
-      : mode === "live_segmented"
-        ? "Live Segmented"
-        : "";
-  const modeBadge = modeLabel ? `<span class="badge badge-muted">${escapeHtml(modeLabel)}</span> ` : "";
   if (state === "completed") {
-    summary.innerHTML = `${modeBadge}<span class="badge badge-completed">Completed</span>`;
+    summary.innerHTML = `<span class="badge badge-completed">Completed</span>`;
   } else if (state === "failed") {
-    summary.innerHTML = `${modeBadge}<span class="badge badge-failed">Failed</span>`;
+    summary.innerHTML = `<span class="badge badge-failed">Failed</span>`;
   } else if (state === "paused") {
-    summary.innerHTML = `${modeBadge}<span class="badge badge-warning">Paused</span>`;
+    summary.innerHTML = `<span class="badge badge-warning">Paused</span>`;
   } else if (state === "stopped") {
-    summary.innerHTML = `${modeBadge}<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
+    summary.innerHTML = `<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
   } else {
-    summary.innerHTML = `${modeBadge}<span class="badge badge-running">${p.percent}%</span>`;
+    summary.innerHTML = `<span class="badge badge-running">${p.percent}%</span>`;
   }
 }
 

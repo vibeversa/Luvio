@@ -1055,6 +1055,7 @@ class StudioApplication:
             # A named voice is a choice; only the narrator default defers to
             # gender detection and content classification.
             voice_pinned=not is_generic_voice_request(req.voice),
+            voice_request=req.voice,
             cookies_path=str(req.cookies_path) if req.cookies_path else getattr(self.config, "cookies_path", None),
             cookies_from_browser=req.cookies_from_browser or getattr(self.config, "cookies_from_browser", None),
         )

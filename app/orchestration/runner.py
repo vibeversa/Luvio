@@ -277,6 +277,7 @@ def default_studio_context(
     cancel_token: Any = None,
     job_id: str = "",
     voice_pinned: bool = False,
+    voice_request: str = "",
     cookies_path: str | None = None,
     cookies_from_browser: str | None = None,
 ) -> StudioContext:
@@ -396,6 +397,7 @@ def default_studio_context(
         cancel_token=cancel_token,
         job_id=job_id,
         voice_pinned=voice_pinned,
+        voice_request=voice_request,
         cookies_path=cookies_path,
         cookies_from_browser=cookies_from_browser,
     )
@@ -550,7 +552,10 @@ async def run_studio_job(
 
         # Record what the pipeline will actually synthesize with, so the job
         # summary never disagrees with the audio.
-        manifest_now.models["voice"] = ctx.voice.voice_name
+        if pipeline_mode == "live_translate" and not is_voice_pinned(ctx):
+            manifest_now.models["voice"] = "Auto Match"
+        else:
+            manifest_now.models["voice"] = ctx.voice.voice_name
 
         v2manifest.save_manifest(job_dir, manifest_now)
         if pipeline_mode == "live_translate":
