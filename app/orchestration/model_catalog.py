@@ -61,7 +61,6 @@ MAIN_TRANSLATION_CHAIN: tuple[str, ...] = (
     "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
 )
 
 SMALL_TASK_CHAIN: tuple[str, ...] = (
@@ -69,7 +68,6 @@ SMALL_TASK_CHAIN: tuple[str, ...] = (
     "gemini-3.1-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
-    "gemini-2.5-flash-lite",
 )
 
 BATCH_STT_CHAIN: tuple[str, ...] = (
@@ -139,6 +137,7 @@ LIVE_STT_HAS_WORD_TIMESTAMPS: bool = False
 DEPRECATED_MODEL_REMAP: dict[str, str] = {
     "gemini-3.5-flash": "gemini-3.8-flash",
     "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
 }
 
 # ---------------------------------------------------------------------------
@@ -289,7 +288,10 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         rpd=20,
         supports_json_schema=True,
         supports_audio_input=True,
+        deprecated=True,
+        replacement_id="gemini-3.5-flash-lite",
         estimated_cost_tier="low",
+        notes="Returned 404 NOT_FOUND for new users in live smoke check; remapped to gemini-3.5-flash-lite.",
     ),
     "gemma-4-31b-it": ModelSpec(
         model_id="gemma-4-31b-it",

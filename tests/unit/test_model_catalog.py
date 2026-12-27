@@ -26,7 +26,6 @@ class TestModelCatalogChains:
             "gemini-3-flash-preview",
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite",
         )
         assert mc.DEFAULT_TRANSLATION_MODEL == "gemini-helium"
         assert mc.MAIN_TRANSLATION_CHAIN.index("gemini-helium") < mc.MAIN_TRANSLATION_CHAIN.index("gemini-4-hydrogen")
@@ -37,7 +36,6 @@ class TestModelCatalogChains:
             "gemini-3.1-flash-lite",
             "gemma-4-31b-it",
             "gemma-4-26b-a4b-it",
-            "gemini-2.5-flash-lite",
         )
         assert "gemini-helium" not in mc.SMALL_TASK_CHAIN
         assert "gemini-4-hydrogen" not in mc.SMALL_TASK_CHAIN
@@ -123,6 +121,7 @@ class TestCatalogDriftAndCapabilities:
     def test_deprecated_model_id_remapping(self) -> None:
         assert mc.resolve_model_id("gemini-3.5-flash") == "gemini-3.8-flash"
         assert mc.resolve_model_id("gemini-2.5-flash") == "gemini-3.5-flash-lite"
+        assert mc.resolve_model_id("gemini-2.5-flash-lite") == "gemini-3.5-flash-lite"
         assert mc.resolve_model_id("gemini-helium") == "gemini-helium"
 
     def test_q4_no_tts_only_model_on_text_or_classification_callers(self) -> None:

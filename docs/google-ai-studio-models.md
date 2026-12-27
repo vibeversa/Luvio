@@ -107,7 +107,7 @@ API model IDs below were verified against `genai.Client.models.list()` on 2026-1
 | Translation / Repair | `gemini-helium` | Gemini Helium | Primary main translation model (Phase 0 live verification pending) |
 | Translation / Repair | `gemini-3.5-flash-lite` | Gemini 3.5 Flash Lite | Primary small-task model (repair, classify, gender detect) & translation fallback |
 | Translation / Repair | `gemini-3.1-flash-lite` | Gemini 3.1 Flash Lite | Small-task & translation fallback |
-| Translation / Repair | `gemini-2.5-flash-lite` | Gemini 2.5 Flash Lite | Small-task & translation fallback |
+| Translation / Repair | `gemini-2.5-flash-lite` | Gemini 2.5 Flash Lite | Deprecated (404 for new users; remapped to `gemini-3.5-flash-lite` via `resolve_model_id`) |
 | Translation / Repair | `gemma-4-31b-it` | Gemma 4 31B | Small-task fallback (capability-gated JSON extraction) |
 | Translation / Repair | `gemma-4-26b-a4b-it` | Gemma 4 26B | Small-task fallback (capability-gated JSON extraction) |
 | Legacy fallback | `gemini-3.5-flash` | — | Retained (deprecated; remapped to `gemini-3.8-flash` via `resolve_model_id`) |
