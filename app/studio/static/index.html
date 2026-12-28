@@ -566,35 +566,53 @@
 
 <!-- ============ New Dubbing Job modal ============ -->
 <div class="modal-backdrop" id="new-job-modal" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-job-title">
+  <div class="modal modal-unified" role="dialog" aria-modal="true" aria-labelledby="new-job-title">
     <div class="modal-head">
-      <h2 id="new-job-title">New Dubbing Job</h2>
+      <div class="modal-head-title">
+        <h2 id="new-job-title">New Dubbing Job</h2>
+      </div>
       <button type="button" class="icon-btn" id="btn-close-modal" aria-label="Close">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
       </button>
     </div>
 
-    <form class="modal-body" id="new-job-form">
-      <div class="field">
-        <label class="label" for="job-title-input">Job Title</label>
-        <input class="input" type="text" id="job-title-input" placeholder="e.g. Google Flow Tips &amp; Tricks" autocomplete="off">
-        <span class="field-hint">Optional — defaults to the source file name.</span>
+    <form class="modal-body modal-form-unified" id="new-job-form">
+      <div class="field-row">
+        <div class="field">
+          <label class="label label-with-info" for="job-title-input">
+            <span>Job Title <span class="label-opt">(optional)</span></span>
+            <button type="button" class="info-tip" data-tooltip="Defaults to the source file name when left blank." aria-label="Job Title info">i</button>
+          </label>
+          <input class="input" type="text" id="job-title-input" placeholder="e.g. Product Launch Dub" autocomplete="off">
+        </div>
+        <div class="field">
+          <label class="label label-with-info" for="output-path">
+            <span>Output Path <span class="label-opt">(optional)</span></span>
+            <button type="button" class="info-tip" data-tooltip="Defaults to &lt;input&gt;_dubbed.mp4." aria-label="Output Path info">i</button>
+          </label>
+          <input class="input" type="text" id="output-path" placeholder="Auto (&lt;input&gt;_dubbed.mp4)" autocomplete="off">
+        </div>
       </div>
 
       <div class="field">
-        <label class="label" for="input-source-url">YouTube / URL</label>
+        <label class="label label-with-info" for="input-source-url">
+          <span>YouTube / URL</span>
+          <button type="button" class="info-tip" data-tooltip="Downloads video via yt-dlp. Use either URL or local file path, not both." aria-label="URL info">i</button>
+        </label>
         <input class="input" type="text" id="input-source-url" name="source_url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
-        <span class="field-hint">Download video directly via yt-dlp. Mutually exclusive with local file path.</span>
       </div>
 
       <div class="field">
-        <label class="label" for="input-path">Source Video Path</label>
+        <label class="label label-with-info" for="input-path">
+          <span>Source Video Path</span>
+          <button type="button" class="info-tip" data-tooltip="Local video file path on the server machine, or click Browse to upload a copy." aria-label="Source Video Path info">i</button>
+        </label>
         <div class="input-with-action">
-          <input class="input" type="text" id="input-path" name="input_path" placeholder="videos/youtube_short_1.mp4" autocomplete="off">
+          <input class="input" type="text" id="input-path" name="input_path" placeholder="videos/input.mp4" autocomplete="off">
           <button type="button" class="btn" id="btn-pick-file">Browse…</button>
         </div>
         <input type="file" id="file-upload-input" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.ts,.m4v" hidden>
-        <span class="field-hint" id="upload-status">Local file on the machine running this server, or upload a copy.</span>
+        <span class="field-hint field-hint-dynamic" id="upload-status" hidden></span>
       </div>
 
       <div class="field" id="inspect-slot" hidden>
@@ -612,23 +630,23 @@
         </div>
       </div>
 
-      <div class="field">
-        <label class="label" for="pipeline-mode-select">Pipeline Mode</label>
-        <select class="select" id="pipeline-mode-select" name="pipeline_mode">
-          <option value="regular">Regular — Batch STT, Translate &amp; Batch TTS (Production Baseline)</option>
-          <option value="live_segmented">Live Segmented — Batch STT &amp; Live API TTS (Translation Shares Project RPD)</option>
-          <option value="live_translate">Live Translate — Continuous Audio-to-Audio (Global Context &amp; Voice)</option>
-        </select>
-        <span class="field-hint" id="pipeline-mode-hint">Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.</span>
-        <div class="inspect-warn" id="live-translate-notice" hidden style="margin-top:8px;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
-          <span>Continuous audio-to-audio workflow. Individual transcript editing, per-line re-translation, and manual timing overrides are unavailable in this mode.</span>
-        </div>
-      </div>
+      <div class="form-divider" aria-hidden="true"></div>
 
       <div class="field">
-        <label class="label" for="output-path">Output Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
-        <input class="input" type="text" id="output-path" placeholder="Defaults to &lt;input&gt;_dubbed.mp4" autocomplete="off">
+        <label class="label label-with-info" for="pipeline-mode-select">
+          <span>Pipeline Mode</span>
+          <button type="button" class="info-tip" id="pipeline-mode-info" data-tooltip="Regular uses batch STT, translation, and batch TTS for highest fidelity and full segment editing." aria-label="Pipeline Mode info">i</button>
+        </label>
+        <select class="select" id="pipeline-mode-select" name="pipeline_mode">
+          <option value="regular">Regular (Batch STT &amp; TTS)</option>
+          <option value="live_segmented">Live Segmented (Live API TTS)</option>
+          <option value="live_translate">Live Translate (Audio-to-Audio)</option>
+        </select>
+        <span class="field-hint" id="pipeline-mode-hint" hidden></span>
+        <div class="inspect-warn" id="live-translate-notice" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <span>Per-segment editing and manual timing overrides are unavailable in Live Translate mode.</span>
+        </div>
       </div>
 
       <div class="field-row">
@@ -643,37 +661,61 @@
       </div>
 
       <div class="field">
-        <div class="voice-picker-head">
-          <span class="label">Voice Profile</span>
-          <div class="voice-filter-bar" id="voice-filter-bar" role="group" aria-label="Filter voices">
-            <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+        <div class="label label-with-info">
+          <span>Voice Profile</span>
+          <button type="button" class="info-tip" data-tooltip="Choose Auto Match for multi-speaker videos, Default Narrator for single-speaker auto gender, or a specific Gemini voice." aria-label="Voice Profile info">i</button>
+        </div>
+        <div class="voice-picker-compact" id="job-voice-picker">
+          <button type="button" class="voice-picker-trigger" id="job-voice-toggle" aria-expanded="false" aria-controls="job-voice-panel">
+            <span class="voice-picker-trigger-main" id="job-voice-summary">Loading default voice…</span>
+            <span class="voice-picker-trigger-action">
+              <span>Change</span>
+              <svg class="voice-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </span>
+          </button>
+          <div class="voice-picker-panel" id="job-voice-panel" hidden>
+            <div class="voice-picker-controls">
+              <input type="search" class="input voice-search-input" id="job-voice-search" placeholder="Search voice, style, or use case…" aria-label="Search voice profiles" autocomplete="off">
+              <div class="voice-filter-bar" id="voice-filter-bar" role="group" aria-label="Filter voices">
+                <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+              </div>
+            </div>
+            <div class="pill-group voice-pill-scroll" id="voice-pills" role="group" aria-label="Voice profile"></div>
+            <div class="voice-picker-empty field-hint" id="job-voice-empty" hidden>No voices match your search.</div>
+            <div class="voice-note-card" id="voice-hint" hidden></div>
           </div>
         </div>
-        <div class="pill-group voice-pill-scroll" id="voice-pills" role="group" aria-label="Voice profile"></div>
-        <div class="voice-note-card" id="voice-hint">Loading the configured default voice…</div>
       </div>
 
-      <details id="advanced-details">
-        <summary class="field-hint" style="cursor:pointer;list-style:none;">
-          Voice &amp; pipeline options — gender, context, TTS strategy, mixing
+      <details class="form-disclosure" id="advanced-details">
+        <summary class="form-disclosure-summary">
+          <span>Advanced Options</span>
+          <span class="form-disclosure-meta">Gender, context, mixing &amp; auth</span>
+          <svg class="form-disclosure-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
         </summary>
-        <div class="settings-fields" style="margin-top:16px;">
+        <div class="form-disclosure-body">
           <div class="field-row">
             <div class="field">
-              <label class="label" for="gender-select">Speaker Gender</label>
+              <label class="label label-with-info" for="gender-select">
+                <span>Speaker Gender</span>
+                <button type="button" class="info-tip" data-tooltip="Used by Default Narrator to pick a matching voice when Auto is selected." aria-label="Speaker Gender info">i</button>
+              </label>
               <select class="select" id="gender-select" name="gender">
-                <option value="auto">Auto — detect from source audio</option>
+                <option value="auto">Auto (detect)</option>
                 <option value="male">Force Male</option>
                 <option value="female">Force Female</option>
               </select>
             </div>
             <div class="field">
-              <label class="label" for="context-select">Content Context</label>
+              <label class="label label-with-info" for="context-select">
+                <span>Content Context</span>
+                <button type="button" class="info-tip" data-tooltip="Guides translation tone and vocabulary based on video genre." aria-label="Content Context info">i</button>
+              </label>
               <select class="select" id="context-select" name="context">
-                <option value="auto">Auto — detect from transcript</option>
+                <option value="auto">Auto (detect)</option>
                 <option value="tech">Tech / Review</option>
                 <option value="course">Course / Educational</option>
                 <option value="comedy">Comedy</option>
@@ -683,47 +725,66 @@
               </select>
             </div>
           </div>
+
           <div class="field-row">
             <div class="field">
-              <label class="label" for="tts-strategy-select">TTS Strategy</label>
+              <label class="label label-with-info" for="tts-strategy-select">
+                <span>TTS Strategy</span>
+                <button type="button" class="info-tip" data-tooltip="Balances model quality against request quota usage in Regular mode." aria-label="TTS Strategy info">i</button>
+              </label>
               <select class="select" id="tts-strategy-select" name="tts_strategy">
-                <option value="balanced">Balanced — default routing</option>
-                <option value="quality">Quality — best available model</option>
-                <option value="throughput">Throughput — minimise calls</option>
+                <option value="balanced">Balanced</option>
+                <option value="quality">Quality</option>
+                <option value="throughput">Throughput</option>
               </select>
             </div>
             <div class="field">
-              <label class="label" for="vocal-removal-select">Vocal Removal</label>
+              <label class="label label-with-info" for="vocal-removal-select">
+                <span>Vocal Removal</span>
+                <button type="button" class="info-tip" data-tooltip="Auto uses Demucs if installed to preserve background music." aria-label="Vocal Removal info">i</button>
+              </label>
               <select class="select" id="vocal-removal-select" name="vocal_removal">
-                <option value="auto">Auto — Demucs if installed</option>
-                <option value="demucs">Demucs — preserve BGM</option>
-                <option value="none">None — ducking only</option>
+                <option value="auto">Auto (Demucs if available)</option>
+                <option value="demucs">Demucs (preserve BGM)</option>
+                <option value="none">None (ducking only)</option>
               </select>
             </div>
           </div>
+
           <div class="field-row">
             <div class="field">
-              <label class="label" for="bed-db">Background Bed (dB)</label>
+              <label class="label label-with-info" for="bed-db">
+                <span>Background Bed (dB)</span>
+                <button type="button" class="info-tip" data-tooltip="Attenuation applied to the original audio under dubbed speech." aria-label="Background Bed info">i</button>
+              </label>
               <input class="input" type="number" id="bed-db" name="bed_db" step="0.5">
             </div>
             <div class="field">
-              <label class="label" for="dialogue-db">Dialogue Boost (dB)</label>
+              <label class="label label-with-info" for="dialogue-db">
+                <span>Dialogue Boost (dB)</span>
+                <button type="button" class="info-tip" data-tooltip="Gain boost applied to the generated dubbed dialogue track." aria-label="Dialogue Boost info">i</button>
+              </label>
               <input class="input" type="number" id="dialogue-db" name="dialogue_db" step="0.5">
             </div>
-          <div class="field" style="margin-top:10px;">
-            <label class="label">YouTube Authentication</label>
-            <div class="pill-group" id="job-auth-mode-pills" style="margin-bottom:8px;">
+          </div>
+
+          <div class="field">
+            <div class="label label-with-info">
+              <span>YouTube Auth</span>
+              <button type="button" class="info-tip" data-tooltip="Optional yt-dlp cookies for age-restricted or signed-in YouTube videos." aria-label="YouTube Auth info">i</button>
+            </div>
+            <div class="pill-group" id="job-auth-mode-pills">
               <button type="button" class="pill is-selected" data-job-auth="cookies">Cookies File</button>
               <button type="button" class="pill" data-job-auth="browser">Browser Auto-Extract</button>
             </div>
           </div>
           <div class="field" id="job-auth-cookies-row">
-            <label class="label" for="job-cookies-path">Cookies File Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
+            <label class="label" for="job-cookies-path">Cookies File Path <span class="label-opt">(optional)</span></label>
             <input class="input" type="text" id="job-cookies-path" name="cookies_path" placeholder="Defaults to cookies.txt or Settings" autocomplete="off">
           </div>
           <div class="field" id="job-auth-browser-row" style="display:none;">
-            <label class="label" for="job-cookies-from-browser">Browser Auto-Extraction <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
-            <div class="pill-group" id="job-browser-pills" style="margin-bottom:8px;">
+            <label class="label" for="job-cookies-from-browser">Browser <span class="label-opt">(optional)</span></label>
+            <div class="pill-group" id="job-browser-pills">
               <button type="button" class="pill" data-browser="chrome">Chrome</button>
               <button type="button" class="pill" data-browser="firefox">Firefox</button>
               <button type="button" class="pill" data-browser="edge">Edge</button>
@@ -731,14 +792,19 @@
             </div>
             <input class="input" type="text" id="job-cookies-from-browser" name="cookies_from_browser" placeholder="e.g. chrome, firefox, edge, brave" autocomplete="off">
           </div>
-          <label class="checkbox">
-            <input type="checkbox" id="mute-speech" name="mute_speech">
-            <span>Mute original audio under speech windows instead of ducking</span>
-          </label>
-          <label class="checkbox">
-            <input type="checkbox" id="resume-job-check" name="resume">
-            <span>Resume the existing job if this file was dubbed before</span>
-          </label>
+
+          <div class="checkbox-row">
+            <label class="checkbox">
+              <input type="checkbox" id="mute-speech" name="mute_speech">
+              <span>Mute original under speech</span>
+              <button type="button" class="info-tip" data-tooltip="Completely silences original audio during speech windows instead of ducking." aria-label="Mute speech info">i</button>
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" id="resume-job-check" name="resume">
+              <span>Resume existing job</span>
+              <button type="button" class="info-tip" data-tooltip="Continues from cached stages if this file already has an unfinished job." aria-label="Resume job info">i</button>
+            </label>
+          </div>
         </div>
       </details>
 
@@ -752,55 +818,79 @@
   </div>
 </div>
 
-<!-- ============ Re-run an existing job with new parameters ============ -->
-<!-- Reuses the cached Source / Transcribe / Segment artifacts and redoes only
-     what the changed parameters actually invalidate. The server decides which
-     stages those are; this form just collects the new values. -->
+<!-- ============ Re-run / Duplicate Job modal ============ -->
 <div class="modal-backdrop" id="rerun-modal" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rerun-title">
+  <div class="modal modal-unified" role="dialog" aria-modal="true" aria-labelledby="rerun-title">
     <div class="modal-head">
-      <h2 id="rerun-title">Re-run Job</h2>
+      <div class="modal-head-title">
+        <h2 id="rerun-title">Re-run Job</h2>
+        <span class="modal-job-badge" id="rerun-job-badge" hidden></span>
+      </div>
       <button type="button" class="icon-btn" id="btn-close-rerun" aria-label="Close">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
       </button>
     </div>
 
-    <form class="modal-body" id="rerun-form">
-      <p class="field-hint" id="rerun-summary" style="margin:0 0 4px;"></p>
+    <form class="modal-body modal-form-unified" id="rerun-form">
+      <p class="field-hint" id="rerun-summary" hidden></p>
 
-      <div class="field">
-        <label class="label" for="rerun-mode">What To Do</label>
-        <select class="select" id="rerun-mode" name="mode">
-          <option value="rerun">Re-run this job — replaces its results in place</option>
-          <option value="duplicate">Duplicate into a new job — this one is left untouched</option>
-        </select>
-        <span class="field-hint" id="rerun-mode-hint">Re-running overwrites this job's rendered output and discards the stages your new settings invalidate.</span>
-      </div>
-
-      <div class="field" id="rerun-name-field" hidden>
-        <label class="label" for="rerun-new-name">New Job Title</label>
-        <input class="input" type="text" id="rerun-new-name" placeholder="Defaults to &lt;this job&gt;-copy" autocomplete="off">
-        <span class="field-hint">Only used in duplicate mode. The copy gets its own source video and output file, so deleting it never touches this job.</span>
-      </div>
-
-      <div class="field">
-        <label class="label" for="rerun-pipeline-mode">Pipeline Mode</label>
-        <select class="select" id="rerun-pipeline-mode" name="pipeline_mode">
-          <option value="regular">Regular — Batch STT, Translate &amp; Batch TTS (Production Baseline)</option>
-          <option value="live_segmented">Live Segmented — Batch STT &amp; Live API TTS (Translation Shares Project RPD)</option>
-          <option value="live_translate">Live Translate — Continuous Audio-to-Audio (Global Context &amp; Voice)</option>
-        </select>
-        <span class="field-hint" id="rerun-pipeline-mode-hint">Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.</span>
-        <div class="inspect-warn" id="rerun-live-translate-notice" hidden style="margin-top:8px;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
-          <span>Continuous audio-to-audio workflow. Individual transcript editing, per-line re-translation, and manual timing overrides are unavailable in this mode.</span>
+      <div class="field-row">
+        <div class="field">
+          <label class="label label-with-info" for="rerun-mode">
+            <span>Action Mode</span>
+            <button type="button" class="info-tip" id="rerun-mode-info" data-tooltip="Re-running replaces this job's results in place and discards invalidated stages." aria-label="Action Mode info">i</button>
+          </label>
+          <select class="select" id="rerun-mode" name="mode">
+            <option value="rerun">Re-run in place</option>
+            <option value="duplicate">Duplicate as new job</option>
+          </select>
+          <span class="field-hint" id="rerun-mode-hint" hidden></span>
+        </div>
+        <div class="field">
+          <label class="label label-with-info" for="rerun-from-stage">
+            <span>Start Stage <span class="label-opt">(optional)</span></span>
+            <button type="button" class="info-tip" data-tooltip="Runs from at least this stage. Ignored if a changed parameter requires an earlier stage." aria-label="Start Stage info">i</button>
+          </label>
+          <select class="select" id="rerun-from-stage" name="from_stage">
+            <option value="">Auto (earliest change)</option>
+          </select>
         </div>
       </div>
 
+      <div class="field-row">
+        <div class="field" id="rerun-name-field" hidden>
+          <label class="label label-with-info" for="rerun-new-name">
+            <span>New Job Title</span>
+            <button type="button" class="info-tip" data-tooltip="Defaults to &lt;this job&gt;-copy. Gets its own source video and output file." aria-label="New Job Title info">i</button>
+          </label>
+          <input class="input" type="text" id="rerun-new-name" placeholder="Auto (&lt;job&gt;-copy)" autocomplete="off">
+        </div>
+        <div class="field" id="rerun-output-field">
+          <label class="label label-with-info" for="rerun-output-path">
+            <span>Output Path <span class="label-opt">(optional)</span></span>
+            <button type="button" class="info-tip" data-tooltip="Changing this re-runs from Render only. In re-run mode, the existing file is overwritten." aria-label="Output Path info">i</button>
+          </label>
+          <input class="input" type="text" id="rerun-output-path" name="output_path" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="form-divider" aria-hidden="true"></div>
+
       <div class="field">
-        <label class="label" for="rerun-output-path">Output Path <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
-        <input class="input" type="text" id="rerun-output-path" name="output_path" autocomplete="off">
-        <span class="field-hint">Changing this re-runs from Render only. In re-run mode, the existing file is overwritten.</span>
+        <label class="label label-with-info" for="rerun-pipeline-mode">
+          <span>Pipeline Mode</span>
+          <button type="button" class="info-tip" id="rerun-pipeline-mode-info" data-tooltip="Regular uses batch STT, translation, and batch TTS for highest fidelity and full segment editing." aria-label="Pipeline Mode info">i</button>
+        </label>
+        <select class="select" id="rerun-pipeline-mode" name="pipeline_mode">
+          <option value="regular">Regular (Batch STT &amp; TTS)</option>
+          <option value="live_segmented">Live Segmented (Live API TTS)</option>
+          <option value="live_translate">Live Translate (Audio-to-Audio)</option>
+        </select>
+        <span class="field-hint" id="rerun-pipeline-mode-hint" hidden></span>
+        <div class="inspect-warn" id="rerun-live-translate-notice" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <span>Per-segment editing and manual timing overrides are unavailable in Live Translate mode.</span>
+        </div>
       </div>
 
       <div class="field-row">
@@ -815,45 +905,61 @@
       </div>
 
       <div class="field">
-        <div class="voice-picker-head">
-          <span class="label">Voice Profile</span>
-          <div class="voice-filter-bar" id="rerun-voice-filter-bar" role="group" aria-label="Filter voices">
-            <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
-            <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+        <div class="label label-with-info">
+          <span>Voice Profile</span>
+          <button type="button" class="info-tip" data-tooltip="Choose Auto Match for multi-speaker videos, Default Narrator for single-speaker auto gender, or a specific Gemini voice." aria-label="Voice Profile info">i</button>
+        </div>
+        <div class="voice-picker-compact" id="rerun-voice-picker">
+          <button type="button" class="voice-picker-trigger" id="rerun-voice-toggle" aria-expanded="false" aria-controls="rerun-voice-panel">
+            <span class="voice-picker-trigger-main" id="rerun-voice-summary">Loading job voice…</span>
+            <span class="voice-picker-trigger-action">
+              <span>Change</span>
+              <svg class="voice-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </span>
+          </button>
+          <div class="voice-picker-panel" id="rerun-voice-panel" hidden>
+            <div class="voice-picker-controls">
+              <input type="search" class="input voice-search-input" id="rerun-voice-search" placeholder="Search voice, style, or use case…" aria-label="Search voice profiles" autocomplete="off">
+              <div class="voice-filter-bar" id="rerun-voice-filter-bar" role="group" aria-label="Filter voices">
+                <button type="button" class="voice-filter-btn is-active" data-voice-filter="all">All</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="auto">Auto</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="male">Male</button>
+                <button type="button" class="voice-filter-btn" data-voice-filter="female">Female</button>
+              </div>
+            </div>
+            <div class="pill-group voice-pill-scroll" id="rerun-voice-pills" role="group" aria-label="Voice profile"></div>
+            <div class="voice-picker-empty field-hint" id="rerun-voice-empty" hidden>No voices match your search.</div>
+            <div class="voice-note-card" id="rerun-voice-hint" hidden></div>
           </div>
         </div>
-        <div class="pill-group voice-pill-scroll" id="rerun-voice-pills" role="group" aria-label="Voice profile"></div>
-        <div class="voice-note-card" id="rerun-voice-hint">Loading the job's voice…</div>
       </div>
 
-      <div class="field">
-        <label class="label" for="rerun-from-stage">Re-run From <span class="muted" style="text-transform:none;letter-spacing:0;">(optional)</span></label>
-        <select class="select" id="rerun-from-stage" name="from_stage">
-          <option value="">Auto — from the earliest changed parameter</option>
-        </select>
-        <span class="field-hint">Never honoured if it is later than a changed parameter requires.</span>
-      </div>
-
-      <details id="rerun-advanced-details">
-        <summary class="field-hint" style="cursor:pointer;list-style:none;">
-          Voice &amp; pipeline options — gender, context, TTS strategy, mixing
+      <details class="form-disclosure" id="rerun-advanced-details">
+        <summary class="form-disclosure-summary">
+          <span>Advanced Options</span>
+          <span class="form-disclosure-meta">Gender, context &amp; mixing</span>
+          <svg class="form-disclosure-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
         </summary>
-        <div class="settings-fields" style="margin-top:16px;">
+        <div class="form-disclosure-body">
           <div class="field-row">
             <div class="field">
-              <label class="label" for="rerun-gender">Speaker Gender</label>
+              <label class="label label-with-info" for="rerun-gender">
+                <span>Speaker Gender</span>
+                <button type="button" class="info-tip" data-tooltip="Used by Default Narrator to pick a matching voice when Auto is selected." aria-label="Speaker Gender info">i</button>
+              </label>
               <select class="select" id="rerun-gender" name="gender">
-                <option value="auto">Auto — detect from source audio</option>
+                <option value="auto">Auto (detect)</option>
                 <option value="male">Force Male</option>
                 <option value="female">Force Female</option>
               </select>
             </div>
             <div class="field">
-              <label class="label" for="rerun-context">Content Context</label>
+              <label class="label label-with-info" for="rerun-context">
+                <span>Content Context</span>
+                <button type="button" class="info-tip" data-tooltip="Guides translation tone and vocabulary based on video genre." aria-label="Content Context info">i</button>
+              </label>
               <select class="select" id="rerun-context" name="context">
-                <option value="auto">Auto — detect from transcript</option>
+                <option value="auto">Auto (detect)</option>
                 <option value="tech">Tech / Review</option>
                 <option value="course">Course / Educational</option>
                 <option value="comedy">Comedy</option>
@@ -863,50 +969,65 @@
               </select>
             </div>
           </div>
+
           <div class="field-row">
             <div class="field">
-              <label class="label" for="rerun-tts-strategy">TTS Strategy</label>
+              <label class="label label-with-info" for="rerun-tts-strategy">
+                <span>TTS Strategy</span>
+                <button type="button" class="info-tip" data-tooltip="Balances model quality against request quota usage in Regular mode." aria-label="TTS Strategy info">i</button>
+              </label>
               <select class="select" id="rerun-tts-strategy" name="tts_strategy">
-                <option value="balanced">Balanced — default routing</option>
-                <option value="quality">Quality — best available model</option>
-                <option value="throughput">Throughput — minimise calls</option>
+                <option value="balanced">Balanced</option>
+                <option value="quality">Quality</option>
+                <option value="throughput">Throughput</option>
               </select>
             </div>
             <div class="field">
-              <label class="label" for="rerun-vocal-removal">Vocal Removal</label>
+              <label class="label label-with-info" for="rerun-vocal-removal">
+                <span>Vocal Removal</span>
+                <button type="button" class="info-tip" data-tooltip="Auto uses Demucs if installed to preserve background music." aria-label="Vocal Removal info">i</button>
+              </label>
               <select class="select" id="rerun-vocal-removal" name="vocal_removal">
-                <option value="auto">Auto — Demucs if installed</option>
-                <option value="demucs">Demucs — preserve BGM</option>
-                <option value="none">None — ducking only</option>
+                <option value="auto">Auto (Demucs if available)</option>
+                <option value="demucs">Demucs (preserve BGM)</option>
+                <option value="none">None (ducking only)</option>
               </select>
             </div>
           </div>
+
           <div class="field-row">
             <div class="field">
-              <label class="label" for="rerun-bed-db">Background Bed (dB)</label>
+              <label class="label label-with-info" for="rerun-bed-db">
+                <span>Background Bed (dB)</span>
+                <button type="button" class="info-tip" data-tooltip="Attenuation applied to the original audio under dubbed speech." aria-label="Background Bed info">i</button>
+              </label>
               <input class="input" type="number" id="rerun-bed-db" name="bed_db" step="0.5">
             </div>
             <div class="field">
-              <label class="label" for="rerun-dialogue-db">Dialogue Boost (dB)</label>
+              <label class="label label-with-info" for="rerun-dialogue-db">
+                <span>Dialogue Boost (dB)</span>
+                <button type="button" class="info-tip" data-tooltip="Gain boost applied to the generated dubbed dialogue track." aria-label="Dialogue Boost info">i</button>
+              </label>
               <input class="input" type="number" id="rerun-dialogue-db" name="dialogue_db" step="0.5">
             </div>
           </div>
-          <label class="checkbox">
-            <input type="checkbox" id="rerun-mute-speech" name="mute_speech">
-            <span>Mute original audio under speech windows instead of ducking</span>
-          </label>
+
+          <div class="checkbox-row">
+            <label class="checkbox">
+              <input type="checkbox" id="rerun-mute-speech" name="mute_speech">
+              <span>Mute original under speech</span>
+              <button type="button" class="info-tip" data-tooltip="Completely silences original audio during speech windows instead of ducking." aria-label="Mute speech info">i</button>
+            </label>
+          </div>
         </div>
       </details>
 
-      <div class="inspect-card" id="rerun-preview" hidden>
-        <div class="label">What This Will Do</div>
+      <div class="inspect-card rerun-preview-card" id="rerun-preview" hidden>
+        <div class="label">Execution Plan</div>
         <div class="inspect-grid">
           <div><span class="label">Reuses</span><div class="v" id="rerun-reuses">—</div></div>
-          <div><span class="label">Re-runs from</span><div class="v" id="rerun-stage">—</div></div>
-        </div>
-        <div id="rerun-copy-slot" hidden>
-          <div class="label" style="margin-top:10px;">New Job</div>
-          <div class="v" id="rerun-copy-name">—</div>
+          <div><span class="label">Starts from</span><div class="v" id="rerun-stage">—</div></div>
+          <div id="rerun-copy-slot" hidden><span class="label">New Job</span><div class="v" id="rerun-copy-name">—</div></div>
         </div>
         <div class="inspect-warn" id="rerun-changes" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>

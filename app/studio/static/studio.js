@@ -70,6 +70,8 @@ let VOICE_OPTIONS = [
 let voiceFilter = "all";
 let cfgVoiceFilter = "all";
 let rerunVoiceFilter = "all";
+let jobVoiceSearch = "";
+let rerunVoiceSearch = "";
 let cfgVoiceSearch = "";
 
 /** Mirrors GENERIC_VOICE_REQUESTS in app/voice.py: requests that carry no
@@ -124,21 +126,54 @@ function renderVoiceDetailHtml(voiceId) {
 }
 
 const LANGUAGE_OPTIONS = [
-  { id: "auto", label: "Auto Detect" },
-  { id: "en", label: "English" },
-  { id: "fa", label: "Persian / Farsi" },
-  { id: "es", label: "Spanish" },
-  { id: "fr", label: "French" },
-  { id: "de", label: "German" },
-  { id: "ar", label: "Arabic" },
-  { id: "ru", label: "Russian" },
-  { id: "tr", label: "Turkish" },
-  { id: "zh", label: "Chinese" },
-  { id: "ja", label: "Japanese" },
-  { id: "ko", label: "Korean" },
-  { id: "it", label: "Italian" },
-  { id: "hi", label: "Hindi" },
-  { id: "pt", label: "Portuguese" },
+  { id: "auto", label: "Auto Detect", native: "", keywords: "detect automatic" },
+  { id: "en", label: "English", native: "English", keywords: "us uk" },
+  { id: "fa", label: "Persian / Farsi", native: "فارسی", keywords: "iran farsi persian" },
+  { id: "es", label: "Spanish", native: "Español", keywords: "espanol spain latam" },
+  { id: "fr", label: "French", native: "Français", keywords: "francais france" },
+  { id: "de", label: "German", native: "Deutsch", keywords: "germany" },
+  { id: "ar", label: "Arabic", native: "العربية", keywords: "arab" },
+  { id: "ru", label: "Russian", native: "Русский", keywords: "russia" },
+  { id: "tr", label: "Turkish", native: "Türkçe", keywords: "turkiye turkey" },
+  { id: "zh", label: "Chinese (Simplified)", native: "中文", keywords: "mandarin china cn hans" },
+  { id: "zh-TW", label: "Chinese (Traditional)", native: "繁體中文", keywords: "taiwan hong kong hant" },
+  { id: "ja", label: "Japanese", native: "日本語", keywords: "japan" },
+  { id: "ko", label: "Korean", native: "한국어", keywords: "korea" },
+  { id: "it", label: "Italian", native: "Italiano", keywords: "italy" },
+  { id: "pt", label: "Portuguese", native: "Português", keywords: "brazil portugal" },
+  { id: "hi", label: "Hindi", native: "हिन्दी", keywords: "india" },
+  { id: "bn", label: "Bengali", native: "বাংলা", keywords: "bangla bangladesh" },
+  { id: "ur", label: "Urdu", native: "اردو", keywords: "pakistan" },
+  { id: "nl", label: "Dutch", native: "Nederlands", keywords: "netherlands holland" },
+  { id: "pl", label: "Polish", native: "Polski", keywords: "poland" },
+  { id: "uk", label: "Ukrainian", native: "Українська", keywords: "ukraine" },
+  { id: "vi", label: "Vietnamese", native: "Tiếng Việt", keywords: "vietnam" },
+  { id: "th", label: "Thai", native: "ไทย", keywords: "thailand" },
+  { id: "id", label: "Indonesian", native: "Bahasa Indonesia", keywords: "indonesia" },
+  { id: "ms", label: "Malay", native: "Bahasa Melayu", keywords: "malaysia" },
+  { id: "fil", label: "Filipino / Tagalog", native: "Filipino", keywords: "philippines tagalog" },
+  { id: "sv", label: "Swedish", native: "Svenska", keywords: "sweden" },
+  { id: "no", label: "Norwegian", native: "Norsk", keywords: "norway" },
+  { id: "da", label: "Danish", native: "Dansk", keywords: "denmark" },
+  { id: "fi", label: "Finnish", native: "Suomi", keywords: "finland" },
+  { id: "el", label: "Greek", native: "Ελληνικά", keywords: "greece" },
+  { id: "he", label: "Hebrew", native: "עברית", keywords: "israel" },
+  { id: "cs", label: "Czech", native: "Čeština", keywords: "czechia" },
+  { id: "ro", label: "Romanian", native: "Română", keywords: "romania" },
+  { id: "hu", label: "Hungarian", native: "Magyar", keywords: "hungary" },
+  { id: "sk", label: "Slovak", native: "Slovenčina", keywords: "slovakia" },
+  { id: "bg", label: "Bulgarian", native: "Български", keywords: "bulgaria" },
+  { id: "hr", label: "Croatian", native: "Hrvatski", keywords: "croatia" },
+  { id: "sr", label: "Serbian", native: "Српски", keywords: "serbia" },
+  { id: "ca", label: "Catalan", native: "Català", keywords: "catalonia" },
+  { id: "az", label: "Azerbaijani", native: "Azərbaycan", keywords: "azerbaijan azeri" },
+  { id: "ka", label: "Georgian", native: "ქართული", keywords: "georgia" },
+  { id: "hy", label: "Armenian", native: "Հայերեն", keywords: "armenia" },
+  { id: "ta", label: "Tamil", native: "தமிழ்", keywords: "india sri lanka" },
+  { id: "te", label: "Telugu", native: "తెలుగు", keywords: "india" },
+  { id: "mr", label: "Marathi", native: "मराठी", keywords: "india" },
+  { id: "pa", label: "Punjabi", native: "ਪੰਜਾਬੀ", keywords: "india pakistan" },
+  { id: "sw", label: "Swahili", native: "Kiswahili", keywords: "africa" },
 ];
 
 const CONTEXT_OPTIONS = ["auto", "tech", "course", "comedy", "documentary", "story", "vlog"];
@@ -573,15 +608,314 @@ function renderSidebarJobs() {
   });
 }
 
+const LANGUAGE_SELECT_IDS = [
+  "source-lang-select",
+  "cfg-source-lang",
+  "cfg-target-lang",
+  "target-lang-select",
+  "rerun-source-lang",
+  "rerun-target-lang",
+];
+
+function findLanguageOption(langId) {
+  return LANGUAGE_OPTIONS.find((l) => l.id === langId) || null;
+}
+
+function formatLanguageButtonHtml(langId) {
+  const opt = findLanguageOption(langId);
+  if (!opt) {
+    return `<span class="lang-picker-value">${escapeHtml(langId || "Select language")}</span>`;
+  }
+  const codeHtml = opt.id !== "auto" ? `<span class="lang-picker-code">${escapeHtml(opt.id)}</span>` : "";
+  return (
+    `<span class="lang-picker-value">` +
+    `<span>${escapeHtml(opt.label)}</span>` +
+    codeHtml +
+    `</span>`
+  );
+}
+
+function closeAllLanguagePickers(exceptPicker = null) {
+  document.querySelectorAll(".lang-picker.is-open").forEach((picker) => {
+    if (picker === exceptPicker) return;
+    picker.classList.remove("is-open");
+    const trigger = picker.querySelector(".lang-picker-trigger");
+    const panel = picker.querySelector(".lang-picker-panel");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+    if (panel) panel.hidden = true;
+  });
+}
+
+function syncLanguagePicker(elOrId) {
+  const select = typeof elOrId === "string" ? $(elOrId) : elOrId;
+  if (!select || !select._langPicker) return;
+  const { triggerLabel, renderOptions } = select._langPicker;
+  if (triggerLabel) triggerLabel.innerHTML = formatLanguageButtonHtml(select.value);
+  if (renderOptions) renderOptions();
+}
+
+function syncAllLanguagePickers() {
+  LANGUAGE_SELECT_IDS.forEach((id) => syncLanguagePicker(id));
+}
+
+function enhanceLanguageSelect(select) {
+  if (!select || select._langPicker || !select.parentNode || typeof document.createElement !== "function") {
+    return;
+  }
+
+  const picker = document.createElement("div");
+  picker.className = "lang-picker";
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "lang-picker-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+
+  const triggerLabel = document.createElement("span");
+  triggerLabel.className = "lang-picker-value";
+  trigger.appendChild(triggerLabel);
+
+  const chevronWrap = document.createElement("span");
+  chevronWrap.innerHTML =
+    `<svg class="lang-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+  if (chevronWrap.firstChild) trigger.appendChild(chevronWrap.firstChild);
+
+  const panel = document.createElement("div");
+  panel.className = "lang-picker-panel";
+  panel.hidden = true;
+
+  const search = document.createElement("input");
+  search.type = "search";
+  search.className = "input lang-picker-search";
+  search.placeholder = "Search language or code…";
+  search.autocomplete = "off";
+  search.setAttribute("aria-label", "Search language");
+
+  const list = document.createElement("div");
+  list.className = "lang-picker-list";
+  list.setAttribute("role", "listbox");
+
+  const empty = document.createElement("div");
+  empty.className = "lang-picker-empty";
+  empty.textContent = "No languages match your search.";
+  empty.hidden = true;
+
+  panel.appendChild(search);
+  panel.appendChild(list);
+  panel.appendChild(empty);
+  picker.appendChild(trigger);
+  picker.appendChild(panel);
+
+  select.classList.add("lang-select-native");
+  select.setAttribute("tabindex", "-1");
+  select.setAttribute("aria-hidden", "true");
+  select.parentNode.insertBefore(picker, select.nextSibling);
+
+  let activeIdx = -1;
+
+  function filteredLanguages() {
+    const q = search.value.trim().toLowerCase();
+    if (!q) return LANGUAGE_OPTIONS;
+    return LANGUAGE_OPTIONS.filter((l) => {
+      const hay = `${l.id} ${l.label} ${l.native || ""} ${l.keywords || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderOptions() {
+    const matches = filteredLanguages();
+    list.innerHTML = "";
+    empty.hidden = matches.length > 0;
+    if (activeIdx >= matches.length) activeIdx = matches.length - 1;
+
+    matches.forEach((l, idx) => {
+      const optBtn = document.createElement("button");
+      optBtn.type = "button";
+      optBtn.className = "lang-picker-option";
+      optBtn.setAttribute("role", "option");
+      const isSelected = select.value === l.id;
+      if (isSelected) optBtn.classList.add("is-selected");
+      if (idx === activeIdx) optBtn.classList.add("is-active");
+      optBtn.setAttribute("aria-selected", String(isSelected));
+
+      const nativeHtml = l.native && l.native !== l.label
+        ? `<span class="lang-picker-native">${escapeHtml(l.native)}</span>`
+        : "";
+      const codeHtml = l.id !== "auto"
+        ? `<span class="lang-picker-code">${escapeHtml(l.id)}</span>`
+        : "";
+      optBtn.innerHTML =
+        `<span class="lang-picker-option-main"><span>${escapeHtml(l.label)}</span>${nativeHtml}</span>` +
+        codeHtml;
+
+      optBtn.addEventListener("click", () => {
+        choose(l.id);
+      });
+      list.appendChild(optBtn);
+    });
+  }
+
+  function openPicker() {
+    closeAllLanguagePickers(picker);
+    picker.classList.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+    panel.hidden = false;
+    search.value = "";
+    activeIdx = -1;
+    renderOptions();
+    setTimeout(() => {
+      search.focus();
+      const sel = list.querySelector(".is-selected");
+      if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: "nearest" });
+    }, 0);
+  }
+
+  function closePicker(returnFocus = false) {
+    picker.classList.remove("is-open");
+    trigger.setAttribute("aria-expanded", "false");
+    panel.hidden = true;
+    if (returnFocus) trigger.focus();
+  }
+
+  function choose(langId) {
+    const changed = select.value !== langId;
+    select.value = langId;
+    triggerLabel.innerHTML = formatLanguageButtonHtml(langId);
+    closePicker(true);
+    if (changed) {
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+
+  trigger.addEventListener("click", () => {
+    if (panel.hidden) openPicker();
+    else closePicker(false);
+  });
+
+  search.addEventListener("input", () => {
+    activeIdx = 0;
+    renderOptions();
+  });
+
+  search.addEventListener("keydown", (e) => {
+    const matches = filteredLanguages();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (matches.length) {
+        activeIdx = Math.min(matches.length - 1, activeIdx + 1);
+        renderOptions();
+        const activeEl = list.querySelector(".is-active");
+        if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (matches.length) {
+        activeIdx = Math.max(0, activeIdx - 1);
+        renderOptions();
+        const activeEl = list.querySelector(".is-active");
+        if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const pick = matches[activeIdx >= 0 ? activeIdx : 0];
+      if (pick) choose(pick.id);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closePicker(true);
+    }
+  });
+
+  select.addEventListener("change", () => {
+    triggerLabel.innerHTML = formatLanguageButtonHtml(select.value);
+  });
+
+  select._langPicker = { picker, trigger, triggerLabel, panel, renderOptions, closePicker };
+  triggerLabel.innerHTML = formatLanguageButtonHtml(select.value);
+}
+
+let infoTooltipEl = null;
+let infoTooltipAnchor = null;
+
+function initInfoTooltips() {
+  if (typeof document.createElement !== "function" || !document.body) return;
+  if (infoTooltipEl) return;
+
+  infoTooltipEl = document.createElement("div");
+  infoTooltipEl.className = "info-tooltip-popover";
+  infoTooltipEl.setAttribute("role", "tooltip");
+  infoTooltipEl.hidden = true;
+  document.body.appendChild(infoTooltipEl);
+
+  function hideTip() {
+    if (!infoTooltipEl) return;
+    infoTooltipEl.classList.remove("is-visible");
+    infoTooltipEl.hidden = true;
+    infoTooltipAnchor = null;
+  }
+
+  function showTip(anchor) {
+    const text = anchor && anchor.getAttribute("data-tooltip");
+    if (!text || !infoTooltipEl) return;
+    infoTooltipAnchor = anchor;
+    infoTooltipEl.textContent = text;
+    infoTooltipEl.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const tipRect = infoTooltipEl.getBoundingClientRect();
+    const pad = 10;
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+    let top = rect.top - tipRect.height - 8;
+    if (top < pad) top = rect.bottom + 8;
+    infoTooltipEl.style.left = `${Math.round(left)}px`;
+    infoTooltipEl.style.top = `${Math.round(top)}px`;
+    infoTooltipEl.classList.add("is-visible");
+  }
+
+  document.addEventListener("mouseover", (e) => {
+    const tip = e.target && e.target.closest ? e.target.closest(".info-tip") : null;
+    if (tip) showTip(tip);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const tip = e.target && e.target.closest ? e.target.closest(".info-tip") : null;
+    if (tip && tip === infoTooltipAnchor) hideTip();
+  });
+  document.addEventListener("focusin", (e) => {
+    const tip = e.target && e.target.closest ? e.target.closest(".info-tip") : null;
+    if (tip) showTip(tip);
+  });
+  document.addEventListener("focusout", (e) => {
+    const tip = e.target && e.target.closest ? e.target.closest(".info-tip") : null;
+    if (tip && tip === infoTooltipAnchor) hideTip();
+  });
+  document.addEventListener("click", (e) => {
+    const tip = e.target && e.target.closest ? e.target.closest(".info-tip") : null;
+    if (tip) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (infoTooltipAnchor === tip && infoTooltipEl && !infoTooltipEl.hidden) hideTip();
+      else showTip(tip);
+    } else if (infoTooltipAnchor) {
+      hideTip();
+    }
+  });
+  window.addEventListener("scroll", hideTip, true);
+  window.addEventListener("resize", hideTip);
+}
+
 function buildLanguageSelects() {
   const opts = LANGUAGE_OPTIONS.map(
     (l) => `<option value="${l.id}">${escapeHtml(l.label)}${l.id !== "auto" ? ` (${l.id})` : ""}</option>`
   ).join("");
-  ["source-lang-select", "cfg-source-lang", "cfg-target-lang", "target-lang-select", "rerun-source-lang", "rerun-target-lang"]
-    .forEach((id) => {
-      const el = $(id);
-      if (el) el.innerHTML = opts;
-    });
+  LANGUAGE_SELECT_IDS.forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.innerHTML = opts;
+      enhanceLanguageSelect(el);
+      syncLanguagePicker(el);
+    }
+  });
 
   // Only the stages a re-run can legitimately start from; COMPLETED and FAILED
   // are rejected server-side, and SOURCE_READY is included so a caller can ask
@@ -589,7 +923,7 @@ function buildLanguageSelects() {
   const fromStage = $("rerun-from-stage");
   if (fromStage) {
     fromStage.innerHTML =
-      `<option value="">Auto — from the earliest changed parameter</option>` +
+      `<option value="">Auto (earliest change)</option>` +
       PIPELINE_STAGES.filter((s) => s.id !== "COMPLETED")
         .map((s) => `<option value="${s.id}">${escapeHtml(s.short)} — ${escapeHtml(s.name)}</option>`)
         .join("");
@@ -629,40 +963,16 @@ function updateVoiceFilterCounts(barSelector = "#voice-filter-bar") {
   });
 }
 
-function applyVoiceFilter() {
-  updateVoiceFilterCounts("#voice-filter-bar");
-  document.querySelectorAll("#voice-filter-bar .voice-filter-btn").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.voiceFilter === voiceFilter);
+function filterVoicePills(barSelector, pillsSelector, filterValue, searchQuery, emptyId) {
+  updateVoiceFilterCounts(barSelector);
+  document.querySelectorAll(`${barSelector} .voice-filter-btn`).forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.voiceFilter === filterValue);
   });
-  document.querySelectorAll("#voice-pills .pill").forEach((p) => {
-    const g = p.dataset.gender || "auto";
-    const show = voiceFilter === "all" || g === voiceFilter;
-    p.hidden = !show;
-  });
-}
-
-function applyRerunVoiceFilter() {
-  updateVoiceFilterCounts("#rerun-voice-filter-bar");
-  document.querySelectorAll("#rerun-voice-filter-bar .voice-filter-btn").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.voiceFilter === rerunVoiceFilter);
-  });
-  document.querySelectorAll("#rerun-voice-pills .pill").forEach((p) => {
-    const g = p.dataset.gender || "auto";
-    const show = rerunVoiceFilter === "all" || g === rerunVoiceFilter;
-    p.hidden = !show;
-  });
-}
-
-function applyCfgVoiceFilter() {
-  updateVoiceFilterCounts("#cfg-voice-filter-bar");
-  document.querySelectorAll("#cfg-voice-filter-bar .voice-filter-btn").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.voiceFilter === cfgVoiceFilter);
-  });
-  const q = cfgVoiceSearch.trim().toLowerCase();
+  const q = (searchQuery || "").trim().toLowerCase();
   let visibleCount = 0;
-  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+  document.querySelectorAll(`${pillsSelector} .pill`).forEach((p) => {
     const g = p.dataset.gender || "auto";
-    const matchesGender = cfgVoiceFilter === "all" || g === cfgVoiceFilter;
+    const matchesGender = filterValue === "all" || g === filterValue;
     let matchesQuery = true;
     if (q) {
       const v = VOICE_OPTIONS.find((o) => o.id === p.dataset.voice);
@@ -675,12 +985,24 @@ function applyCfgVoiceFilter() {
     p.hidden = !show;
     if (show) visibleCount += 1;
   });
-  const empty = $("cfg-voice-empty");
+  const empty = $(emptyId);
   if (empty) empty.hidden = visibleCount > 0;
 }
 
-function renderCfgVoiceSummary(voiceId) {
-  const el = $("cfg-voice-summary");
+function applyVoiceFilter() {
+  filterVoicePills("#voice-filter-bar", "#voice-pills", voiceFilter, jobVoiceSearch, "job-voice-empty");
+}
+
+function applyRerunVoiceFilter() {
+  filterVoicePills("#rerun-voice-filter-bar", "#rerun-voice-pills", rerunVoiceFilter, rerunVoiceSearch, "rerun-voice-empty");
+}
+
+function applyCfgVoiceFilter() {
+  filterVoicePills("#cfg-voice-filter-bar", "#cfg-voice-pills", cfgVoiceFilter, cfgVoiceSearch, "cfg-voice-empty");
+}
+
+function renderVoiceSummaryInto(elementId, voiceId) {
+  const el = $(elementId);
   if (!el) return;
   const v = VOICE_OPTIONS.find((o) => o.id === voiceId) || VOICE_OPTIONS.find((o) => o.id === "fa-narrator-01") || VOICE_OPTIONS[0];
   if (!v) {
@@ -699,26 +1021,32 @@ function renderCfgVoiceSummary(voiceId) {
     (desc ? `<span class="voice-picker-trigger-desc">${escapeHtml(desc)}</span>` : "");
 }
 
-function selectCfgVoice(voiceId) {
-  const id = voiceId || "fa-narrator-01";
-  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
-    const isSel = p.dataset.voice === id;
-    p.classList.toggle("is-selected", isSel);
-    p.setAttribute("aria-pressed", String(isSel));
-  });
-  renderCfgVoiceSummary(id);
+function renderCfgVoiceSummary(voiceId) {
+  renderVoiceSummaryInto("cfg-voice-summary", voiceId);
 }
 
-function setCfgVoicePanelOpen(open) {
-  const toggle = $("cfg-voice-toggle");
-  const panel = $("cfg-voice-panel");
+function setVoicePanelOpen(toggleId, panelId, searchId, open) {
+  const toggle = $(toggleId);
+  const panel = $(panelId);
   if (!toggle || !panel) return;
   panel.hidden = !open;
   toggle.setAttribute("aria-expanded", String(open));
   if (open) {
-    const search = $("cfg-voice-search");
+    const search = $(searchId);
     if (search) setTimeout(() => search.focus(), 0);
   }
+}
+
+function setCfgVoicePanelOpen(open) {
+  setVoicePanelOpen("cfg-voice-toggle", "cfg-voice-panel", "cfg-voice-search", open);
+}
+
+function setJobVoicePanelOpen(open) {
+  setVoicePanelOpen("job-voice-toggle", "job-voice-panel", "job-voice-search", open);
+}
+
+function setRerunVoicePanelOpen(open) {
+  setVoicePanelOpen("rerun-voice-toggle", "rerun-voice-panel", "rerun-voice-search", open);
 }
 
 function buildVoicePills() {
@@ -756,6 +1084,16 @@ async function loadVoicesCatalog() {
   }
 }
 
+function selectCfgVoice(voiceId) {
+  const id = voiceId || "fa-narrator-01";
+  document.querySelectorAll("#cfg-voice-pills .pill").forEach((p) => {
+    const isSel = p.dataset.voice === id;
+    p.classList.toggle("is-selected", isSel);
+    p.setAttribute("aria-pressed", String(isSel));
+  });
+  renderCfgVoiceSummary(id);
+}
+
 function selectVoice(voiceId) {
   selectedVoice = voiceId;
   document.querySelectorAll("#voice-pills .pill").forEach((p) => {
@@ -763,8 +1101,7 @@ function selectVoice(voiceId) {
     p.classList.toggle("is-selected", isSel);
     p.setAttribute("aria-pressed", String(isSel));
   });
-  // Derive the caption from the same lookup that highlights the pill, so the two
-  // can never describe different voices.
+  renderVoiceSummaryInto("job-voice-summary", voiceId);
   const hintEl = $("voice-hint");
   if (hintEl) hintEl.innerHTML = renderVoiceDetailHtml(voiceId) || voiceCaption(voiceId);
   const sel = $("voice-pills") && $("voice-pills").querySelector("input, select");
@@ -831,20 +1168,39 @@ function bindEvents() {
     if (e.target === $("new-job-modal")) closeModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !$("new-job-modal").hidden) closeModal();
-    if (e.key === "Escape" && !$("rerun-modal").hidden) closeRerunModal();
-    if (e.key === "Escape" && $("cfg-voice-panel") && !$("cfg-voice-panel").hidden) setCfgVoicePanelOpen(false);
-    if (e.key === "Escape") disarmConfirm();
+    if (e.key === "Escape") {
+      if (document.querySelector(".lang-picker.is-open")) {
+        closeAllLanguagePickers();
+        return;
+      }
+      if ($("job-voice-panel") && !$("job-voice-panel").hidden) {
+        setJobVoicePanelOpen(false);
+        return;
+      }
+      if ($("rerun-voice-panel") && !$("rerun-voice-panel").hidden) {
+        setRerunVoicePanelOpen(false);
+        return;
+      }
+      if ($("cfg-voice-panel") && !$("cfg-voice-panel").hidden) {
+        setCfgVoicePanelOpen(false);
+        return;
+      }
+      if (!$("new-job-modal").hidden) closeModal();
+      if (!$("rerun-modal").hidden) closeRerunModal();
+      disarmConfirm();
+    }
   });
   // A click anywhere outside the armed pair disarms it, so the confirmation
   // never lingers after the user has moved on.
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".is-confirming, .confirm-keep")) disarmConfirm();
+    if (!e.target.closest(".lang-picker")) closeAllLanguagePickers();
     if (openCardMenuId && !e.target.closest(".job-card-menu-wrap")) {
       openCardMenuId = null;
       document.querySelectorAll(".job-card-popover").forEach((el) => { el.hidden = true; });
     }
   });
+  initInfoTooltips();
   const searchInput = $("job-search");
   if (searchInput) {
     searchInput.addEventListener("input", (e) => {
@@ -901,8 +1257,25 @@ function bindEvents() {
   if (rerunModeEl) rerunModeEl.addEventListener("change", syncRerunFormForPipelineMode);
   $("rerun-new-name").addEventListener("input", refreshRerunPreview);
   $("rerun-voice-pills").addEventListener("click", (e) => {
-    if (e.target.closest(".pill")) refreshRerunPreview();
+    if (e.target.closest(".pill")) {
+      setRerunVoicePanelOpen(false);
+      refreshRerunPreview();
+    }
   });
+  const rerunVoiceToggle = $("rerun-voice-toggle");
+  if (rerunVoiceToggle) {
+    rerunVoiceToggle.addEventListener("click", () => {
+      const panel = $("rerun-voice-panel");
+      setRerunVoicePanelOpen(panel ? panel.hidden : false);
+    });
+  }
+  const rerunVoiceSearchInput = $("rerun-voice-search");
+  if (rerunVoiceSearchInput) {
+    rerunVoiceSearchInput.addEventListener("input", (e) => {
+      rerunVoiceSearch = e.target.value;
+      applyRerunVoiceFilter();
+    });
+  }
   const rerunFilterBar = $("rerun-voice-filter-bar");
   if (rerunFilterBar) {
     rerunFilterBar.addEventListener("click", (e) => {
@@ -915,8 +1288,25 @@ function bindEvents() {
 
   $("voice-pills").addEventListener("click", (e) => {
     const pill = e.target.closest(".pill");
-    if (pill) selectVoice(pill.dataset.voice);
+    if (pill) {
+      selectVoice(pill.dataset.voice);
+      setJobVoicePanelOpen(false);
+    }
   });
+  const jobVoiceToggle = $("job-voice-toggle");
+  if (jobVoiceToggle) {
+    jobVoiceToggle.addEventListener("click", () => {
+      const panel = $("job-voice-panel");
+      setJobVoicePanelOpen(panel ? panel.hidden : false);
+    });
+  }
+  const jobVoiceSearchInput = $("job-voice-search");
+  if (jobVoiceSearchInput) {
+    jobVoiceSearchInput.addEventListener("input", (e) => {
+      jobVoiceSearch = e.target.value;
+      applyVoiceFilter();
+    });
+  }
   const filterBar = $("voice-filter-bar");
   if (filterBar) {
     filterBar.addEventListener("click", (e) => {
@@ -1070,7 +1460,11 @@ function bindFileUpload() {
     const originalLabel = btn.innerHTML;
     const setBusy = (t) => { btn.disabled = true; btn.textContent = t; };
     const setIdle = () => { btn.disabled = false; btn.innerHTML = originalLabel; };
-    const say = (t) => { if (status) status.textContent = t; };
+    const say = (t) => {
+      if (!status) return;
+      status.textContent = t;
+      status.hidden = !t;
+    };
 
     setBusy("Uploading… 0%");
     say(`Uploading ${file.name}…`);
@@ -1165,6 +1559,7 @@ function syncSettingsForm() {
   });
 
   selectCfgVoice(def.default_voice || "fa-narrator-01");
+  syncAllLanguagePickers();
 }
 
 function setSettingsStatus(message, kind) {
@@ -1256,13 +1651,19 @@ function applySettingsToJobForm() {
   $("mute-speech").checked = !!media.mute_speech;
   selectVoice(d.default_voice || "fa-narrator-01");
   syncJobFormForPipelineMode();
+  syncLanguagePicker("source-lang-select");
+  syncLanguagePicker("target-lang-select");
 }
 
 /* -------------------------------------------------------------- new job --- */
 function openModal() {
   $("new-job-modal").hidden = false;
   $("new-job-error").hidden = true;
+  setJobVoicePanelOpen(false);
+  closeAllLanguagePickers();
   syncJobFormForPipelineMode();
+  syncLanguagePicker("source-lang-select");
+  syncLanguagePicker("target-lang-select");
   if (isDownloading && $("btn-start-job")) {
     $("btn-start-job").disabled = true;
   }
@@ -1273,6 +1674,8 @@ function openModal() {
 }
 
 function closeModal() {
+  closeAllLanguagePickers();
+  setJobVoicePanelOpen(false);
   $("new-job-modal").hidden = true;
 }
 
@@ -1370,11 +1773,18 @@ async function submitNewJob(e) {
 }
 
 /* ----------------------------------------------------- pipeline mode UX --- */
+const PIPELINE_MODE_DESCRIPTIONS = {
+  regular: "Regular uses dedicated batch STT, translation, and batch TTS for highest recitation fidelity and full segment editing.",
+  live_segmented: "Live Segmented uses batch STT & word-level alignment with Live API TTS (subject to TPM, concurrency & session limits; translation shares project RPD).",
+  live_translate: "Live Translate is continuous audio-to-audio translation. Global context and preset/mirrored voice are supported; per-segment editing is unavailable.",
+};
+
 function syncJobFormForPipelineMode() {
   const sel = $("pipeline-mode-select");
   if (!sel) return;
   const mode = sel.value || "regular";
   const hint = $("pipeline-mode-hint");
+  const info = $("pipeline-mode-info");
   const notice = $("live-translate-notice");
   const ttsStrategy = $("tts-strategy-select");
   const genderSelect = $("gender-select");
@@ -1383,18 +1793,9 @@ function syncJobFormForPipelineMode() {
   if (ttsStrategy) ttsStrategy.disabled = mode !== "regular";
   if (genderSelect) genderSelect.disabled = mode === "live_translate";
 
-  if (hint) {
-    if (mode === "live_segmented") {
-      hint.textContent =
-        "Uses batch STT & word-level alignment with Live API TTS (subject to TPM, concurrency & session limits; translation shares project RPD).";
-    } else if (mode === "live_translate") {
-      hint.textContent =
-        "Continuous audio-to-audio translation. Global context and preset/mirrored voice are supported; per-segment editing is unavailable.";
-    } else {
-      hint.textContent =
-        "Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.";
-    }
-  }
+  const desc = PIPELINE_MODE_DESCRIPTIONS[mode] || PIPELINE_MODE_DESCRIPTIONS.regular;
+  if (hint) hint.textContent = desc;
+  if (info && info.setAttribute) info.setAttribute("data-tooltip", desc);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1419,6 +1820,7 @@ function syncRerunFormForPipelineMode() {
   if (!sel) return;
   const mode = sel.value || "regular";
   const hint = $("rerun-pipeline-mode-hint");
+  const info = $("rerun-pipeline-mode-info");
   const notice = $("rerun-live-translate-notice");
   const ttsStrategy = $("rerun-tts-strategy");
   const genderSelect = $("rerun-gender");
@@ -1427,18 +1829,9 @@ function syncRerunFormForPipelineMode() {
   if (ttsStrategy) ttsStrategy.disabled = mode !== "regular";
   if (genderSelect) genderSelect.disabled = mode === "live_translate";
 
-  if (hint) {
-    if (mode === "live_segmented") {
-      hint.textContent =
-        "Uses batch STT & word-level alignment with Live API TTS (subject to TPM, concurrency & session limits; translation shares project RPD).";
-    } else if (mode === "live_translate") {
-      hint.textContent =
-        "Continuous audio-to-audio translation. Global context and preset/mirrored voice are supported; per-segment editing is unavailable.";
-    } else {
-      hint.textContent =
-        "Regular uses dedicated batch TTS for highest recitation fidelity and full segment editing.";
-    }
-  }
+  const desc = PIPELINE_MODE_DESCRIPTIONS[mode] || PIPELINE_MODE_DESCRIPTIONS.regular;
+  if (hint) hint.textContent = desc;
+  if (info && info.setAttribute) info.setAttribute("data-tooltip", desc);
 }
 
 function selectRerunVoice(voiceId) {
@@ -1448,6 +1841,7 @@ function selectRerunVoice(voiceId) {
     p.classList.toggle("is-selected", isSel);
     p.setAttribute("aria-pressed", String(isSel));
   });
+  renderVoiceSummaryInto("rerun-voice-summary", voiceId);
   const hint = $("rerun-voice-hint");
   if (hint) hint.innerHTML = renderVoiceDetailHtml(voiceId) || voiceCaption(voiceId);
 }
@@ -1465,7 +1859,10 @@ function rerunMode() {
 
 function applyRerunMode() {
   const mode = rerunMode();
-  $("rerun-mode-hint").textContent = MODE_HINTS[mode];
+  const modeHint = $("rerun-mode-hint");
+  if (modeHint) modeHint.textContent = MODE_HINTS[mode];
+  const modeInfo = $("rerun-mode-info");
+  if (modeInfo && modeInfo.setAttribute) modeInfo.setAttribute("data-tooltip", MODE_HINTS[mode]);
   $("rerun-name-field").hidden = mode !== "duplicate";
   $("btn-start-rerun").textContent = MODE_BUTTONS[mode];
   $("rerun-copy-slot").hidden = mode !== "duplicate";
@@ -1479,8 +1876,17 @@ function openRerunModal(job, mode = "rerun") {
   const media = CLI_DEFAULTS.media;
   $("rerun-error").hidden = true;
   $("rerun-preview").hidden = true;
-  $("rerun-summary").textContent =
-    `Change the settings for "${job.job_id}". Stages the new settings do not affect are reused from cache.`;
+  const summaryEl = $("rerun-summary");
+  if (summaryEl) {
+    summaryEl.textContent =
+      `Change the settings for "${job.job_id}". Stages the new settings do not affect are reused from cache.`;
+  }
+  const badgeEl = $("rerun-job-badge");
+  if (badgeEl) {
+    badgeEl.textContent = job.job_id || "";
+    badgeEl.title = job.job_id || "";
+    badgeEl.hidden = !job.job_id;
+  }
 
   $("rerun-pipeline-mode").value = pipelineMode(job);
   $("rerun-source-lang").value = params.source_language || job.source_language || "en";
@@ -1501,9 +1907,15 @@ function openRerunModal(job, mode = "rerun") {
   // would silently turn a Duplicate click back into a Re-run.
   $("rerun-mode").value = mode === "duplicate" ? "duplicate" : "rerun";
   rerunVoiceFilter = "all";
+  rerunVoiceSearch = "";
+  if ($("rerun-voice-search")) $("rerun-voice-search").value = "";
   applyRerunVoiceFilter();
   selectRerunVoice(params.voice || "fa-narrator-01");
+  setRerunVoicePanelOpen(false);
+  closeAllLanguagePickers();
   syncRerunFormForPipelineMode();
+  syncLanguagePicker("rerun-source-lang");
+  syncLanguagePicker("rerun-target-lang");
 
   // The baseline is what the form was *prefilled* with, i.e. what the job
   // already ran with. Only a departure from it is an override — this is the
@@ -1528,10 +1940,15 @@ function openRerunModal(job, mode = "rerun") {
 
   $("rerun-modal").hidden = false;
   applyRerunMode();
-  setTimeout(() => $("rerun-target-lang").focus(), 30);
+  setTimeout(() => {
+    const focusTarget = mode === "duplicate" ? $("rerun-new-name") : $("rerun-pipeline-mode");
+    if (focusTarget) focusTarget.focus();
+  }, 30);
 }
 
 function closeRerunModal() {
+  closeAllLanguagePickers();
+  setRerunVoicePanelOpen(false);
   $("rerun-modal").hidden = true;
   rerunJob = null;
   rerunBaseline = null;
@@ -2540,36 +2957,75 @@ function openTypeConfirm(btn, job) {
   panel.dataset.confirmExpected = expected;
   panel.setAttribute("role", "group");
   panel.setAttribute("aria-label", "Confirm permanent deletion");
+  const fieldId = `confirm-type-field-${expected}`;
+  const hintId = `confirm-type-hint-${expected}`;
   panel.innerHTML = `
     <div class="confirm-type-head">
-      ${icon(ICONS.alert)}
-      <div>
-        <div class="confirm-type-title">This permanently deletes <b>${escapeHtml(title)}</b> and all its files</div>
-        <div class="confirm-type-sub">The source video, the dubbed output, and every transcript, translation,
-          TTS chunk and alignment file. This cannot be undone.</div>
+      <div class="confirm-type-icon" aria-hidden="true">${icon(ICONS.alert)}</div>
+      <div class="confirm-type-head-copy">
+        <div class="confirm-type-title">Permanently delete <b>${escapeHtml(title)}</b>?</div>
+        <div class="confirm-type-sub">This removes the source video, dubbed output, and every transcript, translation, TTS chunk, and alignment file. This action cannot be undone.</div>
       </div>
     </div>
     <div class="confirm-type-body">
-      <label class="confirm-type-label" for="confirm-type-field-${escapeHtml(expected)}">
-        Type <code class="confirm-type-id">${escapeHtml(expected)}</code> to confirm
-      </label>
-      <div class="confirm-type-row">
-        <input class="input confirm-type-field" id="confirm-type-field-${escapeHtml(expected)}"
-               type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
-               spellcheck="false" placeholder="${escapeHtml(expected)}"
-               aria-describedby="confirm-type-hint-${escapeHtml(expected)}">
-        <button type="button" class="btn" data-confirm-cancel>Keep job</button>
-        <button type="button" class="btn btn-danger" data-confirm-commit disabled>${icon(ICONS.trash)}Delete permanently</button>
+      <div class="confirm-type-label-row">
+        <label class="confirm-type-label" for="${escapeHtml(fieldId)}">
+          Type <code class="confirm-type-id" title="${escapeHtml(expected)}">${escapeHtml(expected)}</code> to confirm
+        </label>
+        <button type="button" class="confirm-copy-btn" data-confirm-copy title="Copy job ID to clipboard">${icon(ICONS.copy)}<span>Copy ID</span></button>
       </div>
-      <div class="confirm-type-hint" id="confirm-type-hint-${escapeHtml(expected)}">Type ${escapeHtml(expected)} exactly to enable deletion.</div>
+      <div class="confirm-type-row">
+        <input class="input confirm-type-field" id="${escapeHtml(fieldId)}"
+               type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
+               spellcheck="false" placeholder="Type exact job ID here…"
+               aria-describedby="${escapeHtml(hintId)}">
+        <div class="confirm-type-actions">
+          <button type="button" class="btn" data-confirm-cancel>Keep job</button>
+          <button type="button" class="btn btn-danger" data-confirm-commit disabled>${icon(ICONS.trash)}Delete permanently</button>
+        </div>
+      </div>
+      <div class="confirm-type-hint" id="${escapeHtml(hintId)}">Type ${escapeHtml(expected)} exactly to enable deletion.</div>
     </div>`;
 
-  const host = btn.closest(".job-head-actions") || btn.parentElement;
-  host.appendChild(panel);
+  // Place full-width directly below the job header so the back button, title,
+  // and action buttons are never squeezed inside the header grid.
+  const header = btn.closest(".job-head");
+  if (header && header.parentElement) {
+    header.insertAdjacentElement("afterend", panel);
+  } else {
+    const host = btn.closest(".job-head-actions") || btn.parentElement;
+    host.appendChild(panel);
+  }
 
   const field = panel.querySelector(".confirm-type-field");
   const commit = panel.querySelector("[data-confirm-commit]");
   const cancel = panel.querySelector("[data-confirm-cancel]");
+  const copyBtn = panel.querySelector("[data-confirm-copy]");
+
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(expected);
+        copyBtn.classList.add("is-copied");
+        const span = copyBtn.querySelector("span");
+        if (span) span.textContent = "Copied";
+        setTimeout(() => {
+          copyBtn.classList.remove("is-copied");
+          if (span) span.textContent = "Copy ID";
+        }, 1600);
+      } catch (_err) {
+        // Fallback: select the code element text so the user can Ctrl+C.
+        const idEl = panel.querySelector(".confirm-type-id");
+        if (idEl && window.getSelection) {
+          const range = document.createRange();
+          range.selectNodeContents(idEl);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+    });
+  }
 
   field.addEventListener("input", () => syncDeleteConfirmState(panel));
   // Enter in the field commits, but only once the text matches exactly.
@@ -2758,8 +3214,8 @@ function renderAlert(job, state) {
 
   const seg = segIds.length ? currentSegments.find((s) => s.id === segIds[0]) : null;
   const segRef = seg
-    ? `Failed segment: #${seg.id} — ${formatClockMs(seg.start_ms)} → ${formatClockMs(seg.end_ms)} (${humanDuration(seg.end_ms - seg.start_ms)})`
-    : segIds.length ? `Failed segment: ${segIds.map((s) => `#${s}`).join(", ")}` : "";
+    ? `<span class="alert-ref-label">Failed segment</span><span class="alert-ref-id">#${escapeHtml(seg.id)}</span><span class="alert-ref-sep">·</span><span>${escapeHtml(formatClockMs(seg.start_ms))} → ${escapeHtml(formatClockMs(seg.end_ms))}</span><span class="alert-ref-dur">(${escapeHtml(humanDuration(seg.end_ms - seg.start_ms))})</span>`
+    : segIds.length ? `<span class="alert-ref-label">Failed segments</span><span class="alert-ref-id">${escapeHtml(segIds.map((s) => `#${s}`).join(", "))}</span>` : "";
 
   slot.innerHTML = `
     <div class="alert alert-error">
@@ -2770,7 +3226,7 @@ function renderAlert(job, state) {
           ${code ? `<span class="error-code">${escapeHtml(code)}</span>` : ""}
         </div>
         <div class="alert-msg">${linkifySegmentErrorText(message)}</div>
-        ${segRef ? `<div class="alert-ref">${escapeHtml(segRef)}</div>` : ""}
+        ${segRef ? `<div class="alert-ref">${segRef}</div>` : ""}
         <div class="alert-actions">
           ${seg ? `<button type="button" class="btn btn-warning" data-action="alert-regen" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.rotate)}Regenerate ${escapeHtml(seg.id)}</button>` : ""}
           ${seg ? `<button type="button" class="btn btn-success" data-action="alert-approve" data-seg="${escapeHtml(seg.id)}">${icon(ICONS.checkCircle)}Accept alignment</button>` : ""}
