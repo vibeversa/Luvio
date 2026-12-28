@@ -273,6 +273,8 @@ class StudioApplication:
         # 1. Canonical shortcuts
         rel_path: str | None = None
         key_clean = artifact_key.strip("/")
+        if key_clean == "thumbnail":
+            return self._ensure_job_thumbnail(job_id, job_dir, manifest)
         if key_clean == "source_video":
             input_path = getattr(manifest, "input_path", "") or ""
             if not input_path:
@@ -317,6 +319,65 @@ class StudioApplication:
         if not target.is_file():
             raise FileNotFoundError(f"Media artifact not found: {artifact_key} (resolved to {rel_path})")
         return target
+
+    def _ensure_job_thumbnail(self, job_id: str, job_dir: Path, manifest: Any) -> Path:
+        """Return a cached JPEG thumbnail for the job's input video (or final video fallback)."""
+        thumb_dir = job_dir / "source"
+        thumb_path = thumb_dir / "thumbnail.jpg"
+        if thumb_path.is_file() and thumb_path.stat().st_size > 0:
+            return thumb_path
+
+        video_path: Path | None = None
+        input_path = getattr(manifest, "input_path", "") or ""
+        if input_path:
+            cand = Path(input_path).resolve()
+            if cand.suffix.lower() in self._VIDEO_EXTENSIONS and cand.is_file() and cand.stat().st_size > 0:
+                video_path = cand
+        if video_path is None:
+            final_rel = manifest.artifacts.get("final", "output/final.mp4")
+            cand = (job_dir / final_rel).resolve()
+            if cand.is_relative_to(job_dir.resolve()) and cand.is_file() and cand.stat().st_size > 0:
+                video_path = cand
+        if video_path is None:
+            raise FileNotFoundError(f"No video source available to generate thumbnail for job {job_id}")
+
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            raise FileNotFoundError("ffmpeg not available to generate thumbnail")
+
+        thumb_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = thumb_dir / f".thumbnail.{os.getpid()}.{time.time_ns()}.jpg"
+        try:
+            for seek_s in ("0.5", "0"):
+                cmd = [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-ss",
+                    seek_s,
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=320:-2",
+                    "-q:v",
+                    "4",
+                    str(tmp_path),
+                ]
+                proc = SubprocessManager.run_tracked(cmd, job_id=job_id, timeout=15)
+                if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+                    os.replace(tmp_path, thumb_path)
+                    return thumb_path
+            raise FileNotFoundError(f"Failed to extract thumbnail frame for job {job_id}")
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     def get_job_dir(self, job_id: str, base_dir: Path | None = None) -> Path:
         base = base_dir or self.base_dir

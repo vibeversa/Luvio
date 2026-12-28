@@ -163,6 +163,10 @@ let timelineInstance = null;
 let currentSegments = [];
 let currentJob = null;
 let allJobs = [];
+let jobListFilter = "all"; // all | active | completed | failed | paused
+let jobListSearch = "";
+let jobListSort = "recent"; // recent | name | duration
+let openCardMenuId = null;
 
 let filterFlaggedOnly = false;
 let expandAllState = false;
@@ -219,6 +223,7 @@ const ICONS = {
   zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>',
   rotate: '<path d="M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>',
   bolt: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>',
+  more: '<circle cx="12" cy="5" r="1.5"></circle><circle cx="12" cy="12" r="1.5"></circle><circle cx="12" cy="19" r="1.5"></circle>',
 };
 
 /**
@@ -277,6 +282,43 @@ function humanDuration(ms) {
   const m = Math.floor(totalS / 60);
   const s = Math.round(totalS % 60);
   return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function formatDurationBadge(ms) {
+  if (!ms || ms <= 0) return "";
+  const totalS = Math.round(ms / 1000);
+  const h = Math.floor(totalS / 3600);
+  const m = Math.floor((totalS % 3600) / 60);
+  const s = totalS % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function displayJobTitle(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "Untitled";
+  return s.replace(/_+/g, " ").replace(/\s+/g, " ").trim() || s;
+}
+
+function shortLangCode(code) {
+  if (!code || code === "auto") return "AUTO";
+  return String(code).split(/[-_]/)[0].toUpperCase();
+}
+
+function compactVoiceLabel(voice) {
+  if (!voice) return { text: "", title: "" };
+  const raw = String(voice).trim();
+  const autoMatch = raw.match(/^Auto\s*\(([^)]+)\)$/i);
+  if (autoMatch) {
+    const names = autoMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+    if (names.length > 2) {
+      return { text: `Auto (${names[0]} +${names.length - 1})`, title: raw };
+    }
+    if (names.length === 1) {
+      return { text: `Auto · ${names[0]}`, title: raw };
+    }
+  }
+  return { text: raw, title: raw };
 }
 
 function basename(p) {
@@ -509,14 +551,15 @@ function renderSidebarJobs() {
 
   wrap.innerHTML = allJobs.slice(0, 20).map((job) => {
     const state = jobState(job);
-    const title = job.job_id || basename(job.input_path);
+    const rawTitle = job.job_id || basename(job.input_path);
+    const title = displayJobTitle(rawTitle);
     const meta = sidebarJobMeta(job);
     const isActive = currentView === "job" && job.job_id === activeJobId;
     return `
       <button type="button" class="sidebar-job-item${isActive ? " is-active" : ""}"
               data-sidebar-job="${escapeHtml(job.job_id)}"
               role="listitem"
-              title="${escapeHtml(title)} — ${escapeHtml(meta.text)}">
+              title="${escapeHtml(rawTitle)} — ${escapeHtml(meta.text)}">
         <span class="sidebar-job-icon">${STATE_ICON[state] || STATE_ICON.pending}</span>
         <span class="sidebar-job-body">
           <span class="sidebar-job-title">${escapeHtml(title)}</span>
@@ -797,6 +840,33 @@ function bindEvents() {
   // never lingers after the user has moved on.
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".is-confirming, .confirm-keep")) disarmConfirm();
+    if (openCardMenuId && !e.target.closest(".job-card-menu-wrap")) {
+      openCardMenuId = null;
+      document.querySelectorAll(".job-card-popover").forEach((el) => { el.hidden = true; });
+    }
+  });
+  const searchInput = $("job-search");
+  if (searchInput) {
+    searchInput.addEventListener("input", (e) => {
+      jobListSearch = e.target.value;
+      renderJobList();
+    });
+  }
+  const sortSelect = $("job-sort");
+  if (sortSelect) {
+    sortSelect.addEventListener("change", (e) => {
+      jobListSort = e.target.value;
+      renderJobList();
+    });
+  }
+  document.querySelectorAll("#job-filter-chips .filter-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      jobListFilter = chip.dataset.filter || "all";
+      document.querySelectorAll("#job-filter-chips .filter-chip").forEach((c) => {
+        c.classList.toggle("is-active", c.dataset.filter === jobListFilter);
+      });
+      renderJobList();
+    });
   });
   $("new-job-form").addEventListener("submit", submitNewJob);
 
@@ -1677,63 +1747,155 @@ function renderStats() {
 /** One segment of a horizontal step-dot bar, per real pipeline stage. */
 function renderStepDots(job) {
   const p = stageProgress(job);
-  return `<div class="step-dots">${STAGE_IDS.map((id) => {
+  const stageMeta = (id) => PIPELINE_STAGES.find((s) => s.id === id) || { short: id, name: id };
+  const dots = STAGE_IDS.map((id) => {
     let cls = "";
-    if (p.failedStage === id) cls = "is-failed";
-    else if (p.done.has(id)) cls = "is-done";
-    else if (p.skipped && p.skipped.has(id)) cls = "is-skipped";
-    else if (p.state === "running" && id === p.currentId) cls = "is-current";
-    return `<span class="sd ${cls}"></span>`;
-  }).join("")}</div>`;
+    let statusText = "Pending";
+    if (p.failedStage === id) { cls = "is-failed"; statusText = "Failed"; }
+    else if (p.done.has(id)) { cls = "is-done"; statusText = "Completed"; }
+    else if (p.skipped && p.skipped.has(id)) { cls = "is-skipped"; statusText = "Skipped"; }
+    else if (p.state === "running" && id === p.currentId) { cls = "is-current"; statusText = "In progress"; }
+    const label = `${stageMeta(id).name} — ${statusText}`;
+    return `<span class="sd ${cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"></span>`;
+  }).join("");
+  const isCompleted = p.state === "completed";
+  const activeTotal = STAGE_IDS.filter((id) => !(p.skipped && p.skipped.has(id))).length || STAGE_IDS.length;
+  const curStage = p.currentId ? stageMeta(p.currentId).short : "";
+  const label = isCompleted
+    ? `${p.doneCount}/${activeTotal} stages`
+    : p.failedStage
+      ? `Stopped at ${stageMeta(p.failedStage).short}`
+      : `${p.doneCount}/${activeTotal}${curStage ? " · " + curStage : ""}`;
+  return `<div class="step-row${isCompleted ? " is-complete" : ""}"><div class="step-dots">${dots}</div><span class="step-label">${escapeHtml(label)}</span></div>`;
 }
 
-function jobStatusLine(job) {
+function jobStatusBadge(job) {
   const p = stageProgress(job);
   const state = p.state;
-
   if (state === "completed") {
-    return `<span class="s-green">Completed</span>`;
+    return `<span class="status-badge is-green">Completed</span>`;
   }
   if (state === "failed") {
     const stage = PIPELINE_STAGES.find((s) => s.id === job.failed_stage);
-    return `<span class="s-red">Failed at ${escapeHtml(stage ? stage.short : job.failed_stage || "unknown")}</span>`;
+    return `<span class="status-badge is-red">Failed · ${escapeHtml(stage ? stage.short : job.failed_stage || "Error")}</span>`;
   }
   if (state === "paused") {
     const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
-    return `<span class="s-amber">Paused at ${escapeHtml(stage ? stage.short : "—")}</span>`;
+    return `<span class="status-badge is-amber">Paused · ${escapeHtml(stage ? stage.short : "—")}</span>`;
   }
   if (state === "stopped") {
-    const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
-    return `<span class="s-amber">${p.percent}% — stopped at ${escapeHtml(stage ? stage.short : "—")}</span>`;
+    return `<span class="status-badge is-amber">${p.percent}% · Stopped</span>`;
   }
   if (state === "cancelled") {
-    return `<span class="s-muted">Cancelled</span>`;
+    return `<span class="status-badge is-muted">Cancelled</span>`;
   }
   if (state === "running") {
     const stage = PIPELINE_STAGES.find((s) => s.id === p.currentId);
-    return `<span class="s-amber">${p.percent}% — ${escapeHtml(stage ? stage.short : "starting")}</span>`;
+    return `<span class="status-badge is-blue">${p.percent}% · ${escapeHtml(stage ? stage.short : "Starting")}</span>`;
   }
-  return `<span class="s-muted">Not started</span>`;
+  return `<span class="status-badge is-muted">Not started</span>`;
 }
 
-/** A real frame from the input video when available (or rendered fallback), else a film tile. */
+function jobStatusLine(job) {
+  return jobStatusBadge(job);
+}
+
+/** A real cached JPEG frame from the input video when available (or rendered fallback), else a film tile. */
 function renderThumb(job) {
-  const hasSourceVideo = Boolean(job.has_source_video);
-  const hasFinal = Boolean(job.artifacts && job.artifacts.final);
-  const artifactKey = hasSourceVideo ? "source_video" : hasFinal ? "final" : null;
-  if (!artifactKey) {
-    return `<div class="job-thumb">${icon(ICONS.film)}</div>`;
+  const hasMedia = Boolean(job.has_source_video || (job.artifacts && job.artifacts.final));
+  const durBadge = formatDurationBadge(job.source_duration_ms);
+  const durHtml = durBadge ? `<span class="job-thumb-dur">${escapeHtml(durBadge)}</span>` : "";
+  if (!hasMedia) {
+    return `<div class="job-thumb">${icon(ICONS.film)}${durHtml}</div>`;
   }
-  const src = `/media/${encodeURIComponent(job.job_id)}/${artifactKey}#t=0.1`;
-  const video = `<video muted playsinline preload="metadata" data-src="${src}" aria-hidden="true"></video>`;
-  const glyph = `<span class="play-glyph">${icon(ICONS.film)}</span>`;
-  return `<div class="job-thumb is-live">${glyph}${video}</div>`;
+  const src = `/media/${encodeURIComponent(job.job_id)}/thumbnail`;
+  return `<div class="job-thumb is-live">${icon(ICONS.film)}<img src="${src}" loading="lazy" decoding="async" alt="" aria-hidden="true">${durHtml}</div>`;
+}
+
+function matchesJobFilter(job, filter) {
+  if (filter === "all") return true;
+  const s = jobState(job);
+  if (filter === "active") return s === "running";
+  if (filter === "completed") return s === "completed";
+  if (filter === "failed") return s === "failed";
+  if (filter === "paused") return s === "paused" || s === "stopped" || s === "cancelled";
+  return true;
+}
+
+function filteredSortedJobs() {
+  const q = jobListSearch.trim().toLowerCase();
+  const filtered = allJobs.filter((job) => {
+    if (!matchesJobFilter(job, jobListFilter)) return false;
+    if (!q) return true;
+    const rawTitle = String(job.job_id || basename(job.input_path) || "").toLowerCase();
+    const cleanTitle = displayJobTitle(rawTitle).toLowerCase();
+    const voice = String(jobVoiceLabel(job) || "").toLowerCase();
+    const langs = `${job.source_language || ""} ${job.target_language || ""} ${languageName(job.source_language)} ${languageName(job.target_language)}`.toLowerCase();
+    return rawTitle.includes(q) || cleanTitle.includes(q) || voice.includes(q) || langs.includes(q);
+  });
+
+  const sorted = filtered.slice();
+  if (jobListSort === "name") {
+    sorted.sort((a, b) => displayJobTitle(a.job_id || basename(a.input_path)).localeCompare(displayJobTitle(b.job_id || basename(b.input_path))));
+  } else if (jobListSort === "duration") {
+    sorted.sort((a, b) => (b.source_duration_ms || 0) - (a.source_duration_ms || 0));
+  } else {
+    sorted.sort((a, b) => {
+      const aRun = jobState(a) === "running" ? 1 : 0;
+      const bRun = jobState(b) === "running" ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+      return (b.updated_at || 0) - (a.updated_at || 0);
+    });
+  }
+  return sorted;
+}
+
+function renderCardActions(job, state) {
+  const jid = encodeURIComponent(job.job_id);
+  const parts = [];
+  if (state === "completed" && job.artifacts && job.artifacts.final) {
+    const outName = basename(job.output_path) || `${job.job_id}_dubbed.mp4`;
+    parts.push(`<a class="card-act-btn is-download" href="/media/${jid}/final" download="${escapeHtml(outName)}" title="Download dubbed video" aria-label="Download" data-card-stop>${icon(ICONS.download)}</a>`);
+  } else if (state === "paused" || state === "stopped") {
+    parts.push(`<button type="button" class="card-act-btn is-resume" data-card-act="resume" title="Resume job" aria-label="Resume">${icon(ICONS.play)}</button>`);
+  } else if (state === "failed" || state === "cancelled") {
+    parts.push(`<button type="button" class="card-act-btn is-retry" data-card-act="retry" title="Retry job" aria-label="Retry">${icon(ICONS.rotate)}</button>`);
+  }
+  const menuOpen = openCardMenuId === job.job_id;
+  const dupDisabled = state === "running" ? " disabled" : "";
+  parts.push(`
+    <div class="job-card-menu-wrap" data-card-stop>
+      <button type="button" class="card-act-btn" data-card-menu-toggle="${escapeHtml(job.job_id)}" title="More actions" aria-label="More actions" aria-expanded="${menuOpen ? "true" : "false"}">${icon(ICONS.more)}</button>
+      <div class="job-card-popover" role="menu"${menuOpen ? "" : " hidden"}>
+        <button type="button" class="popover-item" role="menuitem" data-card-act="duplicate"${dupDisabled}>${icon(ICONS.copy)}Duplicate&hellip;</button>
+        <button type="button" class="popover-item is-danger" role="menuitem" data-card-act="delete">${icon(ICONS.trash)}Delete&hellip;</button>
+      </div>
+    </div>`);
+  return `<div class="job-card-actions">${parts.join("")}</div>`;
+}
+
+function updateFilterChipCounts() {
+  const counts = { all: allJobs.length, active: 0, completed: 0, failed: 0, paused: 0 };
+  allJobs.forEach((j) => {
+    const s = jobState(j);
+    if (s === "running") counts.active++;
+    else if (s === "completed") counts.completed++;
+    else if (s === "failed") counts.failed++;
+    else if (s === "paused" || s === "stopped" || s === "cancelled") counts.paused++;
+  });
+  Object.entries(counts).forEach(([k, v]) => {
+    const el = $(`fc-${k}`);
+    if (el) el.textContent = v;
+  });
 }
 
 function renderJobList() {
   renderSidebarJobs();
+  updateFilterChipCounts();
+  const toolbar = $("job-toolbar");
   const list = $("job-list");
   if (!allJobs.length) {
+    if (toolbar) toolbar.hidden = true;
     // A first-run dashboard should say what the tool is for and offer the one
     // action that matters, rather than reporting an absence in a grey box.
     list.innerHTML = `
@@ -1753,49 +1915,134 @@ function renderJobList() {
     return;
   }
 
-  list.innerHTML = allJobs.map((job) => {
+  if (toolbar) toolbar.hidden = false;
+  const visibleJobs = filteredSortedJobs();
+  if (!visibleJobs.length) {
+    list.innerHTML = `
+      <div class="empty-filtered">
+        <p>No jobs match the current search or filter.</p>
+        <button type="button" class="btn" id="btn-clear-job-filters">Clear filters</button>
+      </div>`;
+    const clearBtn = $("btn-clear-job-filters");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        jobListFilter = "all";
+        jobListSearch = "";
+        const inp = $("job-search");
+        if (inp) inp.value = "";
+        document.querySelectorAll("#job-filter-chips .filter-chip").forEach((c) => {
+          c.classList.toggle("is-active", c.dataset.filter === "all");
+        });
+        renderJobList();
+      });
+    }
+    return;
+  }
+
+  list.innerHTML = visibleJobs.map((job) => {
     const state = jobState(job);
-    const title = job.job_id || basename(job.input_path);
-    const dur = humanDuration(job.source_duration_ms);
-    const voice = jobVoiceLabel(job);
+    const rawTitle = job.job_id || basename(job.input_path);
+    const title = displayJobTitle(rawTitle);
+    const srcLang = shortLangCode(job.source_language);
+    const tgtLang = shortLangCode(job.target_language);
+    const langTitle = `${languageName(job.source_language)} → ${languageName(job.target_language)}`;
+    const voiceObj = compactVoiceLabel(jobVoiceLabel(job));
     const segCount = job.segment_count != null ? job.segment_count : null;
+    const mode = pipelineMode(job);
+    const modeLabel = mode !== "regular" ? pipelineModeLabel(mode) : "";
+    const segOrMode = modeLabel && !segCount
+      ? `<span class="m mode-chip">${icon(ICONS.zap)}${escapeHtml(modeLabel)}</span>`
+      : segCount != null
+        ? `<span class="m">${icon(ICONS.list)}${segCount} seg${segCount === 1 ? "" : "s"}</span>`
+        : "";
 
     return `
-      <article class="job-card${job.job_id === activeJobId ? " is-active" : ""}" data-job="${escapeHtml(job.job_id)}"
+      <article class="job-card state-${state}${job.job_id === activeJobId ? " is-active" : ""}" data-job="${escapeHtml(job.job_id)}"
                tabindex="0" role="button" aria-label="Open job ${escapeHtml(title)}">
         ${renderThumb(job)}
         <div class="job-body">
-          <div class="job-title-row">
-            ${STATE_ICON[state]}
-            <span class="job-title">${escapeHtml(title)}</span>
+          <div class="job-head-line">
+            <div class="job-title-row">
+              ${STATE_ICON[state]}
+              <span class="job-title" title="${escapeHtml(rawTitle)}">${escapeHtml(title)}</span>
+            </div>
+            <div class="job-right-meta">
+              ${jobStatusBadge(job)}
+              ${renderCardActions(job, state)}
+            </div>
           </div>
           <div class="job-meta-row">
-            <span class="m lang-pair">${icon(ICONS.languages)}${escapeHtml(languageName(job.source_language))} → ${escapeHtml(languageName(job.target_language))}</span>
-            <span class="m">${icon(ICONS.clock)}${escapeHtml(dur)}</span>
-            <span class="m">${escapeHtml(relativeTime(job.updated_at))}</span>
-            ${segCount != null ? `<span class="m">${icon(ICONS.list)}${segCount} segment${segCount === 1 ? "" : "s"}</span>` : ""}
-            ${voice ? `<span class="m">${icon(ICONS.mic)}${escapeHtml(voice)}</span>` : ""}
+            <span class="m lang-chip" title="${escapeHtml(langTitle)}">${icon(ICONS.languages)}${escapeHtml(srcLang)} → ${escapeHtml(tgtLang)}</span>
+            <span class="m" title="${job.updated_at ? escapeHtml(new Date(job.updated_at * 1000).toLocaleString()) : ""}">${escapeHtml(relativeTime(job.updated_at))}</span>
+            ${segOrMode}
+            ${voiceObj.text ? `<span class="m voice-meta" title="${escapeHtml(voiceObj.title)}">${icon(ICONS.mic)}${escapeHtml(voiceObj.text)}</span>` : ""}
           </div>
           ${renderStepDots(job)}
-          <div class="job-status-line">${jobStatusLine(job)}</div>
         </div>
       </article>`;
   }).join("");
 
-  list.querySelectorAll(".job-card").forEach((card) => {
-    const open = () => selectJob(card.dataset.job);
-    card.addEventListener("click", open);
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+  list.querySelectorAll(".job-thumb img").forEach((img) => {
+    img.addEventListener("load", () => img.classList.add("is-loaded"));
+    img.addEventListener("error", () => {
+      const wrap = img.closest(".job-thumb");
+      if (wrap) wrap.classList.remove("is-live");
+      img.remove();
     });
   });
 
-  // Lazily attach thumbnail sources only for cards near the viewport.
-  if (thumbObserver) {
-    list.querySelectorAll("video[data-src]").forEach((v) => thumbObserver.observe(v));
-  } else {
-    list.querySelectorAll("video[data-src]").forEach((v) => { v.src = v.dataset.src; });
-  }
+  list.querySelectorAll(".job-card").forEach((card) => {
+    const jobId = card.dataset.job;
+    const jobObj = allJobs.find((j) => j.job_id === jobId);
+    const open = () => selectJob(jobId);
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-card-stop], [data-card-act]")) return;
+      open();
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.target.closest("[data-card-stop], [data-card-act]")) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+    });
+    card.querySelectorAll("[data-card-stop]").forEach((el) => {
+      el.addEventListener("click", (e) => e.stopPropagation());
+    });
+    const menuBtn = card.querySelector("[data-card-menu-toggle]");
+    if (menuBtn) {
+      menuBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nextOpen = openCardMenuId !== jobId;
+        openCardMenuId = nextOpen ? jobId : null;
+        list.querySelectorAll(".job-card-popover").forEach((p) => { p.hidden = true; });
+        list.querySelectorAll("[data-card-menu-toggle]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+        if (nextOpen) {
+          const pop = menuBtn.parentElement.querySelector(".job-card-popover");
+          if (pop) pop.hidden = false;
+          menuBtn.setAttribute("aria-expanded", "true");
+        }
+      });
+    }
+    card.querySelectorAll("[data-card-act]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!jobObj) return;
+        const act = btn.dataset.cardAct;
+        openCardMenuId = null;
+        const pop = card.querySelector(".job-card-popover");
+        if (pop) pop.hidden = true;
+        if (act === "resume" || act === "retry") {
+          handleJobAction(act, jobObj);
+        } else if (act === "duplicate") {
+          openRerunModal(jobObj, "duplicate");
+        } else if (act === "delete") {
+          selectJob(jobId);
+          setTimeout(() => {
+            const delBtn = document.querySelector('#job-actions [data-action="delete"]');
+            if (delBtn) openTypeConfirm(delBtn, jobObj);
+          }, 120);
+        }
+      });
+    });
+  });
 }
 
 /* ----------------------------------------------------------- job detail --- */

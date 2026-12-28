@@ -108,6 +108,24 @@
           <h2>Recent Jobs</h2>
           <button type="button" class="link-btn" data-open-modal>+ New Job</button>
         </div>
+        <div class="job-toolbar" id="job-toolbar" hidden>
+          <div class="job-search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+            <input type="search" id="job-search" class="job-search-input" placeholder="Search jobs…" aria-label="Search jobs" autocomplete="off">
+          </div>
+          <div class="job-filter-chips" id="job-filter-chips" role="tablist" aria-label="Filter jobs by status">
+            <button type="button" class="filter-chip is-active" data-filter="all">All <span class="fc-count" id="fc-all">0</span></button>
+            <button type="button" class="filter-chip" data-filter="active">Active <span class="fc-count" id="fc-active">0</span></button>
+            <button type="button" class="filter-chip" data-filter="completed">Completed <span class="fc-count" id="fc-completed">0</span></button>
+            <button type="button" class="filter-chip" data-filter="failed">Failed <span class="fc-count" id="fc-failed">0</span></button>
+            <button type="button" class="filter-chip" data-filter="paused">Paused <span class="fc-count" id="fc-paused">0</span></button>
+          </div>
+          <select id="job-sort" class="job-sort-select" aria-label="Sort jobs">
+            <option value="recent">Newest</option>
+            <option value="name">Name</option>
+            <option value="duration">Duration</option>
+          </select>
+        </div>
         <div class="job-list" id="job-list"></div>
       </section>
 
