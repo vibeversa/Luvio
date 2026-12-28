@@ -350,7 +350,7 @@ class StudioApplication:
         try:
             for seek_s in ("0.5", "0"):
                 cmd = [
-                    ffmpeg,
+                    str(ffmpeg),
                     "-hide_banner",
                     "-loglevel",
                     "error",

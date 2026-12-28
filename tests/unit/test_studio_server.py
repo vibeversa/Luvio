@@ -200,6 +200,54 @@ class TestStudioServer:
             urllib.request.urlopen(f"{base_url}/media/bad_job/source_video")
         assert exc_info.value.code == 403
 
+    def test_thumbnail_endpoint_generates_and_serves_jpeg(self, studio_server):
+        import subprocess
+
+        from app.ffmpeg import find_ffmpeg
+
+        try:
+            ffmpeg = find_ffmpeg()
+        except Exception:
+            pytest.skip("ffmpeg not available")
+
+        base_url, _app, tmp_path = studio_server
+        uploads = tmp_path / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        src_video = uploads / "thumb_src.mp4"
+        subprocess.run(
+            [
+                str(ffmpeg),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=160x90:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(src_video),
+            ],
+            check=True,
+            timeout=15,
+        )
+
+        job_dir = tmp_path / "jobs" / "thumb_job"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        v2manifest.save_manifest(job_dir, v2manifest.JobManifest(job_id="thumb_job", input_path=str(src_video)))
+
+        with urllib.request.urlopen(f"{base_url}/media/thumb_job/thumbnail") as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Type") == "image/jpeg"
+            data = resp.read()
+            assert data.startswith(b"\xff\xd8")
+
+        cached = job_dir / "source" / "thumbnail.jpg"
+        assert cached.is_file() and cached.stat().st_size > 0
+
     def test_media_path_traversal_rejected(self, studio_server):
         base_url, app, tmp_path = studio_server
         job_dir = tmp_path / "jobs" / "media_job"
