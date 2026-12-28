@@ -16,6 +16,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/studio.css">
+  <link rel="stylesheet" href="/static/guide.css">
 </head>
 <body>
 <div class="app-shell">
@@ -47,6 +48,13 @@
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
         Settings
+      </button>
+      <button type="button" class="nav-item" data-view="guide" id="nav-guide">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+        User Guide
       </button>
     </nav>
 
@@ -81,6 +89,12 @@
         <p id="page-subtitle">Manage the local dubbing pipeline from source to final render</p>
       </div>
       <div class="topbar-actions">
+        <button type="button" class="icon-btn mobile-guide-link" id="btn-mobile-guide" title="User Guide" aria-label="User Guide">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+        </button>
         <button type="button" class="icon-btn theme-toggle" id="btn-theme-toggle" title="Switch to light theme" aria-label="Switch to light theme" aria-pressed="false">
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -560,6 +574,339 @@
         </div>
       </section>
 
+      <!-- ---------- User Guide ---------- -->
+      <section class="view" id="view-guide" hidden>
+        <div class="guide-layout">
+          <div class="guide-body">
+            <section class="guide-quick-start" aria-label="Quick Start">
+              <div class="guide-qs-head">
+                <div class="guide-qs-title-group">
+                  <span class="guide-qs-badge">Quick Start</span>
+                  <h2 class="guide-qs-heading">From source video to dubbed MP4 in 5 steps</h2>
+                </div>
+              </div>
+              <ol class="guide-qs-steps">
+                <li class="guide-qs-step">
+                  <span class="guide-qs-num">1</span>
+                  <div class="guide-qs-content">
+                    <span class="guide-qs-step-title">Select a video</span>
+                    <span class="guide-qs-step-desc">Local file or URL</span>
+                  </div>
+                </li>
+                <li class="guide-qs-step">
+                  <span class="guide-qs-num">2</span>
+                  <div class="guide-qs-content">
+                    <span class="guide-qs-step-title">Choose languages</span>
+                    <span class="guide-qs-step-desc">Source &amp; target</span>
+                  </div>
+                </li>
+                <li class="guide-qs-step">
+                  <span class="guide-qs-num">3</span>
+                  <div class="guide-qs-content">
+                    <span class="guide-qs-step-title">Choose a voice</span>
+                    <span class="guide-qs-step-desc">Pick a speaker profile</span>
+                  </div>
+                </li>
+                <li class="guide-qs-step">
+                  <span class="guide-qs-num">4</span>
+                  <div class="guide-qs-content">
+                    <span class="guide-qs-step-title">Start dubbing</span>
+                    <span class="guide-qs-step-desc"><span class="guide-qs-pill">Regular mode</span> recommended</span>
+                  </div>
+                </li>
+                <li class="guide-qs-step">
+                  <span class="guide-qs-num">5</span>
+                  <div class="guide-qs-content">
+                    <span class="guide-qs-step-title">Review &amp; download</span>
+                    <span class="guide-qs-step-desc">Export final MP4</span>
+                  </div>
+                </li>
+              </ol>
+            </section>
+
+            <section class="guide-section" id="guide-introduction">
+              <h2>1. Introduction</h2>
+              <p>
+                <strong>Luvio</strong> dubs videos into another language with AI. Provide a local video file or
+                a supported video URL, choose a language and voice, and Luvio exports a new MP4 keeping the
+                original video picture with a translated voice track.
+              </p>
+              <p>
+                Luvio extracts the speech, translates it, generates a new voice track, mixes it with the
+                original background audio, and lets you review or adjust the result before downloading.
+              </p>
+            </section>
+
+            <section class="guide-section" id="guide-getting-started">
+              <h2>2. Getting Started</h2>
+              <p>Make sure a valid Google API key is configured before creating your first project.</p>
+
+              <ol class="guide-steps">
+                <li>
+                  <strong>Open <span class="guide-ui">New Dubbing Job</span></strong>
+                  <p>Click <span class="guide-ui">New Dubbing Job</span> in the sidebar or <span class="guide-ui">+ New Job</span> on the <span class="guide-ui">Dashboard</span>.</p>
+                </li>
+                <li>
+                  <strong>Select a video</strong>
+                  <p>Fill in either <span class="guide-ui">YouTube / URL</span> or <span class="guide-ui">Source Video Path</span> (or click <span class="guide-ui">Browse…</span> to upload a local file). Use only one.</p>
+                </li>
+                <li>
+                  <strong>Choose languages</strong>
+                  <p>Set <span class="guide-ui">Source Language</span> (or leave on <span class="guide-ui">Auto Detect</span>) and pick your <span class="guide-ui">Target Language</span>.</p>
+                </li>
+                <li>
+                  <strong>Choose a Pipeline Mode</strong>
+                  <p>Keep <span class="guide-ui">Regular (Batch STT &amp; TTS)</span> for the best quality and segment editing.</p>
+                </li>
+                <li>
+                  <strong>Choose a voice</strong>
+                  <p>Under <span class="guide-ui">Voice Profile</span>, click <span class="guide-ui">Change</span>. Use <span class="guide-ui">Default Narrator</span> for one speaker, <span class="guide-ui">Auto Match</span> for multiple speakers, or pick a named voice.</p>
+                </li>
+                <li>
+                  <strong>Optional details</strong>
+                  <p>Leave <span class="guide-ui">Job Title</span> and <span class="guide-ui">Output Path</span> blank for automatic names, and leave <span class="guide-ui">Advanced Options</span> collapsed unless you need custom mixing or YouTube cookies.</p>
+                </li>
+                <li>
+                  <strong>Start dubbing</strong>
+                  <p>Click <span class="guide-ui">Create Job</span>. Track progress in <span class="guide-ui">Pipeline Progress</span> (URL jobs show a download indicator first).</p>
+                </li>
+                <li>
+                  <strong>Review and download</strong>
+                  <p>When status reaches <strong>Completed</strong>, preview in <span class="guide-ui">Media Preview</span> and click <span class="guide-ui">Download</span>.</p>
+                </li>
+              </ol>
+
+              <div class="guide-note is-tip">
+                <strong>First-time tip:</strong> Keep <strong>Regular</strong> mode and default audio settings. You can always adjust them later with <strong>Duplicate…</strong> or <strong>Re-run…</strong>.
+              </div>
+            </section>
+
+            <section class="guide-section" id="guide-settings">
+              <h2>3. Settings Explained</h2>
+              <p>If you're new to Luvio, you can leave most settings at their default values.</p>
+
+              <h3>Language Settings</h3>
+              <div class="guide-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Setting</th>
+                      <th>Purpose</th>
+                      <th>Default</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Source Language</strong></td>
+                      <td>Language spoken in the original video.</td>
+                      <td>English in Settings (<strong>Auto Detect</strong> per job)</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Target Language</strong></td>
+                      <td>Language to dub the video into.</td>
+                      <td>Persian / Farsi</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3>Pipeline Mode</h3>
+              <div class="guide-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Option</th>
+                      <th>When to use it</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Regular (Batch STT &amp; TTS)</strong></td>
+                      <td><strong>Recommended.</strong> Highest quality and full per-segment editing.</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Live Segmented (Live API TTS)</strong></td>
+                      <td>Uses word-level alignment with live speech synthesis.</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Live Translate (Audio-to-Audio)</strong></td>
+                      <td>Direct audio-to-audio translation. Segment editing, manual timing overrides, and <span class="guide-ui">Speaker Gender</span> are unavailable.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3>Voice Selection</h3>
+              <ul>
+                <li><strong>Default Narrator</strong> <em>(default)</em> — Clear single-speaker narrator that adapts to detected speaker gender.</li>
+                <li><strong>Auto Match</strong> — Detects speakers and assigns distinct voices when 2 or more people speak.</li>
+                <li><strong>Named voices</strong> — Pick a specific male or female voice using the style notes shown in the picker.</li>
+              </ul>
+
+              <h3>Content Context</h3>
+              <p>
+                Guides translation tone and vocabulary: <strong>Auto (detect)</strong> <em>(default)</em>,
+                <strong>Tech / Review</strong>, <strong>Course / Educational</strong>, <strong>Comedy</strong>,
+                <strong>Documentary</strong>, <strong>Story</strong>, or <strong>Vlog</strong>.
+              </p>
+
+              <h3>Audio &amp; Mixing</h3>
+              <div class="guide-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Setting</th>
+                      <th>Purpose</th>
+                      <th>Default</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Background Bed (dB)</strong></td>
+                      <td>Lowers original audio under dubbed speech. Lower (e.g., -32) for a quieter background.</td>
+                      <td>-28.0</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Dialogue Boost (dB)</strong></td>
+                      <td>Adjusts dubbed voice loudness. Lower if the voice sounds too loud.</td>
+                      <td>4.0</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Vocal Removal</strong></td>
+                      <td>Separates speech from music when installed; otherwise lowers original audio.</td>
+                      <td>Auto</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Mute original under speech</strong></td>
+                      <td>Silences original audio completely during dubbed speech windows.</td>
+                      <td>Off</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <details class="guide-details">
+                <summary>Advanced Options</summary>
+                <div class="guide-details-body">
+                  <ul>
+                    <li><strong>Speaker Gender</strong> <em>(default: Auto)</em> — Forces male or female voice selection for <span class="guide-ui">Default Narrator</span>. Disabled in Live Translate mode.</li>
+                    <li><strong>TTS Strategy</strong> <em>(default: Balanced)</em> — Balances quality and speed (<span class="guide-ui">Quality</span>, <span class="guide-ui">Balanced</span>, or <span class="guide-ui">Throughput</span>).</li>
+                    <li><strong>Resume existing job</strong> <em>(default: Off)</em> — Continues an unfinished job for the same file instead of starting over.</li>
+                    <li><strong>Cookies File Path / Browser</strong> — Only needed when YouTube asks you to sign in or verify you are not a bot.</li>
+                  </ul>
+                  <p>Changes on the <span class="guide-ui">Settings</span> page apply only to new jobs after you click <span class="guide-ui">Save Configuration</span>.</p>
+                </div>
+              </details>
+            </section>
+
+            <section class="guide-section" id="guide-managing-projects">
+              <h2>4. Managing Your Projects</h2>
+
+              <h3>Monitoring &amp; Reviewing</h3>
+              <p>
+                Use the <span class="guide-ui">Dashboard</span> to search, filter (<span class="guide-ui">All</span>, <span class="guide-ui">Active</span>,
+                <span class="guide-ui">Completed</span>, <span class="guide-ui">Failed</span>, <span class="guide-ui">Paused</span>), and sort projects,
+                or jump between recent jobs in <span class="guide-ui">Quick Switch</span>.
+              </p>
+              <ul>
+                <li><strong>Completed</strong> — Ready to preview and download.</li>
+                <li><strong>In Progress</strong> — Running, paused, or stopped partway through.</li>
+                <li><strong>Failed</strong> — Stopped with an error; open the project to see the message and retry.</li>
+                <li><strong>Cancelled</strong> — Stopped manually; completed work is kept for later retry.</li>
+              </ul>
+              <p>
+                In <span class="guide-ui">Media Preview</span>, switch between <strong>Dubbed</strong> (final video),
+                <strong>Mixed</strong> (audio mix), and <strong>Source</strong> (original video) to compare results.
+              </p>
+
+              <h3>Editing &amp; Managing Audio</h3>
+              <p>
+                In modes that support editing, click the <span class="guide-ui">Segment Timeline</span> waveform to jump to any moment.
+                Focus on lines that need action—especially <strong>Overflow</strong> (audio longer than the time slot) and
+                <strong>Failed</strong> (alignment check did not pass). Use <span class="guide-ui">Show flagged only</span> in the
+                <span class="guide-ui">Segments</span> panel to filter straight to them.
+              </p>
+              <ul>
+                <li><strong>Play Segment</strong> — Previews that line's time window.</li>
+                <li><strong>Save Translation</strong> — Saves edited text and marks that line's audio to be regenerated when you resume.</li>
+                <li><strong>Regenerate</strong> — Available for <strong>Overflow</strong> or <strong>Failed</strong> lines; discards that line's audio so it is rebuilt on resume.</li>
+                <li><strong>Accept Alignment</strong> — Available for <strong>Failed</strong> lines; keeps the current audio and lets the job continue.</li>
+              </ul>
+
+              <h3>Project Actions</h3>
+              <ul>
+                <li><strong>Pause / Resume</strong> — Stop a running job temporarily and continue later from where it left off.</li>
+                <li><strong>Retry</strong> — Resumes a failed or cancelled job from its last completed step (a targeted <strong>Retry</strong> button also appears when a specific step failed).</li>
+                <li><strong>Cancel</strong> — Stops a running or paused job (click again to confirm). Completed work is kept.</li>
+                <li><strong>Duplicate…</strong> — Creates a new copy with updated settings while leaving the original untouched. Best for comparing versions.</li>
+                <li><strong>Re-run…</strong> — Updates the existing project in place and replaces its output. Best when you do not need the old version.</li>
+                <li><strong>Download</strong> — Saves the finished dubbed MP4 file.</li>
+              </ul>
+
+              <div class="guide-note is-warning">
+                <strong>Permanent deletion:</strong> The delete (trash) button permanently removes the project folder, its source video copy, and the rendered output. There is no undo—Luvio asks you to type the exact job ID to confirm. Use <strong>Cancel</strong> if you only want to stop a job.
+              </div>
+            </section>
+
+            <section class="guide-section" id="guide-troubleshooting">
+              <h2>5. Troubleshooting</h2>
+
+              <div class="guide-issue">
+                <h3>Invalid or missing API configuration</h3>
+                <p><strong>Observe:</strong> A job fails immediately with a configuration or authentication error.</p>
+                <p><strong>Check:</strong> Confirm a valid, active Google API key is configured for Luvio.</p>
+                <p><strong>Next:</strong> Update the key, restart Luvio, and retry.</p>
+              </div>
+
+              <div class="guide-issue">
+                <h3>Video URL or download problems</h3>
+                <p><strong>Observe:</strong> A URL fails to start or stops during download (sometimes mentioning sign-in or bot checks).</p>
+                <p><strong>Check:</strong> Ensure the link is a public <code>http://</code> or <code>https://</code> URL and that you did not fill in both URL and local file path.</p>
+                <p><strong>Next:</strong> Configure cookies in <span class="guide-ui">Settings</span> &rarr; <span class="guide-ui">Media Ingestion &amp; YouTube Authentication</span>, or download the video locally and use <span class="guide-ui">Source Video Path</span>.</p>
+              </div>
+
+              <div class="guide-issue">
+                <h3>Processing failures</h3>
+                <p><strong>Observe:</strong> A job stops with <strong>Failed</strong> status partway through.</p>
+                <p><strong>Check:</strong> Read the alert banner for network drops, rate limits, or videos exceeding <span class="guide-ui">Max Video Duration (seconds)</span>.</p>
+                <p><strong>Next:</strong> Wait briefly and click <span class="guide-ui">Retry</span>. For long videos, trim the video or raise the limit in <span class="guide-ui">Settings</span>.</p>
+              </div>
+
+              <div class="guide-issue">
+                <h3>Audio or voice generation problems</h3>
+                <p><strong>Observe:</strong> A segment is marked <strong>Overflow</strong> or <strong>Failed</strong>.</p>
+                <p><strong>Check:</strong> Filter with <span class="guide-ui">Show flagged only</span> and click <span class="guide-ui">Play Segment</span>.</p>
+                <p><strong>Next:</strong> Click <span class="guide-ui">Accept Alignment</span> if it sounds fine, or shorten the text, click <span class="guide-ui">Save Translation</span> (or <span class="guide-ui">Regenerate</span>), and <span class="guide-ui">Resume</span>.</p>
+              </div>
+
+              <div class="guide-issue">
+                <h3>Output quality issues</h3>
+                <p><strong>Observe:</strong> Background is too loud, voice is too quiet, or tone feels off.</p>
+                <p><strong>Check:</strong> <span class="guide-ui">Background Bed (dB)</span>, <span class="guide-ui">Dialogue Boost (dB)</span>, <span class="guide-ui">Content Context</span>, and <span class="guide-ui">Voice Profile</span>.</p>
+                <p><strong>Next:</strong> Use <span class="guide-ui">Duplicate…</span> or <span class="guide-ui">Re-run…</span> to adjust only those settings.</p>
+              </div>
+
+              <div class="guide-issue">
+                <h3>Problems resuming a project</h3>
+                <p><strong>Observe:</strong> <span class="guide-ui">Resume</span> will not start, or the page shows offline/unreachable.</p>
+                <p><strong>Check:</strong> Confirm Luvio is running and your browser matches the local Studio address.</p>
+                <p><strong>Next:</strong> Refresh or restart Luvio, reopen the project, and click <span class="guide-ui">Resume</span> or <span class="guide-ui">Retry</span>.</p>
+              </div>
+            </section>
+          </div>
+
+          <aside class="guide-toc-aside" aria-label="On this page">
+            <nav class="guide-toc" aria-label="User Guide sections">
+              <div class="guide-toc-heading">On this page</div>
+              <a class="guide-toc-link is-active" href="#guide-introduction">1. Introduction</a>
+              <a class="guide-toc-link" href="#guide-getting-started">2. Getting Started</a>
+              <a class="guide-toc-link" href="#guide-settings">3. Settings Explained</a>
+              <a class="guide-toc-link" href="#guide-managing-projects">4. Managing Your Projects</a>
+              <a class="guide-toc-link" href="#guide-troubleshooting">5. Troubleshooting</a>
+            </nav>
+          </aside>
+        </div>
+      </section>
     </div>
   </div>
 </div>
@@ -1054,5 +1401,6 @@
      than reimplementing the comparison. -->
 <script src="/static/studio_delete_confirm.js"></script>
 <script src="/static/studio.js"></script>
+<script src="/static/guide.js"></script>
 </body>
 </html>

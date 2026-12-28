@@ -188,6 +188,7 @@ code { font-family: var(--mono); }
   font-weight: 600;
   font-size: 13.5px;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.14s, color 0.14s;
 }
@@ -2991,10 +2992,13 @@ details[open] .artifacts-summary .summary-arrow { transform: rotate(90deg); }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .segment-text-grid { grid-template-columns: 1fr; }
 }
+.mobile-guide-link { display: none; text-decoration: none; }
+
 @media (max-width: 860px) {
   :root { --sidebar-w: 0px; }
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { display: none; }
+  .mobile-guide-link { display: grid; }
   .field-row { grid-template-columns: 1fr; }
   .content-scroll { padding: 18px 16px 48px; }
   .topbar { padding: 14px 16px; }

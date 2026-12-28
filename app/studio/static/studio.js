@@ -437,7 +437,7 @@ function toast(message, kind = "success") {
 /* ------------------------------------------------------------------ view -- */
 function setView(name) {
   currentView = name;
-  ["dashboard", "job", "settings"].forEach((v) => {
+  ["dashboard", "job", "settings", "guide"].forEach((v) => {
     const el = $(`view-${v}`);
     if (el) el.hidden = v !== name;
   });
@@ -450,6 +450,7 @@ function setView(name) {
     dashboard: ["Dashboard", "Manage the local dubbing pipeline from source to final render"],
     job: ["Dubbing Job", "Live pipeline state, segment timing and recovery actions"],
     settings: ["Settings", "Models, media limits and pipeline defaults"],
+    guide: ["User Guide", "Everything you need to dub a video, review the result, and manage your projects"],
   };
   const [title, sub] = headings[name] || headings.dashboard;
   $("page-title").textContent = title;
@@ -519,7 +520,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindEvents();
   initVisualizers();
   initPlayerControls();
-  setView("dashboard");
+  setView(window.location.hash === "#guide" ? "guide" : "dashboard");
   loadSettings().finally(() => {
     applySettingsToJobForm();
     loadJobList();
@@ -1140,15 +1141,20 @@ function initVisualizers() {
 function bindEvents() {
   // --- navigation
   document.querySelectorAll(".nav-item").forEach((b) => {
+    if (!b.dataset.view) return;
     b.addEventListener("click", () => {
       if (b.dataset.view === "settings") {
         setView("settings");
         loadSettings();
+      } else if (b.dataset.view === "guide") {
+        setView("guide");
       } else {
         setView("dashboard");
       }
     });
   });
+  const mobileGuideBtn = $("btn-mobile-guide");
+  if (mobileGuideBtn) mobileGuideBtn.addEventListener("click", () => setView("guide"));
   $("btn-back").addEventListener("click", () => setView("dashboard"));
   const themeBtn = $("btn-theme-toggle");
   if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
