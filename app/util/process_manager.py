@@ -113,22 +113,28 @@ def redact_cmd(cmd: Sequence[str]) -> list[str]:
     return redacted
 
 
+_UNSCOPED_KEY: object = object()
+
+
 class SubprocessManager:
     """Thread-safe registry of running subprocess.Popen instances by job_id."""
 
     redact_cmd = staticmethod(redact_cmd)
 
-    _active_procs: dict[str, set[subprocess.Popen[Any]]] = collections.defaultdict(set)
+    _active_procs: dict[Any, set[subprocess.Popen[Any]]] = collections.defaultdict(set)
     _lock = threading.Lock()
+    _spawn_cond = threading.Condition(_lock)
+    _accepting: bool = True
+    _spawning: int = 0
 
     @classmethod
-    def register_process(cls, job_id: str, proc: subprocess.Popen[Any]) -> None:
-        """Register a running Popen handle under a job_id."""
+    def register_process(cls, job_id: Any, proc: subprocess.Popen[Any]) -> None:
+        """Register a running Popen handle under a job_id (or unscoped sentinel)."""
         with cls._lock:
             cls._active_procs[job_id].add(proc)
 
     @classmethod
-    def unregister_process(cls, job_id: str, proc: subprocess.Popen[Any]) -> None:
+    def unregister_process(cls, job_id: Any, proc: subprocess.Popen[Any]) -> None:
         """Unregister a completed Popen handle."""
         with cls._lock:
             procs = cls._active_procs.get(job_id)
@@ -138,13 +144,50 @@ class SubprocessManager:
                     cls._active_procs.pop(job_id, None)
 
     @classmethod
-    def get_processes(cls, job_id: str) -> list[subprocess.Popen[Any]]:
+    def get_processes(cls, job_id: Any) -> list[subprocess.Popen[Any]]:
         """Get list of active Popen instances for a job_id."""
         with cls._lock:
             return list(cls._active_procs.get(job_id, set()))
 
     @classmethod
-    def terminate_job(cls, job_id: str) -> int:
+    def begin_shutdown(cls, timeout: float = 5.0) -> bool:
+        """Atomically reject new subprocess spawns and wait for in-progress spawns to register.
+
+        Returns True only when _accepting is False and _spawning == 0.
+        Returns False on timeout; callers MUST NOT call terminate_all() when False.
+        Once closed, subprocess admission is never reopened.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        with cls._spawn_cond:
+            cls._accepting = False
+            while cls._spawning > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                cls._spawn_cond.wait(timeout=remaining)
+            return True
+
+    @classmethod
+    def terminate_all(cls) -> int:
+        """Snapshot all registered process keys (including unscoped) and terminate them.
+
+        Precondition: begin_shutdown() has completed cleanly (_accepting is False and _spawning == 0).
+        """
+        with cls._lock:
+            if cls._accepting or cls._spawning > 0:
+                raise RuntimeError(
+                    "SubprocessManager.terminate_all() requires completed begin_shutdown() "
+                    f"(_accepting={cls._accepting}, _spawning={cls._spawning})"
+                )
+            keys = list(cls._active_procs.keys())
+
+        total = 0
+        for key in keys:
+            total += cls.terminate_job(key)
+        return total
+
+    @classmethod
+    def terminate_job(cls, job_id: Any) -> int:
         """Terminate all child processes for a job_id.
 
         On Windows, invokes taskkill /F /T to terminate child process trees cleanly.
@@ -154,7 +197,8 @@ class SubprocessManager:
         if not procs:
             return 0
 
-        logger.info("Terminating %d subprocess(es) for job %s", len(procs), job_id)
+        label = "<unscoped>" if job_id is _UNSCOPED_KEY else str(job_id)
+        logger.info("Terminating %d subprocess(es) for job %s", len(procs), label)
         count = 0
         for proc in procs:
             try:
@@ -177,7 +221,7 @@ class SubprocessManager:
                         except subprocess.TimeoutExpired:
                             proc.kill()
             except Exception as exc:
-                logger.warning("Error terminating process %s for job %s: %s", getattr(proc, "pid", None), job_id, exc)
+                logger.warning("Error terminating process %s for job %s: %s", getattr(proc, "pid", None), label, exc)
 
         with cls._lock:
             cls._active_procs.pop(job_id, None)
@@ -234,16 +278,42 @@ class SubprocessManager:
 
         redacted_cmd = redact_cmd(cmd)
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            **kwargs,
-        )
+        effective_key: Any = job_id if job_id else _UNSCOPED_KEY
+        proc: subprocess.Popen[Any] | None = None
+        registered = False
 
-        if job_id:
-            cls.register_process(job_id, proc)
+        with cls._spawn_cond:
+            if not cls._accepting:
+                raise JobCancelledError("Subprocess creation rejected: shutdown in progress")
+            cls._spawning += 1
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=stdout,
+                stderr=stderr,
+                text=text,
+                **kwargs,
+            )
+            try:
+                with cls._lock:
+                    cls._active_procs[effective_key].add(proc)
+                    registered = True
+            except BaseException:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                raise
+        finally:
+            with cls._spawn_cond:
+                cls._spawning -= 1
+                if cls._spawning == 0:
+                    cls._spawn_cond.notify_all()
 
         try:
             out: Any = ""
@@ -295,5 +365,5 @@ class SubprocessManager:
                 raise subprocess.CalledProcessError(retcode, redacted_cmd, output=out, stderr=err)
             return res
         finally:
-            if job_id:
-                cls.unregister_process(job_id, proc)
+            if registered and proc is not None:
+                cls.unregister_process(effective_key, proc)

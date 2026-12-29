@@ -15,6 +15,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -177,10 +178,94 @@ def verify_host_and_origin(
     return True, None, None
 
 
+class ShutdownGate:
+    """Thread-safe admission gate for mutating and subprocess-spawning HTTP routes.
+
+    Invariants:
+    - try_enter() checks _closing and increments _in_flight atomically.
+    - Every successful try_enter() MUST be paired with one exit() in a finally block.
+    - wait_drained() returns True only when _in_flight == 0 while closed.
+    - reopen() is valid only before any destructive shutdown action begins.
+    - No lock is ever held across file I/O, network I/O, or subprocess execution.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._closing = False
+        self._in_flight = 0
+
+    def try_enter(self) -> bool:
+        with self._lock:
+            if self._closing:
+                return False
+            self._in_flight += 1
+            return True
+
+    def exit(self) -> None:
+        with self._lock:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+            if self._closing and self._in_flight == 0:
+                self._cond.notify_all()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closing = True
+            if self._in_flight == 0:
+                self._cond.notify_all()
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._closing = False
+            self._cond.notify_all()
+
+    def wait_drained(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while self._in_flight > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            return True
+
+    @property
+    def is_closing(self) -> bool:
+        with self._lock:
+            return self._closing
+
+    @property
+    def in_flight(self) -> int:
+        with self._lock:
+            return self._in_flight
+
+
 class StudioRequestHandler(SimpleHTTPRequestHandler):
     """HTTP handler routing API, static assets, and media streaming."""
 
     studio_app: StudioApplication
+    shutdown_gate: ShutdownGate | None = None
+    sse_stop: threading.Event | None = None
+    allow_http_shutdown: bool = True
+
+    def _enter_shutdown_gate(self) -> bool:
+        gate = self.shutdown_gate
+        if gate is None:
+            return True
+        if gate.try_enter():
+            return True
+        self._send_error_json(
+            "Server is shutting down",
+            status=HTTPStatus.SERVICE_UNAVAILABLE,
+            code="server_shutting_down",
+        )
+        return False
+
+    def _exit_shutdown_gate(self) -> None:
+        gate = self.shutdown_gate
+        if gate is not None:
+            gate.exit()
 
     def _check_host_and_origin(self) -> bool:
         server_addr = getattr(self.server, "server_address", ("127.0.0.1", 8765))
@@ -193,12 +278,26 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         logger.debug("%s - - [%s] %s", self.address_string(), self.log_date_time_string(), format % args)
 
+    def _allowed_origin_header(self) -> str | None:
+        raw_origin = self.headers.get("Origin") if hasattr(self.headers, "get") else None
+        origin = (raw_origin or "").strip()
+        if not origin:
+            return None
+        server_addr = getattr(self.server, "server_address", ("127.0.0.1", 8765))
+        allowed, _msg, _code = verify_host_and_origin(self.headers, server_addr)
+        if not allowed:
+            return None
+        return origin
+
     def _send_json(self, data: Any, status: int = HTTPStatus.OK) -> None:
         payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        allowed_origin = self._allowed_origin_header()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:8765")
+        if allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            self.send_header("Vary", "Origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(payload)
@@ -276,8 +375,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         return True
 
     def do_OPTIONS(self) -> None:
+        if not self._check_host_and_origin():
+            return
+        allowed_origin = self._allowed_origin_header()
         self.send_response(HTTPStatus.NO_CONTENT)
-        self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:8765")
+        if allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         self.end_headers()
@@ -303,6 +407,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return
             self._serve_static_file(target)
             return
+
+        if path.startswith("/api/") or path.startswith("/media/"):
+            if not self._check_host_and_origin():
+                return
 
         # API routes
         if path == "/api/voices":
@@ -389,6 +497,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif len(parts) >= 3:
                 job_id = parts[1]
                 artifact_key = "/".join(parts[2:])
+                if artifact_key.strip("/") == "thumbnail":
+                    if not self._enter_shutdown_gate():
+                        return
+                    try:
+                        self._serve_media(job_id, artifact_key)
+                    finally:
+                        self._exit_shutdown_gate()
+                    return
                 self._serve_media(job_id, artifact_key)
                 return
 
@@ -401,19 +517,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/inspect":
-            target_path = query.get("path", [""])[0]
-            pipeline_mode = query.get("pipeline_mode", ["regular"])[0]
-            if not target_path:
-                self._send_error_json("Missing 'path' query parameter")
+            if not self._enter_shutdown_gate():
                 return
             try:
-                inspection = self.studio_app.inspect_media(target_path, pipeline_mode=pipeline_mode)
-                self._send_json(inspection)
-            except FileNotFoundError as exc:
-                self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
-            except Exception as exc:
-                logger.exception("Media inspection failed: %s", exc)
-                self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                target_path = query.get("path", [""])[0]
+                pipeline_mode = query.get("pipeline_mode", ["regular"])[0]
+                if not target_path:
+                    self._send_error_json("Missing 'path' query parameter")
+                    return
+                try:
+                    inspection = self.studio_app.inspect_media(target_path, pipeline_mode=pipeline_mode)
+                    self._send_json(inspection)
+                except FileNotFoundError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    logger.exception("Media inspection failed: %s", exc)
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+            finally:
+                self._exit_shutdown_gate()
             return
 
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
@@ -427,19 +548,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/jobs/"):
             parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 3:  # DELETE /api/jobs/<job_id>?confirm=<job_id>
-                job_id = parts[2]
-                if not self._require_delete_confirmation(job_id, parsed.query):
+                if not self._enter_shutdown_gate():
                     return
                 try:
-                    deleted_info = self.studio_app.delete_job(job_id)
-                    self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})
-                except FileNotFoundError:
-                    self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
-                except ValueError as exc:
-                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    logger.exception("Error deleting job %s: %s", job_id, exc)
-                    self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+                    job_id = parts[2]
+                    if not self._require_delete_confirmation(job_id, parsed.query):
+                        return
+                    try:
+                        deleted_info = self.studio_app.delete_job(job_id)
+                        self._send_json({"deleted": True, "job_id": job_id, "details": deleted_info})
+                    except FileNotFoundError:
+                        self._send_error_json(f"Job {job_id} not found", HTTPStatus.NOT_FOUND)
+                    except ValueError as exc:
+                        self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                    except Exception as exc:
+                        logger.exception("Error deleting job %s: %s", job_id, exc)
+                        self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+                finally:
+                    self._exit_shutdown_gate()
                 return
 
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
@@ -450,6 +576,23 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+
+        # Only /api/shutdown bypasses the admission gate; all state-mutating routes
+        # (including pause/cancel) must drain before the final active-job snapshot.
+        # DesktopShutdownCoordinator calls StudioApplication.pause_job() directly
+        # in Python, never over HTTP, so gating these routes cannot deadlock.
+        if path != "/api/shutdown":
+            if not self._enter_shutdown_gate():
+                return
+            try:
+                self._do_POST_gated(parsed, path, query)
+            finally:
+                self._exit_shutdown_gate()
+            return
+
+        self._do_POST_gated(parsed, path, query)
+
+    def _do_POST_gated(self, parsed: urllib.parse.ParseResult, path: str, query: dict[str, list[str]]) -> None:
 
         if path == "/api/upload":
             self._handle_upload(query)
@@ -705,6 +848,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/shutdown":
+            if not self.allow_http_shutdown:
+                self._send_error_json(
+                    "HTTP shutdown is disabled in Desktop mode. Close the Luvio Desktop window to shut down safely.",
+                    status=HTTPStatus.FORBIDDEN,
+                    code="desktop_shutdown_disabled",
+                )
+                return
+
             # Security: enforce localhost only
             client_ip = self.client_address[0]
             if client_ip not in ("127.0.0.1", "::1", "localhost"):
@@ -866,17 +1017,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return
 
         try:
+            last_ping = time.monotonic()
             while True:
+                if self.sse_stop is not None and self.sse_stop.is_set():
+                    self.close_connection = True
+                    break
                 try:
-                    event_data = q.get(timeout=10.0)
+                    event_data = q.get(timeout=0.25)
                     evt_type = event_data.get("event", "stage_completed")
                     payload = json.dumps(event_data, ensure_ascii=False)
                     self.wfile.write(f"event: {evt_type}\ndata: {payload}\n\n".encode())
                     self.wfile.flush()
+                    last_ping = time.monotonic()
                 except queue.Empty:
-                    # Keep-alive comment ping
-                    self.wfile.write(b": ping\n\n")
-                    self.wfile.flush()
+                    if time.monotonic() - last_ping >= 10.0:
+                        # Keep-alive comment ping
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        last_ping = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, OSError):
             logger.debug("SSE client disconnected for job %s", job_id)
         finally:
@@ -979,15 +1137,31 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 pass
 
 
-def create_server(app: StudioApplication, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def create_server(
+    app: StudioApplication,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    shutdown_gate: ShutdownGate | None = None,
+    sse_stop: threading.Event | None = None,
+    allow_http_shutdown: bool = True,
+) -> ThreadingHTTPServer:
     """Create the ThreadingHTTPServer wired to StudioApplication with address reuse enabled."""
+
+    _gate = shutdown_gate
+    _sse_stop = sse_stop
+    _allow_http_shutdown = allow_http_shutdown
 
     class Handler(StudioRequestHandler):
         studio_app = app
+        shutdown_gate = _gate
+        sse_stop = _sse_stop
+        allow_http_shutdown = _allow_http_shutdown
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         allow_reuse_address = True
         daemon_threads = True
+        block_on_close = False
 
     server = ReusableThreadingHTTPServer((host, port), Handler)
     return server

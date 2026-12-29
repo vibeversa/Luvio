@@ -1,0 +1,561 @@
+"""Luvio Desktop entry point (Option A: pywebview + in-process Studio backend).
+
+Runs:
+- Main / GUI thread: pywebview native window loading the existing Web Studio UI.
+- Backend thread: asyncio event loop for StudioApplication jobs.
+- HTTP server thread: existing ThreadingHTTPServer bound strictly to 127.0.0.1.
+
+Launch with:
+    python -m app.desktop [--job-dir <dir>] [--port <port>] [--debug]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import concurrent.futures
+import logging
+import os
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from app.studio.application import StudioApplication
+from app.studio.server import ShutdownGate, create_server
+from app.util.process_manager import SubprocessManager
+
+logger = logging.getLogger("app.desktop")
+
+DEFAULT_HTTP_DRAIN_TIMEOUT = 5.0
+DEFAULT_TASK_WAIT_TIMEOUT = 5.0
+DEFAULT_SUBPROCESS_DRAIN_TIMEOUT = 5.0
+DEFAULT_THREAD_JOIN_TIMEOUT = 3.0
+
+
+def _is_usable_download_dir(candidate: str | Path | None) -> bool:
+    """Return True if candidate is an existing, writable directory."""
+    if not candidate:
+        return False
+    path = Path(candidate)
+    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+
+
+def resolve_linux_download_dir(
+    glib_dir: str | None,
+    *,
+    home_dir: Path | None = None,
+    temp_dir: Path | None = None,
+) -> str | None:
+    """Return a valid download directory for Linux GTK, or None if none is usable.
+
+    Preserves a valid GLib download directory when present; otherwise prefers
+    an existing writable ``~/Downloads``, then the home directory, then the
+    system temporary directory.
+    """
+    if _is_usable_download_dir(glib_dir):
+        return str(glib_dir)
+
+    home = home_dir if home_dir is not None else Path.home()
+    tmp = temp_dir if temp_dir is not None else Path(tempfile.gettempdir())
+    for candidate in (home / "Downloads", home, tmp):
+        if _is_usable_download_dir(candidate):
+            return str(candidate)
+    return None
+
+
+def install_linux_gtk_download_fallback(*, platform: str | None = None) -> bool:
+    """Guard pywebview's GTK download dialog against GLib returning None.
+
+    No-op on non-Linux platforms or when ``webview.platforms.gtk`` is not loaded.
+    Returns True if the fallback wrapper is installed (or already active).
+    """
+    active_platform = sys.platform if platform is None else platform
+    if active_platform != "linux":
+        return False
+
+    gtk_mod = sys.modules.get("webview.platforms.gtk")
+    if gtk_mod is None:
+        return False
+
+    browser_view = getattr(gtk_mod, "BrowserView", None)
+    glib_mod = getattr(gtk_mod, "glib", None)
+    file_dialog = getattr(gtk_mod, "FileDialog", None)
+    if browser_view is None or glib_mod is None or file_dialog is None:
+        return False
+
+    existing = getattr(browser_view, "on_download_decide_destination", None)
+    if existing is None:
+        return False
+    if getattr(existing, "_luvio_download_fallback", False):
+        return True
+
+    def _safe_on_download_decide_destination(self: Any, download: Any, suggested_filename: str) -> None:
+        glib_dir = glib_mod.get_user_special_dir(glib_mod.UserDirectory.DIRECTORY_DOWNLOAD)
+        download_dir = resolve_linux_download_dir(glib_dir)
+        if download_dir is None:
+            logger.warning(
+                "No usable download directory found for GTK save dialog; cancelling download %r",
+                suggested_filename,
+            )
+            download.cancel()
+            return
+
+        destination = self.create_file_dialog(
+            file_dialog.SAVE,
+            download_dir,
+            False,
+            suggested_filename,
+            (),
+        )
+        if destination:
+            destination_uri = glib_mod.filename_to_uri(destination[0])
+            download.set_destination(destination_uri)
+        else:
+            download.cancel()
+
+    _safe_on_download_decide_destination._luvio_download_fallback = True  # type: ignore[attr-defined]
+    browser_view.on_download_decide_destination = _safe_on_download_decide_destination
+    logger.debug("Installed Linux GTK download directory fallback")
+    return True
+
+
+def wait_for_task(
+    task: Any,
+    loop: asyncio.AbstractEventLoop | None,
+    timeout: float,
+) -> bool:
+    """Wait up to ``timeout`` seconds for a Future or asyncio.Task from a non-loop thread.
+
+    Never calls ``task.result(timeout=...)`` on an ``asyncio.Task``.
+    Returns True if the task finished before the timeout (even if cancelled or errored).
+    """
+    remaining = max(0.0, timeout)
+    if isinstance(task, concurrent.futures.Future):
+        try:
+            task.result(timeout=remaining)
+        except concurrent.futures.TimeoutError:
+            return False
+        except BaseException:
+            # CancelledError or job exception still means the task has finished.
+            return True
+        return True
+
+    if isinstance(task, asyncio.Task):
+        if task.done():
+            return True
+        if loop is None or loop.is_closed():
+            return False
+        done_event = threading.Event()
+
+        def _attach() -> None:
+            if task.done():
+                done_event.set()
+            else:
+                task.add_done_callback(lambda _fut: done_event.set())
+
+        try:
+            loop.call_soon_threadsafe(_attach)
+        except RuntimeError:
+            return task.done()
+        return done_event.wait(timeout=remaining)
+
+    # Unknown handle fallback: check done() if available.
+    if hasattr(task, "done"):
+        return bool(task.done())
+    return True
+
+
+class DesktopShutdownCoordinator:
+    """Implements the deterministic Phase A–G Desktop shutdown state machine."""
+
+    def __init__(
+        self,
+        *,
+        studio_app: StudioApplication,
+        server: Any,
+        loop: asyncio.AbstractEventLoop,
+        backend_thread: threading.Thread,
+        shutdown_gate: ShutdownGate,
+        sse_stop: threading.Event,
+        subprocess_manager: type[SubprocessManager] = SubprocessManager,
+        http_drain_timeout: float = DEFAULT_HTTP_DRAIN_TIMEOUT,
+        task_wait_timeout: float = DEFAULT_TASK_WAIT_TIMEOUT,
+        subprocess_drain_timeout: float = DEFAULT_SUBPROCESS_DRAIN_TIMEOUT,
+        thread_join_timeout: float = DEFAULT_THREAD_JOIN_TIMEOUT,
+        confirm_active_jobs: Callable[[list[str]], bool] | None = None,
+        on_notice: Callable[[str], None] | None = None,
+    ) -> None:
+        self.studio_app = studio_app
+        self.server = server
+        self.loop = loop
+        self.backend_thread = backend_thread
+        self.shutdown_gate = shutdown_gate
+        self.sse_stop = sse_stop
+        self.subprocess_manager = subprocess_manager
+        self.http_drain_timeout = http_drain_timeout
+        self.task_wait_timeout = task_wait_timeout
+        self.subprocess_drain_timeout = subprocess_drain_timeout
+        self.thread_join_timeout = thread_join_timeout
+        self.confirm_active_jobs = confirm_active_jobs
+        self.on_notice = on_notice
+
+        self._attempt_lock = threading.Lock()
+        self._in_progress = False
+        self.shutdown_blocked = False
+        self.shutdown_completed = False
+        self.last_status: str = "idle"
+        self.unfinished_jobs: list[str] = []
+
+    def _snapshot_active_jobs(self) -> list[tuple[str, Any]]:
+        active: list[tuple[str, Any]] = []
+        for job_id, task in list(self.studio_app._active_tasks.items()):
+            try:
+                is_done = bool(task.done()) if hasattr(task, "done") else True
+            except Exception:
+                is_done = False
+            if not is_done:
+                active.append((job_id, task))
+        return active
+
+    def _notify(self, message: str) -> None:
+        logger.warning("%s", message)
+        if self.on_notice is not None:
+            try:
+                self.on_notice(message)
+            except Exception:
+                pass
+
+    def request_shutdown(self) -> bool:
+        """Execute Phases A–G. Returns True iff the window may safely close."""
+        with self._attempt_lock:
+            if self.shutdown_completed:
+                return True
+            if self._in_progress:
+                self.last_status = "shutdown_in_progress"
+                return False
+            self._in_progress = True
+
+        try:
+            # If a previous attempt reached Phase E and timed out, subprocess admission
+            # is permanently closed. Only retry from Phase E onward; never reopen.
+            if self.shutdown_blocked:
+                return self._finish_from_phase_e()
+
+            # Phase A — User confirmation (initial snapshot only, no state mutations)
+            initial_active = self._snapshot_active_jobs()
+            if initial_active and self.confirm_active_jobs is not None:
+                job_ids = [jid for jid, _ in initial_active]
+                if not self.confirm_active_jobs(job_ids):
+                    self.last_status = "cancelled_by_user"
+                    return False
+
+            # Phase B — Close HTTP admission and drain in-flight gated operations
+            self.sse_stop.set()
+            self.shutdown_gate.close()
+            if not self.shutdown_gate.wait_drained(timeout=self.http_drain_timeout):
+                # Abort completely: zero destructive shutdown action has occurred.
+                self.sse_stop.clear()
+                self.shutdown_gate.reopen()
+                self.last_status = "http_drain_timeout"
+                self._notify(
+                    "An upload or active request is still finishing. "
+                    "Please wait a moment and try closing the window again."
+                )
+                return False
+
+            # Phase C — Stop HTTP intake & take authoritative active-job snapshot
+            try:
+                self.server.shutdown()
+            except Exception as exc:
+                logger.warning("HTTP server shutdown raised: %s", exc)
+            final_active = self._snapshot_active_jobs()
+
+            # Phase D — Pause active jobs and await captured task completion while loop is live
+            for job_id, _ in final_active:
+                try:
+                    self.studio_app.pause_job(job_id)
+                except Exception as exc:
+                    logger.warning("Failed to pause job %s during shutdown: %s", job_id, exc)
+
+            deadline = time.monotonic() + max(0.0, self.task_wait_timeout)
+            self.unfinished_jobs = []
+            for job_id, task in final_active:
+                remaining = max(0.0, deadline - time.monotonic())
+                if not wait_for_task(task, self.loop, timeout=remaining):
+                    self.unfinished_jobs.append(job_id)
+                    logger.warning("Job %s did not finish cleanup within shutdown timeout", job_id)
+
+            # Phases E–G
+            return self._finish_from_phase_e()
+        finally:
+            with self._attempt_lock:
+                self._in_progress = False
+
+    def _finish_from_phase_e(self) -> bool:
+        # Phase E — Close subprocess creation and wait for in-progress Popen() calls
+        drained = self.subprocess_manager.begin_shutdown(timeout=self.subprocess_drain_timeout)
+        if not drained:
+            self.shutdown_blocked = True
+            self.last_status = "subprocess_drain_timeout"
+            self._notify(
+                "A background process is still starting. Shutdown is paused to avoid "
+                "leaving an untracked process; please try closing again shortly."
+            )
+            return False
+
+        self.shutdown_blocked = False
+
+        # Phase F — Global process cleanup (only after successful begin_shutdown)
+        try:
+            terminated = self.subprocess_manager.terminate_all()
+            logger.info("Desktop shutdown terminated %d remaining subprocess(es)", terminated)
+        except Exception as exc:
+            logger.warning("Global subprocess termination raised: %s", exc)
+
+        # Phase G — Final resource cleanup
+        try:
+            if not self.loop.is_closed():
+                self.loop.call_soon_threadsafe(self.loop.stop)
+        except RuntimeError:
+            pass
+
+        thread_exited = True
+        if self.backend_thread.is_alive():
+            self.backend_thread.join(timeout=self.thread_join_timeout)
+            thread_exited = not self.backend_thread.is_alive()
+
+        if not thread_exited:
+            self.last_status = "backend_thread_timeout"
+            self._notify("Backend event-loop thread did not stop before timeout; skipping loop.close().")
+
+        try:
+            self.studio_app.close()
+        except Exception as exc:
+            logger.warning("StudioApplication.close() raised: %s", exc)
+
+        try:
+            self.server.server_close()
+        except Exception as exc:
+            logger.warning("HTTP server_close() raised: %s", exc)
+
+        if thread_exited and not self.loop.is_closed():
+            try:
+                self.loop.close()
+            except Exception as exc:
+                logger.warning("Event loop close() raised: %s", exc)
+
+        if thread_exited and not self.unfinished_jobs:
+            self.last_status = "clean"
+        elif thread_exited:
+            self.last_status = "completed_with_unfinished_jobs"
+        self.shutdown_completed = True
+        return True
+
+
+def _start_backend_loop() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run_loop() -> None:
+        asyncio.set_event_loop(loop)
+
+        def _handle_loop_exception(_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+            exc = context.get("exception")
+            msg = context.get("message", "Unhandled asyncio exception")
+            logger.error("Backend event loop exception: %s (%s)", msg, exc)
+
+        loop.set_exception_handler(_handle_loop_exception)
+        loop.call_soon(ready.set)
+        loop.run_forever()
+
+    thread = threading.Thread(target=_run_loop, name="luvio-backend-loop", daemon=True)
+    thread.start()
+    if not ready.wait(timeout=10.0):
+        raise RuntimeError("Backend asyncio event loop failed to start within 10s")
+    return loop, thread
+
+
+def run_desktop(
+    *,
+    base_dir: Path | str | None = None,
+    port: int = 0,
+    debug: bool = False,
+) -> int:
+    """Launch Luvio Desktop using pywebview (Option A: same Python process)."""
+    try:
+        import webview
+    except ImportError:
+        print(
+            "Error: pywebview is not installed. Install the desktop extra with:\n  pip install -e '.[desktop]'",
+            file=sys.stderr,
+        )
+        return 1
+
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    loop, backend_thread = _start_backend_loop()
+    studio_app = StudioApplication(base_dir=base_dir, loop=loop)
+    shutdown_gate = ShutdownGate()
+    sse_stop = threading.Event()
+    server: Any | None = None
+    http_thread: threading.Thread | None = None
+    cleaned_up = False
+
+    def _cleanup_before_gui() -> None:
+        nonlocal cleaned_up
+        if cleaned_up:
+            return
+        cleaned_up = True
+
+        sse_stop.set()
+        shutdown_gate.close()
+        if server is not None:
+            if http_thread is not None and http_thread.is_alive():
+                try:
+                    server.shutdown()
+                except Exception as exc:
+                    logger.warning("HTTP server shutdown during startup cleanup raised: %s", exc)
+                http_thread.join(timeout=DEFAULT_THREAD_JOIN_TIMEOUT)
+            try:
+                server.server_close()
+            except Exception as exc:
+                logger.warning("HTTP server_close during startup cleanup raised: %s", exc)
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError:
+            pass
+        if backend_thread.is_alive():
+            backend_thread.join(timeout=DEFAULT_THREAD_JOIN_TIMEOUT)
+        try:
+            studio_app.close()
+        except Exception as exc:
+            logger.warning("StudioApplication.close during startup cleanup raised: %s", exc)
+        if not backend_thread.is_alive() and not loop.is_closed():
+            try:
+                loop.close()
+            except Exception as exc:
+                logger.warning("Event loop close during startup cleanup raised: %s", exc)
+
+    try:
+        try:
+            server = create_server(
+                studio_app,
+                host="127.0.0.1",
+                port=port,
+                shutdown_gate=shutdown_gate,
+                sse_stop=sse_stop,
+                allow_http_shutdown=False,
+            )
+        except OSError:
+            if port != 0:
+                logger.warning("Preferred port %d unavailable; falling back to dynamic localhost port", port)
+                server = create_server(
+                    studio_app,
+                    host="127.0.0.1",
+                    port=0,
+                    shutdown_gate=shutdown_gate,
+                    sse_stop=sse_stop,
+                    allow_http_shutdown=False,
+                )
+            else:
+                raise
+    except Exception:
+        _cleanup_before_gui()
+        raise
+
+    bound_host_raw, bound_port = server.server_address[0], server.server_address[1]
+    bound_host = bound_host_raw.decode("utf-8") if isinstance(bound_host_raw, bytes) else str(bound_host_raw)
+    server_ready = threading.Event()
+
+    def _serve() -> None:
+        server_ready.set()
+        server.serve_forever()
+
+    try:
+        http_thread = threading.Thread(target=_serve, name="luvio-http-server", daemon=True)
+        http_thread.start()
+        if not server_ready.wait(timeout=10.0):
+            raise RuntimeError("HTTP server thread failed to start within 10s")
+    except Exception:
+        _cleanup_before_gui()
+        raise
+
+    url = f"http://{bound_host}:{bound_port}/static/index.html"
+    logger.info("Luvio Desktop backend listening at %s", url)
+
+    # Enable Web Studio <a download> links to trigger native save dialogs.
+    webview.settings["ALLOW_DOWNLOADS"] = True
+
+    try:
+        window = webview.create_window("Luvio · Dubbing Studio", url, width=1280, height=820, min_size=(960, 640))
+    except Exception:
+        _cleanup_before_gui()
+        raise
+    if window is None:
+        logger.error("pywebview.create_window() returned None; aborting Desktop startup.")
+        _cleanup_before_gui()
+        return 1
+
+    def _confirm(job_ids: list[str]) -> bool:
+        count = len(job_ids)
+        names = ", ".join(job_ids[:3]) + ("..." if count > 3 else "")
+        msg = (
+            f"{count} dubbing job(s) currently running ({names}).\n\n"
+            "Pause running job(s) and exit Luvio? Completed stages remain resumable."
+        )
+        try:
+            return bool(window.create_confirmation_dialog("Jobs In Progress", msg))
+        except Exception:
+            return True
+
+    def _notice(message: str) -> None:
+        try:
+            window.create_confirmation_dialog("Luvio Shutdown Notice", message)
+        except Exception:
+            try:
+                import json
+
+                window.evaluate_js(f"window.alert({json.dumps(message)});")
+            except Exception:
+                pass
+
+    coordinator = DesktopShutdownCoordinator(
+        studio_app=studio_app,
+        server=server,
+        loop=loop,
+        backend_thread=backend_thread,
+        shutdown_gate=shutdown_gate,
+        sse_stop=sse_stop,
+        confirm_active_jobs=_confirm,
+        on_notice=_notice,
+    )
+
+    def _on_before_show() -> None:
+        install_linux_gtk_download_fallback()
+
+    def _on_closing() -> bool:
+        return coordinator.request_shutdown()
+
+    window.events.before_show += _on_before_show
+    window.events.closing += _on_closing
+    webview.start(debug=debug)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Luvio Desktop (pywebview)")
+    parser.add_argument("--job-dir", type=Path, default=None, help="Base job directory (default: .dub)")
+    parser.add_argument("--port", "-p", type=int, default=0, help="Preferred localhost port (default: 0, dynamic)")
+    parser.add_argument("--debug", action="store_true", help="Enable WebView developer tools")
+    args = parser.parse_args()
+    return run_desktop(base_dir=args.job_dir, port=args.port, debug=args.debug)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
