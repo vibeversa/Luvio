@@ -92,13 +92,14 @@ jobs:
           if ($size -le 0) { throw "Archive size is zero" }
           "$hash  Luvio-windows-x64.zip" | Set-Content -Path "artifacts/Luvio-windows-x64.zip.sha256" -Encoding ASCII
           Copy-Item "$metaDir/build-metadata.json" -Destination "artifacts/build-metadata-windows-x64.json"
+          $bt = [char]96
           @(
             "### Windows (x64) Build Summary",
-            "- Archive: `Luvio-windows-x64.zip` ($size bytes)",
-            "- SHA-256: `$hash`",
-            "- Python: `$pyVersion`",
-            "- PyInstaller: `$piVersion`",
-            "- FFmpeg: `$env:FFMPEG_VERSION`",
+            "- Archive: ${bt}Luvio-windows-x64.zip${bt} ($size bytes)",
+            "- SHA-256: ${bt}${hash}${bt}",
+            "- Python: ${bt}${pyVersion}${bt}",
+            "- PyInstaller: ${bt}${piVersion}${bt}",
+            "- FFmpeg: ${bt}$($env:FFMPEG_VERSION)${bt}",
             "- Signed: No (unsigned testing build; SmartScreen warning expected)",
             "- GUI runtime tested: No (headless smoke test only)"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
