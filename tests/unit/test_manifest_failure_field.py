@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -68,10 +69,17 @@ def test_execute_source_download_failure_persists_failure_dict() -> None:
         )
         target_input = job_dir / "source" / "input.mp4"
 
+        runner_called = False
+
         def failing_runner(*args: object, **kwargs: object) -> None:
+            nonlocal runner_called
+            runner_called = True
             raise UrlValidationError("Invalid URL host")
 
-        with pytest.raises(MediaDownloadError):
+        with (
+            patch("app.media.download.find_ytdlp", return_value=Path("yt-dlp")),
+            pytest.raises(MediaDownloadError),
+        ):
             execute_source_download(
                 normalized_url="https://example.com/video",
                 target_input_path=target_input,
@@ -79,6 +87,8 @@ def test_execute_source_download_failure_persists_failure_dict() -> None:
                 job_id=job_id,
                 runner=failing_runner,
             )
+
+        assert runner_called
 
         manifest = v2manifest.load_manifest(job_dir)
         assert manifest.status == PipelineState.FAILED.value
