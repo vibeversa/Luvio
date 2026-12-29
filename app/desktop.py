@@ -123,6 +123,70 @@ def install_linux_gtk_download_fallback(*, platform: str | None = None) -> bool:
     return True
 
 
+def _dispatch_winforms_dialog(
+    window: Any,
+    show_callback: Callable[[Any, Any], Any],
+    *,
+    dialog_kind: str,
+    winforms_mod: Any | None = None,
+    func_type: Any | None = None,
+    type_type: Any | None = None,
+) -> tuple[bool, Any]:
+    """Run a WinForms dialog callback on the UI thread owned by ``window.native``.
+
+    Validates form existence, disposal state, WinForms API availability, and
+    cross-thread handle creation before invoking. Returns ``(ok, result)``;
+    never raises.
+    """
+    try:
+        form = getattr(window, "native", None)
+        if form is None:
+            logger.error("Windows native form unavailable for %s dialog", dialog_kind)
+            return False, None
+
+        if bool(getattr(form, "IsDisposed", False)) or bool(getattr(form, "Disposing", False)):
+            logger.warning("Windows native form is disposed or disposing; failing %s dialog closed", dialog_kind)
+            return False, None
+
+        if winforms_mod is None or func_type is None or type_type is None:
+            wf_platform = sys.modules.get("webview.platforms.winforms")
+            if wf_platform is None:
+                logger.error("webview.platforms.winforms not loaded for %s dialog", dialog_kind)
+                return False, None
+            if winforms_mod is None:
+                winforms_mod = getattr(wf_platform, "WinForms", None)
+            if func_type is None:
+                func_type = getattr(wf_platform, "Func", None)
+            if type_type is None:
+                type_type = getattr(wf_platform, "Type", None)
+
+        if winforms_mod is None or func_type is None or type_type is None:
+            logger.error("WinForms dialog APIs unavailable for %s dialog", dialog_kind)
+            return False, None
+
+        invoke_required = bool(getattr(form, "InvokeRequired", False))
+        if invoke_required and not bool(getattr(form, "IsHandleCreated", True)):
+            logger.warning(
+                "Windows native form handle not created for cross-thread Invoke; failing %s dialog closed",
+                dialog_kind,
+            )
+            return False, None
+
+        result_holder: list[Any] = [None]
+
+        def _show() -> None:
+            result_holder[0] = show_callback(form, winforms_mod)
+
+        if invoke_required:
+            form.Invoke(func_type[type_type](_show))
+        else:
+            _show()
+        return True, result_holder[0]
+    except Exception as exc:
+        logger.exception("Windows %s dialog failed: %s", dialog_kind, exc)
+        return False, None
+
+
 def show_confirmation_dialog(
     window: Any,
     title: str,
@@ -133,7 +197,7 @@ def show_confirmation_dialog(
     func_type: Any | None = None,
     type_type: Any | None = None,
 ) -> bool:
-    """Display a modal confirmation dialog using platform-safe GUI dispatch.
+    """Display a modal OK/Cancel confirmation dialog using platform-safe GUI dispatch.
 
     - On Windows, calls ``WinForms.MessageBox.Show(form, ...)`` marshaled onto
       the UI thread via ``form.Invoke(Func[Type](...))`` when ``InvokeRequired``
@@ -143,69 +207,174 @@ def show_confirmation_dialog(
       ``window.create_confirmation_dialog()``, which pywebview marshals to the
       main loop via ``glib.idle_add`` / ``AppHelper.callAfter`` when called from
       the shutdown worker thread.
+    - Note: pywebview 6.2.1's Cocoa backend discards ``title`` in
+      ``create_confirmation_dialog()``; left unchanged without monkey-patching.
     - Always fails closed (returns False) on any error.
     """
     active_platform = sys.platform if platform is None else platform
     if active_platform == "win32":
-        try:
-            form = getattr(window, "native", None)
-            if form is None:
-                logger.error("Windows native form unavailable for confirmation dialog")
-                return False
-
-            if bool(getattr(form, "IsDisposed", False)) or bool(getattr(form, "Disposing", False)):
-                logger.warning("Windows native form is disposed or disposing; failing confirmation dialog closed")
-                return False
-
-            if winforms_mod is None or func_type is None or type_type is None:
-                wf_platform = sys.modules.get("webview.platforms.winforms")
-                if wf_platform is None:
-                    logger.error("webview.platforms.winforms not loaded for confirmation dialog")
-                    return False
-                if winforms_mod is None:
-                    winforms_mod = getattr(wf_platform, "WinForms", None)
-                if func_type is None:
-                    func_type = getattr(wf_platform, "Func", None)
-                if type_type is None:
-                    type_type = getattr(wf_platform, "Type", None)
-
-            if winforms_mod is None or func_type is None or type_type is None:
-                logger.error("WinForms dialog APIs unavailable for confirmation dialog")
-                return False
-
-            invoke_required = bool(getattr(form, "InvokeRequired", False))
-            if invoke_required and not bool(getattr(form, "IsHandleCreated", True)):
-                logger.warning(
-                    "Windows native form handle not created for cross-thread Invoke; "
-                    "failing confirmation dialog closed"
-                )
-                return False
-
-            result_holder = [False]
-
-            def _show() -> None:
-                dialog_result = winforms_mod.MessageBox.Show(
+        ok, result = _dispatch_winforms_dialog(
+            window,
+            lambda form, wf: (
+                wf.MessageBox.Show(
                     form,
                     message,
                     title,
-                    winforms_mod.MessageBoxButtons.OKCancel,
+                    wf.MessageBoxButtons.OKCancel,
                 )
-                result_holder[0] = dialog_result == winforms_mod.DialogResult.OK
-
-            if invoke_required:
-                form.Invoke(func_type[type_type](_show))
-            else:
-                _show()
-            return bool(result_holder[0])
-        except Exception as exc:
-            logger.exception("Windows confirmation dialog failed: %s", exc)
-            return False
+                == wf.DialogResult.OK
+            ),
+            dialog_kind="confirmation",
+            winforms_mod=winforms_mod,
+            func_type=func_type,
+            type_type=type_type,
+        )
+        return ok and bool(result)
 
     try:
         return bool(window.create_confirmation_dialog(title, message))
     except Exception as exc:
         logger.exception("Confirmation dialog failed: %s", exc)
         return False
+
+
+def show_info_dialog(
+    window: Any,
+    title: str,
+    message: str,
+    *,
+    platform: str | None = None,
+    winforms_mod: Any | None = None,
+    func_type: Any | None = None,
+    type_type: Any | None = None,
+    gtk_mod: Any | None = None,
+    glib_mod: Any | None = None,
+    cocoa_appkit: Any | None = None,
+    cocoa_apphelper: Any | None = None,
+) -> bool:
+    """Display a modal OK-only informational dialog using platform-safe GUI dispatch.
+
+    - On Windows, calls ``WinForms.MessageBox.Show(form, ..., OK, Information)``
+      owned by ``window.native`` and marshaled onto the UI thread when needed.
+    - On Linux (GTK), dispatches an OK-only ``Gtk.MessageDialog`` (INFO) owned
+      by the window onto the GTK main loop via ``glib.idle_add``.
+    - On macOS (Cocoa), dispatches an OK-only ``AppKit.NSAlert`` onto the Cocoa
+      main thread via ``AppHelper.callAfter`` without modifying pywebview internals.
+    - Never raises; returns True if the dialog was shown, False otherwise.
+    """
+    active_platform = sys.platform if platform is None else platform
+    if active_platform == "win32":
+        ok, _ = _dispatch_winforms_dialog(
+            window,
+            lambda form, wf: wf.MessageBox.Show(
+                form,
+                message,
+                title,
+                wf.MessageBoxButtons.OK,
+                wf.MessageBoxIcon.Information,
+            ),
+            dialog_kind="informational",
+            winforms_mod=winforms_mod,
+            func_type=func_type,
+            type_type=type_type,
+        )
+        return ok
+
+    if active_platform == "linux":
+        try:
+            gtk_platform = sys.modules.get("webview.platforms.gtk")
+            gtk_api = gtk_mod if gtk_mod is not None else getattr(gtk_platform, "gtk", None)
+            glib_api = glib_mod if glib_mod is not None else getattr(gtk_platform, "glib", None)
+            if gtk_api is None or glib_api is None:
+                logger.warning("GTK modules unavailable for informational dialog")
+                return False
+
+            parent = None
+            browser_view_cls = getattr(gtk_platform, "BrowserView", None)
+            instances = getattr(browser_view_cls, "instances", None)
+            uid = getattr(window, "uid", None)
+            if isinstance(instances, dict) and uid in instances:
+                parent = getattr(instances[uid], "window", None)
+            if parent is None:
+                parent = getattr(window, "native", None)
+
+            done = threading.Semaphore(0)
+            shown = [False]
+
+            def _show_gtk() -> bool:
+                try:
+                    dialog = gtk_api.MessageDialog(
+                        parent=parent,
+                        flags=gtk_api.DialogFlags.MODAL | gtk_api.DialogFlags.DESTROY_WITH_PARENT,
+                        type=gtk_api.MessageType.INFO,
+                        buttons=gtk_api.ButtonsType.OK,
+                        text=title,
+                        message_format=message,
+                    )
+                    try:
+                        dialog.run()
+                    finally:
+                        dialog.destroy()
+                    shown[0] = True
+                except Exception as exc:
+                    logger.exception("Linux GTK informational dialog failed: %s", exc)
+                finally:
+                    done.release()
+                return False
+
+            glib_api.idle_add(_show_gtk)
+            done.acquire()
+            return shown[0]
+        except Exception as exc:
+            logger.exception("Linux informational dialog failed: %s", exc)
+            return False
+
+    if active_platform == "darwin":
+        try:
+            appkit = cocoa_appkit if cocoa_appkit is not None else sys.modules.get("AppKit")
+            apphelper = (
+                cocoa_apphelper
+                if cocoa_apphelper is not None
+                else sys.modules.get("PyObjCTools.AppHelper")
+            )
+            if appkit is None or apphelper is None:
+                logger.warning("Cocoa modules unavailable for informational dialog")
+                return False
+
+            done = threading.Semaphore(0)
+            shown = [False]
+
+            def _show_cocoa() -> None:
+                try:
+                    appkit.NSApplication.sharedApplication()
+                    appkit.NSRunningApplication.currentApplication().activateWithOptions_(
+                        appkit.NSApplicationActivateIgnoringOtherApps
+                    )
+                    alert = appkit.NSAlert.alloc().init()
+                    alert.addButtonWithTitle_("OK")
+                    alert.setMessageText_(title)
+                    alert.setInformativeText_(message)
+                    info_style = getattr(appkit, "NSAlertStyleInformational", None)
+                    if info_style is None:
+                        info_style = getattr(appkit, "NSInformationalAlertStyle", None)
+                    if info_style is not None:
+                        alert.setAlertStyle_(info_style)
+                    alert.runModal()
+                    shown[0] = True
+                except Exception as exc:
+                    logger.exception("macOS Cocoa informational dialog failed: %s", exc)
+                finally:
+                    done.release()
+
+            apphelper.callAfter(_show_cocoa)
+            done.acquire()
+            return shown[0]
+        except Exception as exc:
+            logger.exception("macOS informational dialog failed: %s", exc)
+            return False
+
+    logger.warning("Unsupported platform %r for informational dialog", active_platform)
+    return False
 
 
 def wait_for_task(
@@ -676,7 +845,7 @@ def run_desktop(
         return show_confirmation_dialog(window, "Jobs In Progress", msg)
 
     def _notice(message: str) -> None:
-        show_confirmation_dialog(window, "Luvio Shutdown Notice", message)
+        show_info_dialog(window, "Luvio Shutdown Notice", message)
 
     coordinator = DesktopShutdownCoordinator(
         studio_app=studio_app,

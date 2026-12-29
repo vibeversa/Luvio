@@ -15,7 +15,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.desktop import DesktopShutdownCoordinator, show_confirmation_dialog, wait_for_task
+from app.desktop import (
+    DesktopShutdownCoordinator,
+    show_confirmation_dialog,
+    show_info_dialog,
+    wait_for_task,
+)
 from app.studio.application import StudioApplication
 from app.studio.server import ShutdownGate, create_server
 from app.util.process_manager import _UNSCOPED_KEY, JobCancelledError, SubprocessManager
@@ -1061,6 +1066,233 @@ class TestPlatformDialogDispatch:
 
         win.create_confirmation_dialog.side_effect = RuntimeError("dialog error")
         assert show_confirmation_dialog(win, "Title", "Msg", platform=platform) is False
+
+
+class TestInfoDialogDispatch:
+    """Deterministic unit tests for OK-only informational dialogs across platforms."""
+
+    def _make_fake_winforms(self):
+        wf = MagicMock()
+        wf.MessageBoxButtons.OK = "OK"
+        wf.MessageBoxIcon.Information = "Information"
+        wf.MessageBox.Show.return_value = "OK"
+        fake_type = object()
+
+        class _FakeFunc:
+            def __getitem__(self, item):
+                assert item is fake_type
+                return lambda fn: fn
+
+        return wf, _FakeFunc(), fake_type
+
+    def test_windows_info_dialog_uses_ok_only_and_owner_on_ui_thread(self) -> None:
+        wf, func_cls, fake_type = self._make_fake_winforms()
+        form = MagicMock()
+        form.IsDisposed = False
+        form.Disposing = False
+        form.IsHandleCreated = True
+        form.InvokeRequired = True
+        invoked: list[bool] = []
+        form.Invoke.side_effect = lambda fn: (invoked.append(True), fn())[1]
+        win = MagicMock()
+        win.native = form
+
+        result = show_info_dialog(
+            win,
+            "Luvio Shutdown Notice",
+            "Still finishing.",
+            platform="win32",
+            winforms_mod=wf,
+            func_type=func_cls,
+            type_type=fake_type,
+        )
+        assert result is True
+        assert invoked == [True]
+        wf.MessageBox.Show.assert_called_once_with(
+            form,
+            "Still finishing.",
+            "Luvio Shutdown Notice",
+            "OK",
+            "Information",
+        )
+        win.create_confirmation_dialog.assert_not_called()
+
+    def test_windows_info_dialog_direct_call_and_error_handling(self) -> None:
+        wf, func_cls, fake_type = self._make_fake_winforms()
+        form = MagicMock()
+        form.IsDisposed = False
+        form.Disposing = False
+        form.IsHandleCreated = True
+        form.InvokeRequired = False
+        win = MagicMock()
+        win.native = form
+
+        assert (
+            show_info_dialog(
+                win,
+                "Notice",
+                "Info body",
+                platform="win32",
+                winforms_mod=wf,
+                func_type=func_cls,
+                type_type=fake_type,
+            )
+            is True
+        )
+        form.Invoke.assert_not_called()
+
+        wf.MessageBox.Show.side_effect = RuntimeError("box failed")
+        assert (
+            show_info_dialog(
+                win,
+                "Notice",
+                "Info body",
+                platform="win32",
+                winforms_mod=wf,
+                func_type=func_cls,
+                type_type=fake_type,
+            )
+            is False
+        )
+
+    @pytest.mark.parametrize("state_attr", ["IsDisposed", "Disposing"])
+    def test_windows_info_dialog_disposed_form_fails_safely(self, state_attr: str) -> None:
+        wf, func_cls, fake_type = self._make_fake_winforms()
+        form = MagicMock()
+        form.IsDisposed = False
+        form.Disposing = False
+        form.IsHandleCreated = True
+        form.InvokeRequired = True
+        setattr(form, state_attr, True)
+        win = MagicMock()
+        win.native = form
+
+        assert (
+            show_info_dialog(
+                win,
+                "Notice",
+                "Info body",
+                platform="win32",
+                winforms_mod=wf,
+                func_type=func_cls,
+                type_type=fake_type,
+            )
+            is False
+        )
+        form.Invoke.assert_not_called()
+        wf.MessageBox.Show.assert_not_called()
+
+    def test_linux_info_dialog_uses_gtk_ok_only_via_idle_add(self) -> None:
+        gtk_mod = MagicMock()
+        gtk_mod.DialogFlags.MODAL = 1
+        gtk_mod.DialogFlags.DESTROY_WITH_PARENT = 2
+        gtk_mod.MessageType.INFO = "INFO"
+        gtk_mod.ButtonsType.OK = "OK"
+        dialog_instance = MagicMock()
+        gtk_mod.MessageDialog.return_value = dialog_instance
+
+        glib_mod = MagicMock()
+        glib_mod.idle_add.side_effect = lambda fn: fn()
+
+        parent_window = object()
+        win = MagicMock()
+        win.uid = "master"
+        win.native = parent_window
+
+        result = show_info_dialog(
+            win,
+            "Luvio Shutdown Notice",
+            "Active upload draining.",
+            platform="linux",
+            gtk_mod=gtk_mod,
+            glib_mod=glib_mod,
+        )
+        assert result is True
+        glib_mod.idle_add.assert_called_once()
+        gtk_mod.MessageDialog.assert_called_once_with(
+            parent=parent_window,
+            flags=3,
+            type="INFO",
+            buttons="OK",
+            text="Luvio Shutdown Notice",
+            message_format="Active upload draining.",
+        )
+        dialog_instance.run.assert_called_once()
+        dialog_instance.destroy.assert_called_once()
+        win.create_confirmation_dialog.assert_not_called()
+
+    def test_linux_info_dialog_failure_and_missing_modules(self) -> None:
+        win = MagicMock()
+        win.uid = "master"
+        win.native = None
+
+        with patch.dict(sys.modules, {"webview.platforms.gtk": None}):
+            assert show_info_dialog(win, "Notice", "Msg", platform="linux") is False
+
+        gtk_mod = MagicMock()
+        gtk_mod.DialogFlags.MODAL = 1
+        gtk_mod.DialogFlags.DESTROY_WITH_PARENT = 2
+        gtk_mod.MessageDialog.side_effect = RuntimeError("gtk boom")
+        glib_mod = MagicMock()
+        glib_mod.idle_add.side_effect = lambda fn: fn()
+        assert (
+            show_info_dialog(
+                win,
+                "Notice",
+                "Msg",
+                platform="linux",
+                gtk_mod=gtk_mod,
+                glib_mod=glib_mod,
+            )
+            is False
+        )
+
+    def test_darwin_info_dialog_uses_cocoa_ok_only_via_call_after(self) -> None:
+        alert = MagicMock()
+        appkit = MagicMock()
+        appkit.NSAlert.alloc.return_value.init.return_value = alert
+        appkit.NSAlertStyleInformational = 1
+        apphelper = MagicMock()
+        apphelper.callAfter.side_effect = lambda fn: fn()
+        win = MagicMock()
+
+        result = show_info_dialog(
+            win,
+            "Luvio Shutdown Notice",
+            "Process starting.",
+            platform="darwin",
+            cocoa_appkit=appkit,
+            cocoa_apphelper=apphelper,
+        )
+        assert result is True
+        apphelper.callAfter.assert_called_once()
+        alert.addButtonWithTitle_.assert_called_once_with("OK")
+        alert.setMessageText_.assert_called_once_with("Luvio Shutdown Notice")
+        alert.setInformativeText_.assert_called_once_with("Process starting.")
+        alert.setAlertStyle_.assert_called_once_with(1)
+        alert.runModal.assert_called_once()
+        win.create_confirmation_dialog.assert_not_called()
+
+    def test_darwin_info_dialog_failure_and_missing_modules(self) -> None:
+        win = MagicMock()
+        with patch.dict(sys.modules, {"AppKit": None, "PyObjCTools.AppHelper": None}):
+            assert show_info_dialog(win, "Notice", "Msg", platform="darwin") is False
+
+        appkit = MagicMock()
+        appkit.NSAlert.alloc.return_value.init.side_effect = RuntimeError("cocoa boom")
+        apphelper = MagicMock()
+        apphelper.callAfter.side_effect = lambda fn: fn()
+        assert (
+            show_info_dialog(
+                win,
+                "Notice",
+                "Msg",
+                platform="darwin",
+                cocoa_appkit=appkit,
+                cocoa_apphelper=apphelper,
+            )
+            is False
+        )
 
 
 class TestWorkerStartupFailureRecovery:
