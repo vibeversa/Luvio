@@ -528,6 +528,14 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        if path == "/api/config/api-key":
+            try:
+                self._send_json({"api_key": self.studio_app.get_api_key_status()})
+            except Exception as exc:
+                logger.exception("Error reading API key status: %s", exc)
+                self._send_error_json("Could not read API key status", HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if path == "/api/inspect":
             if not self._enter_shutdown_gate():
                 return
@@ -857,6 +865,38 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 logger.exception("Failed to save settings: %s", exc)
                 self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        if path == "/api/config/api-key":
+            try:
+                body = self._read_json_body()
+                if not isinstance(body, dict):
+                    self._send_error_json("Request body must be a JSON object", HTTPStatus.BAD_REQUEST)
+                    return
+                unexpected = sorted(set(body.keys()) - {"api_key"})
+                if unexpected:
+                    self._send_error_json(
+                        f"Unsupported field(s): {', '.join(unexpected)}",
+                        HTTPStatus.BAD_REQUEST,
+                        code="invalid_request",
+                    )
+                    return
+                raw_key = body.get("api_key")
+                if not isinstance(raw_key, str):
+                    self._send_error_json(
+                        "Missing 'api_key' string in request body",
+                        HTTPStatus.BAD_REQUEST,
+                        code="invalid_request",
+                    )
+                    return
+                result = self.studio_app.set_google_api_key(raw_key)
+                self._send_json({"status": "saved", **result})
+            except ConfigurationError as exc:
+                self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST, code="configuration_error")
+            except Exception:
+                # Deliberately do not log request body or raw exception text that might contain key material.
+                logger.error("Failed to save Google API key")
+                self._send_error_json("Could not save Google API key", HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
         if path == "/api/shutdown":

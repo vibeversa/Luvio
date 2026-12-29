@@ -14,6 +14,7 @@ import queue
 import re
 import shutil
 import stat
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -127,11 +128,14 @@ class StudioApplication:
         loop: asyncio.AbstractEventLoop | None = None,
         config: Any | None = None,
         downloader_runner: Any | None = None,
+        require_api_key: bool = True,
     ) -> None:
         self.base_dir = Path(base_dir) if base_dir else Path(".dub")
         self.loop = loop
-        self.config = config or load_config()
+        self._require_api_key = require_api_key
+        self.config = config or load_config(require_api_key=require_api_key)
         self.downloader_runner = downloader_runner
+        self._config_lock = threading.Lock()
         self._active_tasks: dict[str, Any] = {}
         self._cancel_tokens: dict[str, CancellationToken] = {}
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
@@ -917,6 +921,10 @@ class StudioApplication:
         deliberately excluded so the Settings screen can never display or
         overwrite them.
         """
+        with self._config_lock:
+            return self._get_settings_unlocked()
+
+    def _get_settings_unlocked(self) -> dict[str, Any]:
         cfg = self.config
         return {
             "models": {
@@ -951,7 +959,56 @@ class StudioApplication:
                 "cookies_from_browser": cfg.cookies_from_browser,
             },
             "system": {"log_level": cfg.log_level},
+            "api_key": self._get_api_key_status_unlocked(),
             "editable_fields": sorted(SETTABLE_FIELDS.keys()),
+        }
+
+    def _get_api_key_status_unlocked(self) -> dict[str, Any]:
+        """Return non-secret Google API key configuration status without locking."""
+        from app.util.paths import get_default_env_path
+
+        keys = getattr(self.config, "google_api_keys", ()) or ()
+        pool_raw = os.environ.get("GOOGLE_API_KEYS", "").strip()
+        pool_active = any(k.strip() for k in pool_raw.split(","))
+        return {
+            "configured": bool(keys),
+            "key_count": len(keys),
+            "pool_active": pool_active,
+            "env_path": str(get_default_env_path()),
+            "verification_status": "unverified",
+        }
+
+    def get_api_key_status(self) -> dict[str, Any]:
+        """Return non-secret Google API key configuration status."""
+        with self._config_lock:
+            return self._get_api_key_status_unlocked()
+
+    def set_google_api_key(self, api_key: str) -> dict[str, Any]:
+        """Validate, persist, and immediately activate a Google API key.
+
+        Validates the projected configuration before touching disk, persists
+        before mutating in-memory or environment state, and serializes updates
+        with ``update_settings()``. Never logs or returns the submitted key value.
+        """
+        from app.config import load_config, update_env_file, validate_google_api_key
+
+        cleaned = validate_google_api_key(api_key)
+        with self._config_lock:
+            projected = {**os.environ, "GOOGLE_API_KEY": cleaned}
+            candidate = load_config(projected, require_api_key=True)
+            env_path = update_env_file({"GOOGLE_API_KEY": cleaned})
+
+            # Activate immediately for subsequent jobs (each job builds its own key pool).
+            self.config = candidate
+            os.environ["GOOGLE_API_KEY"] = cleaned
+            api_key_status = self._get_api_key_status_unlocked()
+
+        logger.info("Google API key saved to %s (value redacted)", env_path)
+        return {
+            "saved": True,
+            "requires_restart": False,
+            "api_key": api_key_status,
+            "env_path": str(env_path),
         }
 
     def list_voices(self) -> list[dict[str, Any]]:
@@ -984,17 +1041,19 @@ class StudioApplication:
         for field, value in updates.items():
             overlay[SETTABLE_FIELDS[field]] = serialize_env_value(field, value)
 
-        candidate = load_config({**os.environ, **overlay})
-        env_path = update_env_file(overlay)
+        with self._config_lock:
+            candidate = load_config({**os.environ, **overlay}, require_api_key=self._require_api_key)
+            env_path = update_env_file(overlay)
 
-        # Apply immediately so jobs started in this session pick up the change.
-        self.config = candidate
-        for key, value in overlay.items():
-            os.environ[key] = value
+            # Apply immediately so jobs started in this session pick up the change.
+            self.config = candidate
+            for key, value in overlay.items():
+                os.environ[key] = value
+            settings_snapshot = self._get_settings_unlocked()
 
         logger.info("Settings updated and persisted to %s: %s", env_path, sorted(overlay))
         return {
-            "settings": self.get_settings(),
+            "settings": settings_snapshot,
             "env_path": str(env_path),
             "changed": sorted(overlay),
         }
@@ -1089,6 +1148,10 @@ class StudioApplication:
         voice = resolve_voice(req.voice, gender=req.gender)
         ffmpeg_path = find_ffmpeg()
         active_keys = req.api_keys if req.api_keys else self.config.google_api_keys
+        if not active_keys:
+            raise ConfigurationError(
+                "Google API key is not configured. Open Settings and add your Google API key to create jobs."
+            )
 
         cancel_token = CancellationToken()
         self._cancel_tokens[job_id] = cancel_token

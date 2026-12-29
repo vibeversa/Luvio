@@ -24,6 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.errors import ConfigurationError
 from app.studio.application import StudioApplication
 from app.studio.server import ShutdownGate, create_server
 from app.util.paths import get_default_job_dir
@@ -713,6 +714,22 @@ def _start_backend_loop() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
     return loop, thread
 
 
+def _show_startup_error(title: str, message: str) -> None:
+    """Display a concise native startup error dialog when GUI launch cannot continue."""
+    logger.error("%s: %s", title, message)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(0, message, title, 0x00000010)  # MB_ICONERROR
+            return
+        except Exception:
+            pass
+    if sys.stderr is not None:
+        sys.stderr.write(f"{title}: {message}\n")
+        sys.stderr.flush()
+
+
 def run_desktop(
     *,
     base_dir: Path | str | None = None,
@@ -734,7 +751,26 @@ def run_desktop(
 
     loop, backend_thread = _start_backend_loop()
     effective_base_dir = base_dir if base_dir is not None else get_default_job_dir()
-    studio_app = StudioApplication(base_dir=effective_base_dir, loop=loop)
+    try:
+        studio_app = StudioApplication(base_dir=effective_base_dir, loop=loop, require_api_key=False)
+    except ConfigurationError as exc:
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError:
+            pass
+        if backend_thread.is_alive():
+            backend_thread.join(timeout=DEFAULT_THREAD_JOIN_TIMEOUT)
+        if not backend_thread.is_alive() and not loop.is_closed():
+            try:
+                loop.close()
+            except Exception:
+                pass
+        _show_startup_error(
+            "Luvio Configuration Error",
+            f"Luvio could not start due to invalid configuration:\n\n{exc}",
+        )
+        return 1
     shutdown_gate = ShutdownGate()
     sse_stop = threading.Event()
     server: Any | None = None
@@ -920,15 +956,9 @@ def run_smoke_test(*, report_path: Path | None = None) -> int:
             result["checks"][tool] = None
             result["errors"].append(f"{tool} discovery failed: {exc}")
 
-    prev_key = os.environ.get("GOOGLE_API_KEY")
-    injected_dummy_key = False
-    if not prev_key and not os.environ.get("GOOGLE_API_KEYS"):
-        os.environ["GOOGLE_API_KEY"] = "smoke-test-placeholder-key"
-        injected_dummy_key = True
-
     with tempfile.TemporaryDirectory(prefix="luvio-smoke-") as tmp_dir:
         loop, backend_thread = _start_backend_loop()
-        studio_app = StudioApplication(base_dir=Path(tmp_dir), loop=loop)
+        studio_app = StudioApplication(base_dir=Path(tmp_dir), loop=loop, require_api_key=False)
         shutdown_gate = ShutdownGate()
         sse_stop = threading.Event()
         server = create_server(
@@ -959,6 +989,7 @@ def run_smoke_test(*, report_path: Path | None = None) -> int:
                 "/static/studio.js",
                 "/static/studio.css",
                 "/api/jobs",
+                "/api/config/api-key",
             ):
                 with urllib.request.urlopen(f"{base_url}{route}", timeout=5.0) as resp:
                     status = resp.status
@@ -984,8 +1015,6 @@ def run_smoke_test(*, report_path: Path | None = None) -> int:
                 result["errors"].append(f"Shutdown did not complete: {coordinator.last_status}")
             if http_thread.is_alive():
                 http_thread.join(timeout=DEFAULT_THREAD_JOIN_TIMEOUT)
-            if injected_dummy_key:
-                os.environ.pop("GOOGLE_API_KEY", None)
 
     result["ok"] = len(result["errors"]) == 0
     payload = json.dumps(result, indent=2)

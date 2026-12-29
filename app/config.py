@@ -207,6 +207,59 @@ def serialize_env_value(field: str, value: object) -> str:
     return str(value)
 
 
+#: Upper bound for a user-supplied Google API key accepted by local validation.
+#: Google API keys are normally ~39 characters; 512 leaves ample headroom for
+#: future token formats while preventing oversized values from entering `.env`.
+MAX_GOOGLE_API_KEY_LENGTH = 512
+
+
+def validate_google_api_key(raw: str) -> str:
+    """Validate and normalize a user-supplied Google API key without echoing it.
+
+    Performs local syntactic validation only; does not make external API calls.
+    Raises ``ConfigurationError`` with a redacted message on invalid input.
+    """
+    if not isinstance(raw, str):
+        raise ConfigurationError("Google API key must be a string")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ConfigurationError("Google API key cannot be empty")
+    if len(cleaned) > MAX_GOOGLE_API_KEY_LENGTH:
+        raise ConfigurationError(f"Google API key exceeds maximum length of {MAX_GOOGLE_API_KEY_LENGTH} characters")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ConfigurationError("Google API key must not contain whitespace or control characters")
+    if any(ch in cleaned for ch in ("=", '"', "'")):
+        raise ConfigurationError("Google API key contains invalid characters")
+    return cleaned
+
+
+def _write_env_atomic(target: Path, content: str) -> None:
+    """Atomically write ``content`` to ``target`` with restrictive POSIX permissions."""
+    import tempfile
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".env.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def update_env_file(updates: Mapping[str, str], path: str | Path = ".env") -> Path:
     """Persist ``updates`` into a .env file, preserving comments and unrelated keys.
 
@@ -254,8 +307,7 @@ def update_env_file(updates: Mapping[str, str], path: str | Path = ".env") -> Pa
         for key, value in remaining.items():
             out.append(f"{key}={value}")
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    _write_env_atomic(target, "\n".join(out).rstrip() + "\n")
     return target
 
 
@@ -266,11 +318,14 @@ def _parse_list(val: str, default: tuple[str, ...]) -> tuple[str, ...]:
     return parsed if parsed else default
 
 
-def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
+def load_config(env: Mapping[str, str] | None = None, *, require_api_key: bool = True) -> AppConfig:
     """Load and validate application configuration.
 
     Args:
         env: Environment mapping. If None, uses os.environ.
+        require_api_key: When True (default), raises ``ConfigurationError`` if
+            neither ``GOOGLE_API_KEY`` nor ``GOOGLE_API_KEYS`` is set. Desktop
+            startup passes ``False`` so users can configure the key in Settings.
 
     Returns:
         Validated AppConfig instance.
@@ -282,7 +337,7 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
         _load_dotenv()
         env = os.environ
 
-    # Get API keys (required): checks GOOGLE_API_KEYS and GOOGLE_API_KEY
+    # Get API keys (required unless deferred by Desktop first-launch mode)
     raw_pool = env.get("GOOGLE_API_KEYS", "").strip()
     raw_single = env.get("GOOGLE_API_KEY", "").strip()
 
@@ -295,10 +350,13 @@ def load_config(env: Mapping[str, str] | None = None) -> AppConfig:
                     parsed_keys.append(k)
 
     if not parsed_keys:
-        raise ConfigurationError("GOOGLE_API_KEY is required but not set")
-
-    api_key = parsed_keys[0]
-    api_keys = tuple(parsed_keys)
+        if require_api_key:
+            raise ConfigurationError("GOOGLE_API_KEY is required but not set")
+        api_key = ""
+        api_keys: tuple[str, ...] = ()
+    else:
+        api_key = parsed_keys[0]
+        api_keys = tuple(parsed_keys)
 
     # Get optional values with defaults
     max_duration_str = env.get("DUB_MAX_DURATION", "1800")

@@ -114,6 +114,17 @@
 
     <div class="content-scroll">
 
+      <!-- ---------- Missing API key banner ---------- -->
+      <div class="panel" id="api-key-banner" hidden style="display:none;margin-bottom:16px;padding:12px 16px;align-items:center;justify-content:space-between;gap:12px;border-color:var(--warn, #d97706);">
+        <div style="font-size:13px;">
+          <strong>Google API key is not configured.</strong>
+          Add your key in Settings to enable job creation.
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-open-api-key-settings" style="white-space:nowrap;">
+          Open Settings
+        </button>
+      </div>
+
       <!-- ---------- Dashboard ---------- -->
       <section class="view" id="view-dashboard">
         <div class="stat-grid" id="stat-grid"></div>
@@ -275,6 +286,31 @@
               </p>
             </div>
           </div>
+
+          <!-- Google API configuration -->
+          <section class="panel settings-card" id="settings-api-key-card">
+            <div class="settings-card-head">
+              <div class="settings-card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3L22 7l-3-3"></path></svg>
+              </div>
+              <div>
+                <div class="settings-card-title">Google API Configuration</div>
+                <div class="settings-card-sub">Configure your Google API key to enable video dubbing and translation features.</div>
+              </div>
+            </div>
+            <div class="settings-fields" style="grid-template-columns:1fr;">
+              <div class="field">
+                <label class="label" for="cfg-google-api-key">Google API Key</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input class="input" type="password" id="cfg-google-api-key" placeholder="Enter Google API key to configure or replace" autocomplete="off" spellcheck="false" style="flex:1;">
+                  <button type="button" class="btn" id="btn-toggle-api-key" aria-label="Show Google API key" aria-pressed="false">Show</button>
+                  <button type="button" class="btn btn-primary" id="btn-save-api-key">Save Key</button>
+                </div>
+                <span class="field-hint" id="cfg-api-key-status">Checking configuration status…</span>
+                <span class="field-hint" id="cfg-api-key-feedback" hidden></span>
+              </div>
+            </div>
+          </section>
 
           <!-- Model configuration -->
           <section class="panel settings-card">

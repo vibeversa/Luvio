@@ -1387,6 +1387,28 @@ function bindEvents() {
   });
   $("btn-save-settings").addEventListener("click", saveSettings);
   $("btn-reset-settings").addEventListener("click", loadSettings);
+  if ($("btn-open-api-key-settings")) {
+    $("btn-open-api-key-settings").addEventListener("click", () => {
+      setView("settings");
+      const input = $("cfg-google-api-key");
+      if (input) input.focus();
+    });
+  }
+  if ($("btn-toggle-api-key")) {
+    $("btn-toggle-api-key").addEventListener("click", () => {
+      const input = $("cfg-google-api-key");
+      const btn = $("btn-toggle-api-key");
+      if (!input || !btn) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "Hide" : "Show";
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      btn.setAttribute("aria-label", show ? "Hide Google API key" : "Show Google API key");
+    });
+  }
+  if ($("btn-save-api-key")) {
+    $("btn-save-api-key").addEventListener("click", saveGoogleApiKey);
+  }
 
   // Authentication mode switching in Settings
   const cfgAuthPills = $("cfg-auth-mode-pills");
@@ -1566,6 +1588,93 @@ function syncSettingsForm() {
 
   selectCfgVoice(def.default_voice || "fa-narrator-01");
   syncAllLanguagePickers();
+  syncApiKeyStatus(settingsCache.api_key);
+}
+
+function syncApiKeyStatus(apiKeyStatus) {
+  const configured = !!(apiKeyStatus && apiKeyStatus.configured);
+  const keyCount = (apiKeyStatus && Number.isFinite(apiKeyStatus.key_count)) ? apiKeyStatus.key_count : 0;
+  const poolActive = !!(apiKeyStatus && apiKeyStatus.pool_active);
+  const envPath = (apiKeyStatus && apiKeyStatus.env_path) ? apiKeyStatus.env_path : ".env";
+  const banner = $("api-key-banner");
+  if (banner) {
+    banner.hidden = configured;
+    banner.style.display = configured ? "none" : "flex";
+  }
+  const statusEl = $("cfg-api-key-status");
+  if (statusEl) {
+    if (!configured) {
+      statusEl.textContent = `Google API key is not configured. Add your key to enable job creation. Saved locally to ${envPath}.`;
+    } else if (poolActive) {
+      statusEl.textContent = `Multi-key pool active (${keyCount} effective key${keyCount === 1 ? "" : "s"}, values hidden). GOOGLE_API_KEYS takes precedence over the single key saved here; saving updates GOOGLE_API_KEY in ${envPath}.`;
+    } else if (keyCount === 1) {
+      statusEl.textContent = `1 key configured (saved in ${envPath}, value hidden). Enter a new key above to replace it.`;
+    } else {
+      statusEl.textContent = `${keyCount} effective keys configured (saved in ${envPath}, values hidden). Enter a new key above to update GOOGLE_API_KEY.`;
+    }
+  }
+}
+
+function resetApiKeyMask() {
+  const input = $("cfg-google-api-key");
+  if (input) input.type = "password";
+  const toggleBtn = $("btn-toggle-api-key");
+  if (toggleBtn) {
+    toggleBtn.textContent = "Show";
+    toggleBtn.setAttribute("aria-pressed", "false");
+    toggleBtn.setAttribute("aria-label", "Show Google API key");
+  }
+}
+
+function setApiKeyFeedback(message, isError) {
+  const el = $("cfg-api-key-feedback");
+  if (!el) return;
+  el.hidden = !message;
+  el.textContent = message || "";
+  el.style.color = isError ? "var(--danger, #ef4444)" : "var(--accent, #10b981)";
+}
+
+async function saveGoogleApiKey() {
+  const input = $("cfg-google-api-key");
+  const btn = $("btn-save-api-key");
+  if (!input || !btn) return;
+  const rawKey = input.value;
+  if (!rawKey || !rawKey.trim()) {
+    setApiKeyFeedback("Please enter a non-empty Google API key.", true);
+    return;
+  }
+  btn.disabled = true;
+  setApiKeyFeedback("Saving…", false);
+  try {
+    const res = await fetch("/api/config/api-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: rawKey }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    // Clear input immediately and reset mask so the key never lingers in DOM state.
+    input.value = "";
+    resetApiKeyMask();
+    if (settingsCache) settingsCache.api_key = data.api_key;
+    syncApiKeyStatus(data.api_key);
+    let msg;
+    if (data.api_key && data.api_key.pool_active) {
+      msg = `Saved to GOOGLE_API_KEY. Your active GOOGLE_API_KEYS pool still takes precedence (${data.api_key.key_count} effective keys configured; not yet verified against Google API).`;
+    } else if (data.requires_restart) {
+      msg = "Your API key has been saved. Restart Luvio to apply the new configuration.";
+    } else {
+      msg = "Google API key saved successfully. Applied immediately (not yet verified against Google API).";
+    }
+    setApiKeyFeedback(msg, false);
+    toast("Google API key saved");
+  } catch (err) {
+    // Re-mask after a failed save so a revealed key does not stay exposed on screen.
+    resetApiKeyMask();
+    setApiKeyFeedback(err.message || "Could not save Google API key.", true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function setSettingsStatus(message, kind) {

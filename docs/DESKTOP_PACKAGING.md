@@ -75,11 +75,24 @@ Artifacts are retained for **30 days**. No GitHub Releases are created automatic
    ./Luvio/Luvio
    ```
 
+### First-Launch Setup: Google API Key
+Luvio Desktop launches normally **without** a pre-configured Google API key — you do **not** need to create a `.env` file manually before opening the app.
+
+On first launch:
+1. Open Luvio Desktop. A banner notifies you that no Google API key is configured yet.
+2. Click **Open Settings** (or navigate to **Settings → Google API Configuration**).
+3. Enter your Google API key in the masked password field (use **Show/Hide** if needed) and click **Save Key**.
+4. The key is saved locally (never embedded in the application package) and **takes effect immediately** for subsequent jobs — no restart is required.
+   - Note: Saving validates input format locally; it does not call the Google API until you start a job.
+5. To replace an existing key later, enter a new key in **Settings → Google API Configuration** and click **Save Key**. Existing saved keys are never displayed back in the UI.
+
 ### Writable Data & Configuration Locations
 Packaged builds never write user jobs or `.env` files into the read-only installation folder:
 - **Windows:** Jobs in `%LOCALAPPDATA%\Luvio`, config (`.env`) in `%APPDATA%\Luvio\.env`
-- **macOS:** `~/Library/Application Support/Luvio`
+- **macOS:** `~/Library/Application Support/Luvio` (`.env` stored inside this folder)
 - **Linux:** Jobs in `${XDG_DATA_HOME:-~/.local/share}/luvio`, config (`.env`) in `${XDG_CONFIG_HOME:-~/.config}/luvio/.env`
+
+On POSIX systems (macOS/Linux), newly written `.env` files use restrictive owner-only permissions (`0600`). Environment variables set in your shell or OS still take precedence over `.env`.
 
 Standalone CLI and Web Studio runs from source continue to use `.dub` and the repository `.env` by default.
 
