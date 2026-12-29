@@ -124,3 +124,76 @@ When reporting an issue, please include:
 2. Contents of `build-metadata-<platform>-<arch>.json`.
 3. Exact steps taken and any error message or screenshot.
 4. Output of running the executable with `--smoke-test --smoke-report smoke.json` (if startup fails).
+
+## Automated GitHub Releases (Draft Releases)
+
+In addition to branch-level testing builds (`desktop-package.yml`), Luvio provides a dedicated release workflow at [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml) that builds all three desktop packages and creates a **GitHub Draft Release** — never publishing automatically.
+
+### Supported Release Matrix
+
+| Platform | Runner | Architecture | Release Package | Checksum & Metadata |
+| --- | --- | --- | --- | --- |
+| Windows | `windows-latest` | `x64` | `Luvio-windows-x64.zip` | `Luvio-windows-x64.zip.sha256`, `build-metadata-windows-x64.json` |
+| Linux | `ubuntu-latest` | `x64` | `Luvio-linux-x64.tar.gz` | `Luvio-linux-x64.tar.gz.sha256`, `build-metadata-linux-x64.json` |
+| macOS | `macos-latest` | `arm64` (Apple Silicon only, **not** universal) | `Luvio-macos-arm64.zip` | `Luvio-macos-arm64.zip.sha256`, `build-metadata-macos-arm64.json` |
+
+### Version Source & Validation
+
+- The canonical application version is `[project].version` in `pyproject.toml`.
+- `packaging/luvio.spec` also sets `CFBundleShortVersionString` and `CFBundleVersion` for the macOS app bundle `Info.plist`.
+- The release workflow validates that the pushed Git tag matches `v<pyproject_version>` (for example, `v0.1.0`) and that both macOS `Info.plist` version keys match `pyproject.toml`. It does **not** modify version files automatically.
+
+### Creating a Version Tag & Triggering a Release
+
+1. Update the version in `pyproject.toml` and `packaging/luvio.spec` (if bumping) and commit/push to `main`.
+2. Create an annotated version tag pointing to the intended commit:
+   ```bash
+   git tag -a v0.1.0 -m "Luvio Desktop v0.1.0"
+   git push origin v0.1.0
+   ```
+3. Pushing a tag matching `v*` automatically triggers **Actions → Desktop Release**. Ordinary branch pushes do **not** trigger releases.
+4. *(Manual rerun / dispatch)* You can also run **Actions → Desktop Release → Run workflow** and supply an **existing** `v*` tag name in the `tag` input. Invalid or nonexistent tags are rejected.
+
+### Inspecting Build Results
+
+1. Open **Actions → Desktop Release** and select the run for your tag.
+2. Verify that all jobs succeeded:
+   - `Validate Tag & Version`
+   - `Windows (x64)`
+   - `Linux (x64)`
+   - `macOS (arm64)`
+   - `Create GitHub Draft Release`
+3. Check each job's **Summary** for archive size, SHA-256 digest, Python/PyInstaller/FFmpeg versions, and headless smoke-test status.
+4. The Draft Release is created **only** after all three platform builds and smoke tests succeed. If a **published** release already exists for that tag, the workflow fails without modifying it. If a **Draft Release** already exists, rerunning safely updates its assets (`--clobber`) and notes.
+
+### Verifying Downloaded Release Checksums
+
+Download the package and matching `.sha256` file from the Draft Release and verify:
+
+- **Windows (PowerShell):**
+  ```powershell
+  Get-FileHash .\Luvio-windows-x64.zip -Algorithm SHA256
+  Get-Content .\Luvio-windows-x64.zip.sha256
+  ```
+- **macOS:**
+  ```bash
+  shasum -a 256 -c Luvio-macos-arm64.zip.sha256
+  ```
+- **Linux:**
+  ```bash
+  sha256sum -c Luvio-linux-x64.tar.gz.sha256
+  ```
+
+### Reviewing & Publishing a Draft Release
+
+1. Open **Releases** on GitHub and open the new **Draft** release for the tag.
+2. Confirm all 9 assets are attached (3 packages, 3 `.sha256` files, 3 `build-metadata-*.json` files).
+3. Review the generated release notes and confirm the unsigned-binary disclosures and platform prerequisites are accurate.
+4. Perform any desired manual GUI verification on target platforms (CI performs headless smoke tests only; native installation has not been automatically validated on every platform).
+5. When satisfied, click **Publish release** manually.
+
+### Release Caveats
+
+- All release binaries are currently **unsigned** (and macOS builds are **not notarized**). Expect Windows SmartScreen and macOS Gatekeeper warnings.
+- macOS builds target **Apple Silicon (`arm64`) only** — Intel and universal binaries are not supported.
+- No API keys or secrets are embedded in release archives.

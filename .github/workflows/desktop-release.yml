@@ -1,0 +1,728 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing Git version tag to build and draft-release (e.g. v0.1.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: desktop-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-tag:
+    name: Validate Tag & Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+    steps:
+      - name: Validate tag input format
+        id: validate_input
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          event = os.environ["EVENT_NAME"]
+          tag = os.environ["INPUT_TAG"].strip() if event == "workflow_dispatch" else os.environ["REF_NAME"].strip()
+          if not tag:
+              sys.exit("Tag must not be empty.")
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", tag):
+              sys.exit(f"Invalid release tag format: {tag!r}. Expected vMAJOR.MINOR.PATCH (optional prerelease/build).")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+          PY
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch and check out exact tag commit
+        id: resolve
+        env:
+          TAG: ${{ steps.validate_input.outputs.tag }}
+        run: |
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag '${TAG}' does not exist on origin."
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout --detach "refs/tags/${TAG}^{commit}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${TAG} -> ${COMMIT_SHA}"
+
+      - name: Validate tag matches pyproject.toml and luvio.spec
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, tomllib
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          with Path("pyproject.toml").open("rb") as fh:
+              pyproject = tomllib.load(fh)
+          version = str(pyproject.get("project", {}).get("version", "")).strip()
+          if not version:
+              sys.exit("Could not read [project].version from pyproject.toml.")
+
+          expected_tag = f"v{version}"
+          if tag != expected_tag:
+              sys.exit(
+                  f"Tag mismatch: tag is '{tag}' but pyproject.toml [project].version is '{version}' "
+                  f"(expected '{expected_tag}')."
+              )
+
+          spec_text = Path("packaging/luvio.spec").read_text(encoding="utf-8")
+          for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+              match = re.search(rf'"{key}"\s*:\s*"([^"]+)"', spec_text)
+              if not match:
+                  sys.exit(f"Could not find {key} in packaging/luvio.spec.")
+              spec_version = match.group(1)
+              if spec_version != version:
+                  sys.exit(
+                      f"Version mismatch: packaging/luvio.spec {key} is '{spec_version}' "
+                      f"but pyproject.toml [project].version is '{version}'."
+                  )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+          print(f"Version validation passed: {tag} == pyproject.toml ({version}) == packaging/luvio.spec ({version})")
+          PY
+
+      - name: Reject already-published release for tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          ver_proc = subprocess.run(["gh", "--version"], capture_output=True, text=True)
+          if ver_proc.returncode != 0:
+              sys.stderr.write(ver_proc.stderr)
+              sys.exit(f"Failed to determine GitHub CLI version (exit {ver_proc.returncode}). Requires gh >= 2.50.0 for --slurp.")
+          ver_match = re.search(r"gh version\s+(\d+)\.(\d+)\.(\d+)", ver_proc.stdout)
+          if not ver_match:
+              sys.exit(f"Could not parse GitHub CLI version from output: {ver_proc.stdout!r}. Requires gh >= 2.50.0 for --slurp.")
+          gh_ver = tuple(int(part) for part in ver_match.groups())
+          if gh_ver < (2, 50, 0):
+              found = ".".join(str(part) for part in gh_ver)
+              sys.exit(f"GitHub CLI {found} is too old; gh >= 2.50.0 is required for 'gh api --paginate --slurp'.")
+
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG"]
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              sys.stderr.write(proc.stderr)
+              sys.exit(f"Failed to query GitHub releases for {repo} (exit {proc.returncode}).")
+
+          pages = json.loads(proc.stdout)
+          if not isinstance(pages, list):
+              sys.exit(f"Unexpected releases API response root type: expected list, got {type(pages).__name__}.")
+          matches = []
+          for page_idx, page in enumerate(pages):
+              if not isinstance(page, list):
+                  sys.exit(f"Unexpected releases API page[{page_idx}] type: expected list, got {type(page).__name__}.")
+              for item_idx, rel in enumerate(page):
+                  if not isinstance(rel, dict):
+                      sys.exit(f"Unexpected release item type at page[{page_idx}][{item_idx}]: expected object, got {type(rel).__name__}.")
+                  tag_name = rel.get("tag_name")
+                  if not isinstance(tag_name, str):
+                      sys.exit(f"Unexpected tag_name at page[{page_idx}][{item_idx}]: expected str, got {type(tag_name).__name__}.")
+                  if tag_name == tag:
+                      matches.append(rel)
+
+          if not matches:
+              print(f"No existing release found for {tag}.")
+              sys.exit(0)
+
+          published = [rel for rel in matches if not rel.get("draft", False)]
+          if published:
+              url = published[0].get("html_url", "")
+              sys.exit(f"::error::A published release already exists for {tag} ({url}). Refusing to overwrite it.")
+
+          url = matches[0].get("html_url", "")
+          print(f"::notice::An existing Draft Release was found for {tag} ({url}); assets and notes will be updated after all builds succeed.")
+          PY
+
+  build-windows:
+    name: Windows (x64)
+    needs: validate-tag
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Luvio desktop and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+
+      - name: Download pinned FFmpeg release essentials (gyan.dev)
+        shell: pwsh
+        run: |
+          $ffmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          Invoke-WebRequest -Uri $ffmpegUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $binDir = Get-ChildItem -Path $extractDir -Recurse -Directory -Filter "bin" | Select-Object -First 1
+          if (-not $binDir) { throw "FFmpeg bin directory not found in archive" }
+          "FFMPEG_BIN_DIR=$($binDir.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build with PyInstaller
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into dist/Luvio/bin
+        shell: pwsh
+        run: |
+          $dest = "dist/Luvio/bin"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item "$env:FFMPEG_BIN_DIR/ffmpeg.exe" -Destination $dest -Force
+          Copy-Item "$env:FFMPEG_BIN_DIR/ffprobe.exe" -Destination $dest -Force
+          $ffmpegVersion = (& "$dest/ffmpeg.exe" -version | Select-Object -First 1)
+          "FFMPEG_VERSION=$ffmpegVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify static assets and run headless smoke test
+        shell: pwsh
+        run: |
+          $exe = "dist/Luvio/Luvio.exe"
+          if (-not (Test-Path $exe)) { throw "Missing executable: $exe" }
+          if (-not (Test-Path "dist/Luvio/_internal/app/studio/static/index.html")) {
+            throw "Missing bundled static asset index.html"
+          }
+          $report = "dist/smoke-test-windows.json"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", "--smoke-report", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed with exit code $($proc.ExitCode)" }
+          $json = Get-Content $report -Raw | ConvertFrom-Json
+          if (-not $json.ok) { throw "Smoke test report ok=false" }
+          if (-not $json.checks."http:/static/index.html" -or $json.checks."http:/static/index.html".status -ne 200) {
+            throw "Static asset endpoint check failed"
+          }
+          if (-not $json.checks."http:/api/jobs" -or $json.checks."http:/api/jobs".status -ne 200) {
+            throw "/api/jobs endpoint check failed"
+          }
+          if (-not $json.checks."http:/api/config/api-key" -or $json.checks."http:/api/config/api-key".status -ne 200) {
+            throw "/api/config/api-key endpoint check failed"
+          }
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.validate-tag.outputs.version }}
+          GIT_TAG: ${{ needs.validate-tag.outputs.tag }}
+          COMMIT_SHA: ${{ needs.validate-tag.outputs.commit_sha }}
+        run: |
+          $metaDir = "dist/Luvio"
+          $pyVersion = (python --version)
+          $piVersion = (python -m PyInstaller --version)
+          $buildTs = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $meta = [ordered]@{
+            app_version = "$env:APP_VERSION"
+            git_tag = "$env:GIT_TAG"
+            git_sha = "$env:COMMIT_SHA"
+            platform = "windows"
+            arch = "x64"
+            runner = "windows-latest"
+            python_version = $pyVersion
+            pyinstaller_version = $piVersion
+            build_timestamp = $buildTs
+            ffmpeg_source = "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip"
+            ffmpeg_version = "$env:FFMPEG_VERSION"
+            signed = $false
+            gui_runtime_tested = $false
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "$metaDir/build-metadata.json" -Encoding UTF8
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          $archive = "artifacts/Luvio-windows-x64.zip"
+          Compress-Archive -Path "dist/Luvio/*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $archive).Length
+          if ($size -le 0) { throw "Archive size is zero" }
+          "$hash  Luvio-windows-x64.zip" | Set-Content -Path "artifacts/Luvio-windows-x64.zip.sha256" -Encoding ASCII
+          Copy-Item "$metaDir/build-metadata.json" -Destination "artifacts/build-metadata-windows-x64.json"
+          $bt = [char]96
+          @(
+            "### Windows (x64) Release Build Summary",
+            "- Version / Tag: ${bt}$env:APP_VERSION${bt} / ${bt}$env:GIT_TAG${bt}",
+            "- Commit: ${bt}$env:COMMIT_SHA${bt}",
+            "- Archive: ${bt}Luvio-windows-x64.zip${bt} ($size bytes)",
+            "- SHA-256: ${bt}${hash}${bt}",
+            "- Python: ${bt}${pyVersion}${bt}",
+            "- PyInstaller: ${bt}${piVersion}${bt}",
+            "- FFmpeg: ${bt}$($env:FFMPEG_VERSION)${bt}",
+            "- Signed: No (unsigned build; SmartScreen warning expected)",
+            "- GUI runtime tested: No (headless smoke test only)"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luvio-desktop-windows-x64
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (arm64)
+    needs: validate-tag
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Verify macOS ARM64 runner architecture
+        run: |
+          ARCH="$(uname -m)"
+          echo "Detected macOS architecture: ${ARCH}"
+          if [ "$ARCH" != "arm64" ]; then
+            echo "::error::Expected macOS arm64 runner, got '${ARCH}'. Intel/universal builds are not configured."
+            exit 1
+          fi
+          echo "RUNNER_ARCH_NAME=${ARCH}" >> "$GITHUB_ENV"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Luvio desktop and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+
+      - name: Install FFmpeg via Homebrew
+        run: |
+          brew install ffmpeg
+          echo "FFMPEG_VERSION=$(ffmpeg -version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Build with PyInstaller
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into Luvio.app/Contents/Resources/bin
+        run: |
+          DEST="dist/Luvio.app/Contents/Resources/bin"
+          mkdir -p "$DEST"
+          cp "$(command -v ffmpeg)" "$DEST/ffmpeg"
+          cp "$(command -v ffprobe)" "$DEST/ffprobe"
+          chmod +x "$DEST/ffmpeg" "$DEST/ffprobe"
+
+      - name: Verify app bundle and run headless smoke test
+        run: |
+          APP_EXE="dist/Luvio.app/Contents/MacOS/Luvio"
+          test -x "$APP_EXE"
+          test -f "dist/Luvio.app/Contents/Resources/app/studio/static/index.html"
+          "$APP_EXE" --smoke-test --smoke-report dist/smoke-test-macos.json
+          python - <<'PY'
+          import json
+          with open("dist/smoke-test-macos.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("ok") is True, f"Smoke test ok=false: {data}"
+          checks = data.get("checks", {})
+          for route in ("http:/static/index.html", "http:/api/jobs", "http:/api/config/api-key"):
+              assert checks.get(route, {}).get("status") == 200, f"Endpoint check failed: {route} -> {checks.get(route)}"
+          PY
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        env:
+          APP_VERSION: ${{ needs.validate-tag.outputs.version }}
+          GIT_TAG: ${{ needs.validate-tag.outputs.tag }}
+          COMMIT_SHA: ${{ needs.validate-tag.outputs.commit_sha }}
+        run: |
+          ARCH="$RUNNER_ARCH_NAME"
+          ARCHIVE_NAME="Luvio-macos-${ARCH}.zip"
+          META_PATH="dist/Luvio.app/Contents/Resources/build-metadata.json"
+          PY_VERSION="$(python --version)"
+          PI_VERSION="$(python -m PyInstaller --version)"
+          BUILD_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python - "$META_PATH" "$ARCH" "$PY_VERSION" "$PI_VERSION" "$BUILD_TS" <<'PY'
+          import json, os, sys
+          path, arch, py_ver, pi_ver, build_ts = sys.argv[1:6]
+          data = {
+              "app_version": os.environ["APP_VERSION"],
+              "git_tag": os.environ["GIT_TAG"],
+              "git_sha": os.environ["COMMIT_SHA"],
+              "platform": "macos",
+              "arch": arch,
+              "universal": False,
+              "runner": "macos-latest",
+              "python_version": py_ver,
+              "pyinstaller_version": pi_ver,
+              "build_timestamp": build_ts,
+              "ffmpeg_source": "homebrew",
+              "ffmpeg_version": os.environ.get("FFMPEG_VERSION", ""),
+              "ffmpeg_note": "Copied from Homebrew; may reference Homebrew dylibs outside the bundle.",
+              "signed": False,
+              "notarized": False,
+              "gui_runtime_tested": False,
+          }
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+          mkdir -p artifacts
+          ditto -c -k --keepParent "dist/Luvio.app" "artifacts/${ARCHIVE_NAME}"
+          SIZE=$(stat -f%z "artifacts/${ARCHIVE_NAME}")
+          test "$SIZE" -gt 0
+          HASH=$(shasum -a 256 "artifacts/${ARCHIVE_NAME}" | awk '{print $1}')
+          echo "${HASH}  ${ARCHIVE_NAME}" > "artifacts/${ARCHIVE_NAME}.sha256"
+          cp "$META_PATH" "artifacts/build-metadata-macos-${ARCH}.json"
+          {
+            echo "### macOS (${ARCH}) Release Build Summary"
+            echo "- Version / Tag: \`${APP_VERSION}\` / \`${GIT_TAG}\`"
+            echo "- Commit: \`${COMMIT_SHA}\`"
+            echo "- Archive: \`${ARCHIVE_NAME}\` (${SIZE} bytes)"
+            echo "- SHA-256: \`${HASH}\`"
+            echo "- Python: \`${PY_VERSION}\`"
+            echo "- PyInstaller: \`${PI_VERSION}\`"
+            echo "- FFmpeg: \`${FFMPEG_VERSION}\`"
+            echo "- Universal binary: No (${ARCH} only)"
+            echo "- Signed/Notarized: No (Gatekeeper warning expected)"
+            echo "- GUI runtime tested: No (headless smoke test only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luvio-desktop-macos-arm64
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x64)
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install system GTK3, WebKitGTK 4.1, and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-venv \
+            python3-gi \
+            python3-gi-cairo \
+            gir1.2-gtk-3.0 \
+            gir1.2-webkit2-4.1 \
+            libgtk-3-0 \
+            libwebkit2gtk-4.1-0 \
+            ffmpeg
+          echo "FFMPEG_VERSION=$(ffmpeg -version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Create isolated venv with system PyGObject and install dependencies
+        run: |
+          python3 -m venv --system-site-packages .venv-build
+          .venv-build/bin/python -m pip install --upgrade pip
+          .venv-build/bin/python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+          .venv-build/bin/python -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1'); print('GTK/WebKit2 OK')"
+
+      - name: Build with PyInstaller
+        run: |
+          .venv-build/bin/python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into dist/Luvio/bin
+        run: |
+          DEST="dist/Luvio/bin"
+          mkdir -p "$DEST"
+          cp "$(command -v ffmpeg)" "$DEST/ffmpeg"
+          cp "$(command -v ffprobe)" "$DEST/ffprobe"
+          chmod +x "$DEST/ffmpeg" "$DEST/ffprobe"
+
+      - name: Verify distributable and run headless smoke test
+        run: |
+          EXE="dist/Luvio/Luvio"
+          test -x "$EXE"
+          test -f "dist/Luvio/_internal/app/studio/static/index.html"
+          "$EXE" --smoke-test --smoke-report dist/smoke-test-linux.json
+          .venv-build/bin/python - <<'PY'
+          import json
+          with open("dist/smoke-test-linux.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("ok") is True, f"Smoke test ok=false: {data}"
+          checks = data.get("checks", {})
+          for route in ("http:/static/index.html", "http:/api/jobs", "http:/api/config/api-key"):
+              assert checks.get(route, {}).get("status") == 200, f"Endpoint check failed: {route} -> {checks.get(route)}"
+          PY
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        env:
+          APP_VERSION: ${{ needs.validate-tag.outputs.version }}
+          GIT_TAG: ${{ needs.validate-tag.outputs.tag }}
+          COMMIT_SHA: ${{ needs.validate-tag.outputs.commit_sha }}
+        run: |
+          ARCHIVE_NAME="Luvio-linux-x64.tar.gz"
+          META_PATH="dist/Luvio/build-metadata.json"
+          PY_VERSION="$(.venv-build/bin/python --version)"
+          PI_VERSION="$(.venv-build/bin/python -m PyInstaller --version)"
+          BUILD_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          .venv-build/bin/python - "$META_PATH" "$PY_VERSION" "$PI_VERSION" "$BUILD_TS" <<'PY'
+          import json, os, sys
+          path, py_ver, pi_ver, build_ts = sys.argv[1:5]
+          data = {
+              "app_version": os.environ["APP_VERSION"],
+              "git_tag": os.environ["GIT_TAG"],
+              "git_sha": os.environ["COMMIT_SHA"],
+              "platform": "linux",
+              "arch": "x64",
+              "runner": "ubuntu-latest",
+              "python_version": py_ver,
+              "pyinstaller_version": pi_ver,
+              "build_timestamp": build_ts,
+              "ffmpeg_source": "apt (ubuntu-latest)",
+              "ffmpeg_version": os.environ.get("FFMPEG_VERSION", ""),
+              "ffmpeg_note": "Copied from Ubuntu apt; target system should have compatible shared libs or system ffmpeg installed.",
+              "signed": False,
+              "gui_runtime_tested": False,
+          }
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+          mkdir -p artifacts
+          tar -czf "artifacts/${ARCHIVE_NAME}" -C dist Luvio
+          SIZE=$(stat -c%s "artifacts/${ARCHIVE_NAME}")
+          test "$SIZE" -gt 0
+          HASH=$(sha256sum "artifacts/${ARCHIVE_NAME}" | awk '{print $1}')
+          echo "${HASH}  ${ARCHIVE_NAME}" > "artifacts/${ARCHIVE_NAME}.sha256"
+          cp "$META_PATH" "artifacts/build-metadata-linux-x64.json"
+          {
+            echo "### Linux (x64) Release Build Summary"
+            echo "- Version / Tag: \`${APP_VERSION}\` / \`${GIT_TAG}\`"
+            echo "- Commit: \`${COMMIT_SHA}\`"
+            echo "- Archive: \`${ARCHIVE_NAME}\` (${SIZE} bytes)"
+            echo "- SHA-256: \`${HASH}\`"
+            echo "- Python: \`${PY_VERSION}\`"
+            echo "- PyInstaller: \`${PI_VERSION}\`"
+            echo "- FFmpeg: \`${FFMPEG_VERSION}\`"
+            echo "- Signed: No"
+            echo "- GUI runtime tested: No (headless smoke test only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luvio-desktop-linux-x64
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  create-release:
+    name: Create GitHub Draft Release
+    needs: [validate-tag, build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify expected assets and SHA-256 checksums
+        run: |
+          cd release-assets
+          ls -la
+          EXPECTED=(
+            "Luvio-windows-x64.zip"
+            "Luvio-windows-x64.zip.sha256"
+            "build-metadata-windows-x64.json"
+            "Luvio-linux-x64.tar.gz"
+            "Luvio-linux-x64.tar.gz.sha256"
+            "build-metadata-linux-x64.json"
+            "Luvio-macos-arm64.zip"
+            "Luvio-macos-arm64.zip.sha256"
+            "build-metadata-macos-arm64.json"
+          )
+          for f in "${EXPECTED[@]}"; do
+            test -s "$f" || { echo "::error::Missing or empty release asset: $f"; exit 1; }
+          done
+          sha256sum -c Luvio-windows-x64.zip.sha256
+          sha256sum -c Luvio-linux-x64.tar.gz.sha256
+          sha256sum -c Luvio-macos-arm64.zip.sha256
+
+      - name: Create or update Draft Release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+          APP_VERSION: ${{ needs.validate-tag.outputs.version }}
+          COMMIT_SHA: ${{ needs.validate-tag.outputs.commit_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          MODE="$(python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          ver_proc = subprocess.run(["gh", "--version"], capture_output=True, text=True)
+          if ver_proc.returncode != 0:
+              sys.stderr.write(ver_proc.stderr)
+              sys.exit(f"Failed to determine GitHub CLI version (exit {ver_proc.returncode}). Requires gh >= 2.50.0 for --slurp.")
+          ver_match = re.search(r"gh version\s+(\d+)\.(\d+)\.(\d+)", ver_proc.stdout)
+          if not ver_match:
+              sys.exit(f"Could not parse GitHub CLI version from output: {ver_proc.stdout!r}. Requires gh >= 2.50.0 for --slurp.")
+          gh_ver = tuple(int(part) for part in ver_match.groups())
+          if gh_ver < (2, 50, 0):
+              found = ".".join(str(part) for part in gh_ver)
+              sys.exit(f"GitHub CLI {found} is too old; gh >= 2.50.0 is required for 'gh api --paginate --slurp'.")
+
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG"]
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              sys.stderr.write(proc.stderr)
+              sys.exit(f"Failed to query GitHub releases for {repo} (exit {proc.returncode}).")
+
+          pages = json.loads(proc.stdout)
+          if not isinstance(pages, list):
+              sys.exit(f"Unexpected releases API response root type: expected list, got {type(pages).__name__}.")
+          matches = []
+          for page_idx, page in enumerate(pages):
+              if not isinstance(page, list):
+                  sys.exit(f"Unexpected releases API page[{page_idx}] type: expected list, got {type(page).__name__}.")
+              for item_idx, rel in enumerate(page):
+                  if not isinstance(rel, dict):
+                      sys.exit(f"Unexpected release item type at page[{page_idx}][{item_idx}]: expected object, got {type(rel).__name__}.")
+                  tag_name = rel.get("tag_name")
+                  if not isinstance(tag_name, str):
+                      sys.exit(f"Unexpected tag_name at page[{page_idx}][{item_idx}]: expected str, got {type(tag_name).__name__}.")
+                  if tag_name == tag:
+                      matches.append(rel)
+
+          if not matches:
+              print("create")
+              sys.exit(0)
+
+          published = [rel for rel in matches if not rel.get("draft", False)]
+          if published:
+              url = published[0].get("html_url", "")
+              sys.exit(f"::error::Published release already exists for {tag} ({url}). Refusing to overwrite or delete it.")
+
+          print("update")
+          PY
+          )"
+
+          GENERATED_NOTES="$(gh api -X POST "repos/${REPO}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$COMMIT_SHA" \
+            --jq '.body')"
+
+          {
+            echo "> **Unsigned Builds — Review Before Publishing**"
+            echo "> All attached desktop binaries are **unsigned** (and macOS builds are **not notarized**). Users may see OS security warnings such as Windows Defender SmartScreen or macOS Gatekeeper."
+            echo "> CI executes headless smoke tests only; verify native GUI launch on target platforms before publishing this Draft Release."
+            echo ""
+            echo "## Desktop Release Assets (\`${TAG}\`)"
+            echo ""
+            echo "- **Version:** \`${APP_VERSION}\`"
+            echo "- **Commit:** \`${COMMIT_SHA}\`"
+            echo ""
+            echo "| Platform | Architecture | Package | Checksum | Metadata |"
+            echo "| --- | --- | --- | --- | --- |"
+            echo "| Windows | \`x64\` | \`Luvio-windows-x64.zip\` | \`Luvio-windows-x64.zip.sha256\` | \`build-metadata-windows-x64.json\` |"
+            echo "| Linux | \`x64\` | \`Luvio-linux-x64.tar.gz\` | \`Luvio-linux-x64.tar.gz.sha256\` | \`build-metadata-linux-x64.json\` |"
+            echo "| macOS | \`arm64\` (Apple Silicon only, **not** universal) | \`Luvio-macos-arm64.zip\` | \`Luvio-macos-arm64.zip.sha256\` | \`build-metadata-macos-arm64.json\` |"
+            echo ""
+            echo "## Important Notes"
+            echo ""
+            echo "- **macOS:** Apple Silicon (\`arm64\`) only. Intel and universal binaries are not provided."
+            echo "- **Linux:** Requires system GTK 3, WebKitGTK 4.1, and GObject introspection packages (plus optional GStreamer plugins for MP4 playback)."
+            echo "- **API Keys:** No API keys or secrets are bundled. Users configure their Google API key in **Settings → Google API Configuration** after first launch."
+            echo ""
+            echo "## Changes"
+            echo ""
+            printf '%s\n' "$GENERATED_NOTES"
+          } > release-notes.md
+
+          ASSETS=(
+            "release-assets/Luvio-windows-x64.zip"
+            "release-assets/Luvio-windows-x64.zip.sha256"
+            "release-assets/build-metadata-windows-x64.json"
+            "release-assets/Luvio-linux-x64.tar.gz"
+            "release-assets/Luvio-linux-x64.tar.gz.sha256"
+            "release-assets/build-metadata-linux-x64.json"
+            "release-assets/Luvio-macos-arm64.zip"
+            "release-assets/Luvio-macos-arm64.zip.sha256"
+            "release-assets/build-metadata-macos-arm64.json"
+          )
+
+          if [ "$MODE" = "create" ]; then
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --target "$COMMIT_SHA" \
+              --title "Luvio Desktop ${TAG}" \
+              --notes-file release-notes.md \
+              "${ASSETS[@]}"
+          else
+            gh release edit "$TAG" \
+              --draft \
+              --target "$COMMIT_SHA" \
+              --title "Luvio Desktop ${TAG}" \
+              --notes-file release-notes.md
+            gh release upload "$TAG" --clobber "${ASSETS[@]}"
+          fi
+
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq '.url')"
+          {
+            echo "### GitHub Draft Release Ready"
+            echo "- Tag: \`${TAG}\`"
+            echo "- Version: \`${APP_VERSION}\`"
+            echo "- Commit: \`${COMMIT_SHA}\`"
+            echo "- Mode: \`${MODE}\`"
+            echo "- URL: ${RELEASE_URL}"
+            echo "- Status: **Draft** (not published automatically)"
+          } >> "$GITHUB_STEP_SUMMARY"
