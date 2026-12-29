@@ -273,8 +273,16 @@ class TestDesktopStartupCleanup:
                 raise OSError("port busy")
             return real_create(app, host=host, port=port, **kwargs)
 
+        destroyed = threading.Event()
+        fake_win.destroy.side_effect = destroyed.set
+
         def _start_and_close(debug=False):
-            for handler in list(fake_win.events.closing):
+            handlers = list(fake_win.events.closing)
+            assert handlers
+            for handler in handlers:
+                assert handler() is False
+            assert destroyed.wait(timeout=3.0)
+            for handler in handlers:
                 assert handler() is True
 
         fake_wv.start = MagicMock(side_effect=_start_and_close)

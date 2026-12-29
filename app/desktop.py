@@ -123,6 +123,91 @@ def install_linux_gtk_download_fallback(*, platform: str | None = None) -> bool:
     return True
 
 
+def show_confirmation_dialog(
+    window: Any,
+    title: str,
+    message: str,
+    *,
+    platform: str | None = None,
+    winforms_mod: Any | None = None,
+    func_type: Any | None = None,
+    type_type: Any | None = None,
+) -> bool:
+    """Display a modal confirmation dialog using platform-safe GUI dispatch.
+
+    - On Windows, calls ``WinForms.MessageBox.Show(form, ...)`` marshaled onto
+      the UI thread via ``form.Invoke(Func[Type](...))`` when ``InvokeRequired``
+      is True so the dialog is explicitly owned by the Luvio native window and
+      never invoked unowned from the shutdown worker thread.
+    - On Linux (GTK) and macOS (Cocoa), delegates to
+      ``window.create_confirmation_dialog()``, which pywebview marshals to the
+      main loop via ``glib.idle_add`` / ``AppHelper.callAfter`` when called from
+      the shutdown worker thread.
+    - Always fails closed (returns False) on any error.
+    """
+    active_platform = sys.platform if platform is None else platform
+    if active_platform == "win32":
+        try:
+            form = getattr(window, "native", None)
+            if form is None:
+                logger.error("Windows native form unavailable for confirmation dialog")
+                return False
+
+            if bool(getattr(form, "IsDisposed", False)) or bool(getattr(form, "Disposing", False)):
+                logger.warning("Windows native form is disposed or disposing; failing confirmation dialog closed")
+                return False
+
+            if winforms_mod is None or func_type is None or type_type is None:
+                wf_platform = sys.modules.get("webview.platforms.winforms")
+                if wf_platform is None:
+                    logger.error("webview.platforms.winforms not loaded for confirmation dialog")
+                    return False
+                if winforms_mod is None:
+                    winforms_mod = getattr(wf_platform, "WinForms", None)
+                if func_type is None:
+                    func_type = getattr(wf_platform, "Func", None)
+                if type_type is None:
+                    type_type = getattr(wf_platform, "Type", None)
+
+            if winforms_mod is None or func_type is None or type_type is None:
+                logger.error("WinForms dialog APIs unavailable for confirmation dialog")
+                return False
+
+            invoke_required = bool(getattr(form, "InvokeRequired", False))
+            if invoke_required and not bool(getattr(form, "IsHandleCreated", True)):
+                logger.warning(
+                    "Windows native form handle not created for cross-thread Invoke; "
+                    "failing confirmation dialog closed"
+                )
+                return False
+
+            result_holder = [False]
+
+            def _show() -> None:
+                dialog_result = winforms_mod.MessageBox.Show(
+                    form,
+                    message,
+                    title,
+                    winforms_mod.MessageBoxButtons.OKCancel,
+                )
+                result_holder[0] = dialog_result == winforms_mod.DialogResult.OK
+
+            if invoke_required:
+                form.Invoke(func_type[type_type](_show))
+            else:
+                _show()
+            return bool(result_holder[0])
+        except Exception as exc:
+            logger.exception("Windows confirmation dialog failed: %s", exc)
+            return False
+
+    try:
+        return bool(window.create_confirmation_dialog(title, message))
+    except Exception as exc:
+        logger.exception("Confirmation dialog failed: %s", exc)
+        return False
+
+
 def wait_for_task(
     task: Any,
     loop: asyncio.AbstractEventLoop | None,
@@ -205,6 +290,7 @@ class DesktopShutdownCoordinator:
 
         self._attempt_lock = threading.Lock()
         self._in_progress = False
+        self._worker_thread: threading.Thread | None = None
         self.shutdown_blocked = False
         self.shutdown_completed = False
         self.last_status: str = "idle"
@@ -230,7 +316,7 @@ class DesktopShutdownCoordinator:
                 pass
 
     def request_shutdown(self) -> bool:
-        """Execute Phases A–G. Returns True iff the window may safely close."""
+        """Execute shutdown synchronously. Returns True iff the window may safely close."""
         with self._attempt_lock:
             if self.shutdown_completed:
                 return True
@@ -240,22 +326,79 @@ class DesktopShutdownCoordinator:
             self._in_progress = True
 
         try:
-            # If a previous attempt reached Phase E and timed out, subprocess admission
-            # is permanently closed. Only retry from Phase E onward; never reopen.
-            if self.shutdown_blocked:
-                return self._finish_from_phase_e()
+            return self._run_shutdown_phases()
+        finally:
+            with self._attempt_lock:
+                self._in_progress = False
 
-            # Phase A — User confirmation (initial snapshot only, no state mutations)
-            initial_active = self._snapshot_active_jobs()
-            if initial_active and self.confirm_active_jobs is not None:
-                job_ids = [jid for jid, _ in initial_active]
-                if not self.confirm_active_jobs(job_ids):
-                    self.last_status = "cancelled_by_user"
-                    return False
+    def start_async_shutdown(
+        self,
+        on_complete: Callable[[bool], None] | None = None,
+    ) -> bool:
+        """Reserve shutdown and launch a single non-blocking worker thread.
 
-            # Phase B — Close HTTP admission and drain in-flight gated operations
-            self.sse_stop.set()
-            self.shutdown_gate.close()
+        Returns True if a new worker was started, or False if shutdown is already
+        complete or already in progress. Never holds ``_attempt_lock`` across
+        blocking operations, dialogs, joins, or I/O.
+        """
+        with self._attempt_lock:
+            if self.shutdown_completed or self._in_progress:
+                if self._in_progress:
+                    self.last_status = "shutdown_in_progress"
+                return False
+            self._in_progress = True
+
+        def _worker() -> None:
+            completed = False
+            try:
+                completed = self._run_shutdown_phases()
+            except Exception as exc:
+                logger.exception("Unhandled exception in Desktop shutdown worker: %s", exc)
+                self.last_status = "shutdown_error"
+                self._notify(
+                    f"Shutdown encountered an unexpected error: {exc}. "
+                    "Please try closing the window again."
+                )
+            finally:
+                with self._attempt_lock:
+                    if self._worker_thread is worker:
+                        self._in_progress = False
+                        self._worker_thread = None
+            if on_complete is not None:
+                try:
+                    on_complete(completed)
+                except Exception as exc:
+                    logger.exception("Shutdown on_complete callback raised: %s", exc)
+
+        worker = threading.Thread(target=_worker, name="luvio-shutdown", daemon=True)
+        with self._attempt_lock:
+            self._worker_thread = worker
+        try:
+            worker.start()
+        except Exception as exc:
+            with self._attempt_lock:
+                if self._worker_thread is worker:
+                    self._worker_thread = None
+                    self._in_progress = False
+                    if not self.shutdown_completed:
+                        self.last_status = "worker_start_failed"
+            logger.exception("Failed to start Desktop shutdown worker thread: %s", exc)
+            return False
+        return True
+
+    def _run_shutdown_phases(self) -> bool:
+        # If a previous attempt reached Phase E and timed out, subprocess admission
+        # is permanently closed. Only retry from Phase E onward; never reopen.
+        if self.shutdown_blocked:
+            return self._finish_from_phase_e()
+
+        # Phase A — Close HTTP admission and drain in-flight gated operations BEFORE
+        # taking the authoritative active-job snapshot or asking for confirmation.
+        # This closes the race where a job starts while the dialog is open.
+        server_shutdown_started = False
+        self.sse_stop.set()
+        self.shutdown_gate.close()
+        try:
             if not self.shutdown_gate.wait_drained(timeout=self.http_drain_timeout):
                 # Abort completely: zero destructive shutdown action has occurred.
                 self.sse_stop.clear()
@@ -267,33 +410,54 @@ class DesktopShutdownCoordinator:
                 )
                 return False
 
-            # Phase C — Stop HTTP intake & take authoritative active-job snapshot
+            # Phase B — Authoritative active-job snapshot & fail-closed confirmation
+            authoritative_active = self._snapshot_active_jobs()
+            if authoritative_active and self.confirm_active_jobs is not None:
+                job_ids = [jid for jid, _ in authoritative_active]
+                try:
+                    approved = bool(self.confirm_active_jobs(job_ids))
+                except Exception as exc:
+                    logger.exception("Confirmation dialog raised during shutdown: %s", exc)
+                    self.sse_stop.clear()
+                    self.shutdown_gate.reopen()
+                    self.last_status = "confirmation_failed"
+                    return False
+                if not approved:
+                    self.sse_stop.clear()
+                    self.shutdown_gate.reopen()
+                    self.last_status = "cancelled_by_user"
+                    return False
+
+            # Phase C — Stop HTTP intake & confirm final active-job snapshot
+            server_shutdown_started = True
             try:
                 self.server.shutdown()
             except Exception as exc:
                 logger.warning("HTTP server shutdown raised: %s", exc)
             final_active = self._snapshot_active_jobs()
+        except Exception:
+            if not server_shutdown_started and not self.shutdown_blocked:
+                self.sse_stop.clear()
+                self.shutdown_gate.reopen()
+            raise
 
-            # Phase D — Pause active jobs and await captured task completion while loop is live
-            for job_id, _ in final_active:
-                try:
-                    self.studio_app.pause_job(job_id)
-                except Exception as exc:
-                    logger.warning("Failed to pause job %s during shutdown: %s", job_id, exc)
+        # Phase D — Pause active jobs and await captured task completion while loop is live
+        for job_id, _ in final_active:
+            try:
+                self.studio_app.pause_job(job_id)
+            except Exception as exc:
+                logger.warning("Failed to pause job %s during shutdown: %s", job_id, exc)
 
-            deadline = time.monotonic() + max(0.0, self.task_wait_timeout)
-            self.unfinished_jobs = []
-            for job_id, task in final_active:
-                remaining = max(0.0, deadline - time.monotonic())
-                if not wait_for_task(task, self.loop, timeout=remaining):
-                    self.unfinished_jobs.append(job_id)
-                    logger.warning("Job %s did not finish cleanup within shutdown timeout", job_id)
+        deadline = time.monotonic() + max(0.0, self.task_wait_timeout)
+        self.unfinished_jobs = []
+        for job_id, task in final_active:
+            remaining = max(0.0, deadline - time.monotonic())
+            if not wait_for_task(task, self.loop, timeout=remaining):
+                self.unfinished_jobs.append(job_id)
+                logger.warning("Job %s did not finish cleanup within shutdown timeout", job_id)
 
-            # Phases E–G
-            return self._finish_from_phase_e()
-        finally:
-            with self._attempt_lock:
-                self._in_progress = False
+        # Phases E–G
+        return self._finish_from_phase_e()
 
     def _finish_from_phase_e(self) -> bool:
         # Phase E — Close subprocess creation and wait for in-progress Popen() calls
@@ -509,21 +673,10 @@ def run_desktop(
             f"{count} dubbing job(s) currently running ({names}).\n\n"
             "Pause running job(s) and exit Luvio? Completed stages remain resumable."
         )
-        try:
-            return bool(window.create_confirmation_dialog("Jobs In Progress", msg))
-        except Exception:
-            return True
+        return show_confirmation_dialog(window, "Jobs In Progress", msg)
 
     def _notice(message: str) -> None:
-        try:
-            window.create_confirmation_dialog("Luvio Shutdown Notice", message)
-        except Exception:
-            try:
-                import json
-
-                window.evaluate_js(f"window.alert({json.dumps(message)});")
-            except Exception:
-                pass
+        show_confirmation_dialog(window, "Luvio Shutdown Notice", message)
 
     coordinator = DesktopShutdownCoordinator(
         studio_app=studio_app,
@@ -539,8 +692,18 @@ def run_desktop(
     def _on_before_show() -> None:
         install_linux_gtk_download_fallback()
 
+    def _on_complete(completed: bool) -> None:
+        if completed:
+            try:
+                window.destroy()
+            except Exception as exc:
+                logger.warning("window.destroy() after shutdown raised: %s", exc)
+
     def _on_closing() -> bool:
-        return coordinator.request_shutdown()
+        if coordinator.shutdown_completed:
+            return True
+        coordinator.start_async_shutdown(on_complete=_on_complete)
+        return False
 
     window.events.before_show += _on_before_show
     window.events.closing += _on_closing
