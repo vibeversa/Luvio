@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 from app.errors import FFmpegNotFoundError, InputMediaError, ProbeError
 from app.models import MediaInfo
+from app.util.paths import find_bundled_binary
 
 
 def find_ffprobe() -> Path:
-    result = shutil.which("ffprobe")
+    result = find_bundled_binary("ffprobe")
     if result is None:
-        raise FFmpegNotFoundError("FFprobe not found in PATH")
-    return Path(result)
+        raise FFmpegNotFoundError("FFprobe not found in bundled application resources or PATH")
+    return result
 
 
 def probe_media(path: Path) -> MediaInfo:

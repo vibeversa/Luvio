@@ -49,6 +49,41 @@ except Exception as e:
 """
 
 
+def _pick_file_frozen() -> tuple[str | None, str | None]:
+    """Open a file picker when running inside a frozen executable.
+
+    Never invokes ``[sys.executable, "-c", ...]`` because ``sys.executable``
+    points to the packaged application binary rather than a Python interpreter.
+    """
+    webview_mod = sys.modules.get("webview")
+    windows = getattr(webview_mod, "windows", None) if webview_mod is not None else None
+    file_dialog = getattr(webview_mod, "FileDialog", None) if webview_mod is not None else None
+    if windows and file_dialog is not None:
+        window = windows[0]
+        try:
+            selected = window.create_file_dialog(
+                file_dialog.OPEN,
+                allow_multiple=False,
+                file_types=(
+                    "Video files (*.mp4;*.mkv;*.mov;*.avi;*.webm;*.ts)",
+                    "All files (*.*)",
+                ),
+            )
+            if selected:
+                first = selected[0] if isinstance(selected, (list, tuple)) else selected
+                return (str(first) if first else None), None
+            return None, None
+        except Exception as exc:
+            logger.warning("Frozen file picker dialog failed: %s", exc)
+            return None, f"Could not open file picker: {exc}"
+
+    return (
+        None,
+        "Native file picker subprocess is unavailable in the packaged desktop build. "
+        "Use the browser file upload button or drag-and-drop instead.",
+    )
+
+
 def pick_file_dialog_detailed(timeout: int = PICK_FILE_TIMEOUT_S) -> tuple[str | None, str | None]:
     """Open native OS file picker in a helper subprocess.
 
@@ -56,10 +91,17 @@ def pick_file_dialog_detailed(timeout: int = PICK_FILE_TIMEOUT_S) -> tuple[str |
     from a worker thread hangs or raises on Windows. Running it in a
     short-lived subprocess isolates the event loop.
 
+    In a frozen bundle (e.g. PyInstaller), ``sys.executable`` is the packaged
+    app itself, so this delegates to :func:`_pick_file_frozen` instead of
+    relaunching the executable with ``-c``.
+
     Returns ``(path, error)`` where ``path`` is the selected file (or None
     when the user cancelled) and ``error`` is a human-readable message when
     the dialog itself could not be shown.
     """
+    if getattr(sys, "frozen", False):
+        return _pick_file_frozen()
+
     try:
         proc = subprocess.run(
             [sys.executable, "-c", _PICKER_SUBPROCESS_CODE],

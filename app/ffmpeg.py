@@ -4,23 +4,24 @@ from pathlib import Path
 
 from app.errors import FFmpegNotFoundError, InputMediaError, MuxError, ProbeError
 from app.models import MediaInfo
+from app.util.paths import find_bundled_binary
 from app.util.process_manager import SubprocessManager
 
 
 def find_ffmpeg() -> Path:
-    """Find ffmpeg executable in PATH."""
-    result = shutil.which("ffmpeg")
+    """Find ffmpeg executable in bundled resources or PATH."""
+    result = find_bundled_binary("ffmpeg")
     if result is None:
-        raise FFmpegNotFoundError("FFmpeg not found in PATH")
-    return Path(result)
+        raise FFmpegNotFoundError("FFmpeg not found in bundled application resources or PATH")
+    return result
 
 
 def find_ffprobe() -> Path:
-    """Find ffprobe executable in PATH."""
-    result = shutil.which("ffprobe")
+    """Find ffprobe executable in bundled resources or PATH."""
+    result = find_bundled_binary("ffprobe")
     if result is None:
-        raise FFmpegNotFoundError("FFprobe not found in PATH")
-    return Path(result)
+        raise FFmpegNotFoundError("FFprobe not found in bundled application resources or PATH")
+    return result
 
 
 def probe_media(path: Path) -> MediaInfo:

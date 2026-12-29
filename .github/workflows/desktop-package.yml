@@ -1,0 +1,306 @@
+name: Desktop Package
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Luvio desktop and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+
+      - name: Download pinned FFmpeg release essentials (gyan.dev)
+        shell: pwsh
+        run: |
+          $ffmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          Invoke-WebRequest -Uri $ffmpegUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $binDir = Get-ChildItem -Path $extractDir -Recurse -Directory -Filter "bin" | Select-Object -First 1
+          if (-not $binDir) { throw "FFmpeg bin directory not found in archive" }
+          "FFMPEG_BIN_DIR=$($binDir.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build with PyInstaller
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into dist/Luvio/bin
+        shell: pwsh
+        run: |
+          $dest = "dist/Luvio/bin"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item "$env:FFMPEG_BIN_DIR/ffmpeg.exe" -Destination $dest -Force
+          Copy-Item "$env:FFMPEG_BIN_DIR/ffprobe.exe" -Destination $dest -Force
+          $ffmpegVersion = (& "$dest/ffmpeg.exe" -version | Select-Object -First 1)
+          "FFMPEG_VERSION=$ffmpegVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify static assets and run headless smoke test
+        shell: pwsh
+        run: |
+          $exe = "dist/Luvio/Luvio.exe"
+          if (-not (Test-Path $exe)) { throw "Missing executable: $exe" }
+          if (-not (Test-Path "dist/Luvio/_internal/app/studio/static/index.html")) {
+            throw "Missing bundled static asset index.html"
+          }
+          $report = "dist/smoke-test-windows.json"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", "--smoke-report", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed with exit code $($proc.ExitCode)" }
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $metaDir = "dist/Luvio"
+          $pyVersion = (python --version)
+          $piVersion = (python -m PyInstaller --version)
+          $meta = [ordered]@{
+            platform = "windows"
+            arch = "x64"
+            runner = "windows-latest"
+            git_sha = "${{ github.sha }}"
+            python_version = $pyVersion
+            pyinstaller_version = $piVersion
+            ffmpeg_source = "https://github.com/GyanD/codexffmpeg/releases/download/7.1/ffmpeg-7.1-essentials_build.zip"
+            ffmpeg_version = "$env:FFMPEG_VERSION"
+            signed = $false
+            gui_runtime_tested = $false
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "$metaDir/build-metadata.json" -Encoding UTF8
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          $archive = "artifacts/Luvio-windows-x64.zip"
+          Compress-Archive -Path "dist/Luvio/*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $archive).Length
+          if ($size -le 0) { throw "Archive size is zero" }
+          "$hash  Luvio-windows-x64.zip" | Set-Content -Path "artifacts/Luvio-windows-x64.zip.sha256" -Encoding ASCII
+          Copy-Item "$metaDir/build-metadata.json" -Destination "artifacts/build-metadata-windows-x64.json"
+          @(
+            "### Windows (x64) Build Summary",
+            "- Archive: `Luvio-windows-x64.zip` ($size bytes)",
+            "- SHA-256: `$hash`",
+            "- Python: `$pyVersion`",
+            "- PyInstaller: `$piVersion`",
+            "- FFmpeg: `$env:FFMPEG_VERSION`",
+            "- Signed: No (unsigned testing build; SmartScreen warning expected)",
+            "- GUI runtime tested: No (headless smoke test only)"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luvio-desktop-windows-x64
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (native runner arch)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Luvio desktop and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+
+      - name: Install FFmpeg via Homebrew
+        run: |
+          brew install ffmpeg
+          echo "FFMPEG_VERSION=$(ffmpeg -version | head -n 1)" >> "$GITHUB_ENV"
+          echo "RUNNER_ARCH_NAME=$(uname -m)" >> "$GITHUB_ENV"
+
+      - name: Build with PyInstaller
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into Luvio.app/Contents/Resources/bin
+        run: |
+          DEST="dist/Luvio.app/Contents/Resources/bin"
+          mkdir -p "$DEST"
+          cp "$(command -v ffmpeg)" "$DEST/ffmpeg"
+          cp "$(command -v ffprobe)" "$DEST/ffprobe"
+          chmod +x "$DEST/ffmpeg" "$DEST/ffprobe"
+
+      - name: Verify app bundle and run headless smoke test
+        run: |
+          APP_EXE="dist/Luvio.app/Contents/MacOS/Luvio"
+          test -x "$APP_EXE"
+          test -f "dist/Luvio.app/Contents/Resources/app/studio/static/index.html"
+          "$APP_EXE" --smoke-test --smoke-report dist/smoke-test-macos.json
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        run: |
+          ARCH="$RUNNER_ARCH_NAME"
+          ARCHIVE_NAME="Luvio-macos-${ARCH}.zip"
+          META_PATH="dist/Luvio.app/Contents/Resources/build-metadata.json"
+          PY_VERSION="$(python --version)"
+          PI_VERSION="$(python -m PyInstaller --version)"
+          python - "$META_PATH" "$ARCH" "$PY_VERSION" "$PI_VERSION" <<'PY'
+          import json, os, sys
+          path, arch, py_ver, pi_ver = sys.argv[1:5]
+          data = {
+              "platform": "macos",
+              "arch": arch,
+              "universal": False,
+              "runner": "macos-latest",
+              "git_sha": os.environ["GITHUB_SHA"],
+              "python_version": py_ver,
+              "pyinstaller_version": pi_ver,
+              "ffmpeg_source": "homebrew",
+              "ffmpeg_version": os.environ.get("FFMPEG_VERSION", ""),
+              "ffmpeg_note": "Copied from Homebrew; may reference Homebrew dylibs outside the bundle.",
+              "signed": False,
+              "notarized": False,
+              "gui_runtime_tested": False,
+          }
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+          mkdir -p artifacts
+          ditto -c -k --keepParent "dist/Luvio.app" "artifacts/${ARCHIVE_NAME}"
+          SIZE=$(stat -f%z "artifacts/${ARCHIVE_NAME}")
+          test "$SIZE" -gt 0
+          HASH=$(shasum -a 256 "artifacts/${ARCHIVE_NAME}" | awk '{print $1}')
+          echo "${HASH}  ${ARCHIVE_NAME}" > "artifacts/${ARCHIVE_NAME}.sha256"
+          cp "$META_PATH" "artifacts/build-metadata-macos-${ARCH}.json"
+          {
+            echo "### macOS (${ARCH}) Build Summary"
+            echo "- Archive: \`${ARCHIVE_NAME}\` (${SIZE} bytes)"
+            echo "- SHA-256: \`${HASH}\`"
+            echo "- Python: \`${PY_VERSION}\`"
+            echo "- PyInstaller: \`${PI_VERSION}\`"
+            echo "- FFmpeg: \`${FFMPEG_VERSION}\`"
+            echo "- Universal binary: No (${ARCH} only)"
+            echo "- Signed/Notarized: No (Gatekeeper warning expected)"
+            echo "- GUI runtime tested: No (headless smoke test only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luvio-desktop-macos-${{ env.RUNNER_ARCH_NAME }}
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system GTK3, WebKitGTK 4.1, and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-venv \
+            python3-gi \
+            python3-gi-cairo \
+            gir1.2-gtk-3.0 \
+            gir1.2-webkit2-4.1 \
+            libgtk-3-0 \
+            libwebkit2gtk-4.1-0 \
+            ffmpeg
+          echo "FFMPEG_VERSION=$(ffmpeg -version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Create isolated venv with system PyGObject and install dependencies
+        run: |
+          python3 -m venv --system-site-packages .venv-build
+          .venv-build/bin/python -m pip install --upgrade pip
+          .venv-build/bin/python -m pip install -e ".[desktop]" "pyinstaller>=6.11,<7"
+          .venv-build/bin/python -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1'); print('GTK/WebKit2 OK')"
+
+      - name: Build with PyInstaller
+        run: |
+          .venv-build/bin/python -m PyInstaller --noconfirm --clean packaging/luvio.spec
+
+      - name: Bundle FFmpeg and FFprobe into dist/Luvio/bin
+        run: |
+          DEST="dist/Luvio/bin"
+          mkdir -p "$DEST"
+          cp "$(command -v ffmpeg)" "$DEST/ffmpeg"
+          cp "$(command -v ffprobe)" "$DEST/ffprobe"
+          chmod +x "$DEST/ffmpeg" "$DEST/ffprobe"
+
+      - name: Verify distributable and run headless smoke test
+        run: |
+          EXE="dist/Luvio/Luvio"
+          test -x "$EXE"
+          test -f "dist/Luvio/_internal/app/studio/static/index.html"
+          "$EXE" --smoke-test --smoke-report dist/smoke-test-linux.json
+
+      - name: Generate build metadata, archive, and SHA-256 checksum
+        run: |
+          ARCHIVE_NAME="Luvio-linux-x64.tar.gz"
+          META_PATH="dist/Luvio/build-metadata.json"
+          PY_VERSION="$(.venv-build/bin/python --version)"
+          PI_VERSION="$(.venv-build/bin/python -m PyInstaller --version)"
+          .venv-build/bin/python - "$META_PATH" "$PY_VERSION" "$PI_VERSION" <<'PY'
+          import json, os, sys
+          path, py_ver, pi_ver = sys.argv[1:4]
+          data = {
+              "platform": "linux",
+              "arch": "x64",
+              "runner": "ubuntu-latest",
+              "git_sha": os.environ["GITHUB_SHA"],
+              "python_version": py_ver,
+              "pyinstaller_version": pi_ver,
+              "ffmpeg_source": "apt (ubuntu-latest)",
+              "ffmpeg_version": os.environ.get("FFMPEG_VERSION", ""),
+              "ffmpeg_note": "Copied from Ubuntu apt; target system should have compatible shared libs or system ffmpeg installed.",
+              "signed": False,
+              "gui_runtime_tested": False,
+          }
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+          mkdir -p artifacts
+          tar -czf "artifacts/${ARCHIVE_NAME}" -C dist Luvio
+          SIZE=$(stat -c%s "artifacts/${ARCHIVE_NAME}")
+          test "$SIZE" -gt 0
+          HASH=$(sha256sum "artifacts/${ARCHIVE_NAME}" | awk '{print $1}')
+          echo "${HASH}  ${ARCHIVE_NAME}" > "artifacts/${ARCHIVE_NAME}.sha256"
+          cp "$META_PATH" "artifacts/build-metadata-linux-x64.json"
+          {
+            echo "### Linux (x64) Build Summary"
+            echo "- Archive: \`${ARCHIVE_NAME}\` (${SIZE} bytes)"
+            echo "- SHA-256: \`${HASH}\`"
+            echo "- Python: \`${PY_VERSION}\`"
+            echo "- PyInstaller: \`${PI_VERSION}\`"
+            echo "- FFmpeg: \`${FFMPEG_VERSION}\`"
+            echo "- Signed: No"
+            echo "- GUI runtime tested: No (headless smoke test only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luvio-desktop-linux-x64
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: error

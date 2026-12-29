@@ -44,9 +44,17 @@ def _load_dotenv(path: str = ".env") -> None:
     if given.is_absolute():
         candidates.append(given)
     else:
-        project_root = pathlib.Path(__file__).resolve().parent.parent
-        candidates.append(project_root / path)
-        candidates.append(pathlib.Path.cwd() / path)
+        from app.util.paths import get_default_env_path, is_frozen
+
+        if path == ".env":
+            candidates.append(get_default_env_path())
+            if is_frozen():
+                candidates.append(pathlib.Path.cwd() / path)
+        else:
+            project_root = pathlib.Path(__file__).resolve().parent.parent
+            candidates.append(project_root / path)
+        if not is_frozen():
+            candidates.append(pathlib.Path.cwd() / path)
     for env_path in candidates:
         if env_path.exists():
             for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -210,8 +218,13 @@ def update_env_file(updates: Mapping[str, str], path: str | Path = ".env") -> Pa
     """
     target = Path(path)
     if not target.is_absolute():
-        project_root = Path(__file__).resolve().parent.parent
-        target = project_root / target
+        if str(path) == ".env":
+            from app.util.paths import get_default_env_path
+
+            target = get_default_env_path()
+        else:
+            project_root = Path(__file__).resolve().parent.parent
+            target = project_root / target
 
     existing_lines: list[str] = []
     if target.exists():

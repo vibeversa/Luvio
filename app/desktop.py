@@ -26,6 +26,7 @@ from typing import Any
 
 from app.studio.application import StudioApplication
 from app.studio.server import ShutdownGate, create_server
+from app.util.paths import get_default_job_dir
 from app.util.process_manager import SubprocessManager
 
 logger = logging.getLogger("app.desktop")
@@ -732,7 +733,8 @@ def run_desktop(
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     loop, backend_thread = _start_backend_loop()
-    studio_app = StudioApplication(base_dir=base_dir, loop=loop)
+    effective_base_dir = base_dir if base_dir is not None else get_default_job_dir()
+    studio_app = StudioApplication(base_dir=effective_base_dir, loop=loop)
     shutdown_gate = ShutdownGate()
     sse_stop = threading.Event()
     server: Any | None = None
@@ -880,12 +882,132 @@ def run_desktop(
     return 0
 
 
+def run_smoke_test(*, report_path: Path | None = None) -> int:
+    """Run a headless backend + static asset + FFmpeg smoke test and exit.
+
+    Used by CI packaging jobs to verify frozen executables can initialize the
+    backend loop, start the local HTTP server, serve static assets and
+    ``/api/jobs``, locate bundled FFmpeg/FFprobe binaries, and shut down
+    cleanly without opening a GUI window.
+    """
+    import json
+    import urllib.request
+
+    from app.ffmpeg import find_ffmpeg, find_ffprobe
+    from app.studio.server import STATIC_DIR
+
+    result: dict[str, Any] = {
+        "ok": False,
+        "platform": sys.platform,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "static_dir": str(STATIC_DIR),
+        "checks": {},
+        "errors": [],
+    }
+
+    required_static = ("index.html", "guide.html", "studio.js", "studio.css")
+    for rel in required_static:
+        exists = (STATIC_DIR / rel).is_file()
+        result["checks"][f"static_file:{rel}"] = exists
+        if not exists:
+            result["errors"].append(f"Missing static file: {STATIC_DIR / rel}")
+
+    for tool, finder in (("ffmpeg", find_ffmpeg), ("ffprobe", find_ffprobe)):
+        try:
+            located = finder()
+            result["checks"][tool] = str(located)
+        except Exception as exc:
+            result["checks"][tool] = None
+            result["errors"].append(f"{tool} discovery failed: {exc}")
+
+    prev_key = os.environ.get("GOOGLE_API_KEY")
+    injected_dummy_key = False
+    if not prev_key and not os.environ.get("GOOGLE_API_KEYS"):
+        os.environ["GOOGLE_API_KEY"] = "smoke-test-placeholder-key"
+        injected_dummy_key = True
+
+    with tempfile.TemporaryDirectory(prefix="luvio-smoke-") as tmp_dir:
+        loop, backend_thread = _start_backend_loop()
+        studio_app = StudioApplication(base_dir=Path(tmp_dir), loop=loop)
+        shutdown_gate = ShutdownGate()
+        sse_stop = threading.Event()
+        server = create_server(
+            studio_app,
+            host="127.0.0.1",
+            port=0,
+            shutdown_gate=shutdown_gate,
+            sse_stop=sse_stop,
+            allow_http_shutdown=False,
+        )
+        bound_host_raw, bound_port = server.server_address[0], server.server_address[1]
+        bound_host = bound_host_raw.decode("utf-8") if isinstance(bound_host_raw, bytes) else str(bound_host_raw)
+        server_ready = threading.Event()
+
+        def _serve() -> None:
+            server_ready.set()
+            server.serve_forever()
+
+        http_thread = threading.Thread(target=_serve, name="luvio-smoke-http", daemon=True)
+        http_thread.start()
+        try:
+            if not server_ready.wait(timeout=10.0):
+                raise RuntimeError("HTTP server thread failed to start within 10s")
+            base_url = f"http://{bound_host}:{bound_port}"
+            for route in (
+                "/static/index.html",
+                "/static/guide.html",
+                "/static/studio.js",
+                "/static/studio.css",
+                "/api/jobs",
+            ):
+                with urllib.request.urlopen(f"{base_url}{route}", timeout=5.0) as resp:
+                    status = resp.status
+                    body_len = len(resp.read())
+                result["checks"][f"http:{route}"] = {"status": status, "bytes": body_len}
+                if status != 200 or body_len == 0:
+                    result["errors"].append(f"Unexpected response for {route}: status={status}, bytes={body_len}")
+        except Exception as exc:
+            result["errors"].append(f"HTTP smoke check failed: {exc}")
+        finally:
+            coordinator = DesktopShutdownCoordinator(
+                studio_app=studio_app,
+                server=server,
+                loop=loop,
+                backend_thread=backend_thread,
+                shutdown_gate=shutdown_gate,
+                sse_stop=sse_stop,
+            )
+            shutdown_ok = coordinator.request_shutdown()
+            result["checks"]["shutdown_completed"] = shutdown_ok
+            result["checks"]["shutdown_status"] = coordinator.last_status
+            if not shutdown_ok:
+                result["errors"].append(f"Shutdown did not complete: {coordinator.last_status}")
+            if http_thread.is_alive():
+                http_thread.join(timeout=DEFAULT_THREAD_JOIN_TIMEOUT)
+            if injected_dummy_key:
+                os.environ.pop("GOOGLE_API_KEY", None)
+
+    result["ok"] = len(result["errors"]) == 0
+    payload = json.dumps(result, indent=2)
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(payload + "\n", encoding="utf-8")
+    if sys.stdout is not None:
+        sys.stdout.write(payload + "\n")
+        sys.stdout.flush()
+    return 0 if result["ok"] else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Luvio Desktop (pywebview)")
-    parser.add_argument("--job-dir", type=Path, default=None, help="Base job directory (default: .dub)")
+    parser.add_argument("--job-dir", type=Path, default=None, help="Base job directory (default: .dub or user data dir when frozen)")
     parser.add_argument("--port", "-p", type=int, default=0, help="Preferred localhost port (default: 0, dynamic)")
     parser.add_argument("--debug", action="store_true", help="Enable WebView developer tools")
+    parser.add_argument("--smoke-test", action="store_true", help="Run headless packaging smoke test and exit")
+    parser.add_argument("--smoke-report", type=Path, default=None, help="Write --smoke-test JSON report to this path")
     args = parser.parse_args()
+    if args.smoke_test:
+        return run_smoke_test(report_path=args.smoke_report)
     return run_desktop(base_dir=args.job_dir, port=args.port, debug=args.debug)
 
 

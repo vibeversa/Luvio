@@ -30,7 +30,19 @@ from app.studio.application import RERUNNABLE_PARAMS, StudioApplication, StudioJ
 RERUN_PARAM_KEYS = frozenset(RERUNNABLE_PARAMS)
 
 logger = logging.getLogger("app.studio.server")
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _resolve_static_dir() -> Path:
+    """Resolve the static asset directory in both source and frozen builds."""
+    if getattr(sys, "frozen", False):
+        bundle_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        candidate = bundle_root / "app" / "studio" / "static"
+        if candidate.is_dir():
+            return candidate
+    return Path(__file__).resolve().parent / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 
 UPLOAD_DIR_NAME = "uploads"
 UPLOAD_CHUNK_SIZE = 64 * 1024

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from app.errors import AudioExtractionError, FFmpegNotFoundError, InputMediaError
+from app.util.paths import find_bundled_binary
 
 
 def find_ffmpeg() -> Path:
-    result = shutil.which("ffmpeg")
+    result = find_bundled_binary("ffmpeg")
     if result is None:
-        raise FFmpegNotFoundError("FFmpeg not found in PATH")
-    return Path(result)
+        raise FFmpegNotFoundError("FFmpeg not found in bundled application resources or PATH")
+    return result
 
 
 def extract_source_audio(
