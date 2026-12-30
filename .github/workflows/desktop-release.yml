@@ -62,8 +62,8 @@ jobs:
             echo "::error::Tag '${TAG}' does not exist on origin."
             exit 1
           fi
-          git fetch --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          git checkout --detach "refs/tags/${TAG}^{commit}"
+          git fetch --no-tags --depth=1 origin "refs/tags/${TAG}"
+          git checkout --detach "FETCH_HEAD^{commit}"
           COMMIT_SHA="$(git rev-parse HEAD)"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
