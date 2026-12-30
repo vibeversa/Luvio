@@ -434,9 +434,75 @@ function toast(message, kind = "success") {
   toast._t = setTimeout(() => { el.hidden = true; }, kind === "error" ? 6000 : 3200);
 }
 
+/* ------------------------------------------------------------------ drawer -- */
+function setDrawerOpen(open) {
+  const shell = document.querySelector(".app-shell");
+  const menuBtn = $("btn-menu");
+  if (!shell) return;
+  const shouldOpen = Boolean(open) && window.innerWidth <= 900;
+  shell.classList.toggle("drawer-open", shouldOpen);
+  if (menuBtn) menuBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+  const scroller = document.querySelector(".content-scroll");
+  if (scroller) scroller.style.overflowY = shouldOpen ? "hidden" : "";
+}
+
+/* ----------------------------------------------------------- settings bar -- */
+let settingsDirty = false;
+function setSettingsDirty(dirty) {
+  settingsDirty = Boolean(dirty);
+  const bar = $("settings-save-bar");
+  const dot = $("settings-dirty-dot");
+  const label = $("settings-dirty-label");
+  if (bar) bar.classList.toggle("is-dirty", settingsDirty);
+  if (dot) dot.hidden = !settingsDirty;
+  if (label) label.textContent = settingsDirty ? "Unsaved changes" : "All changes saved";
+}
+
+function initSettingsScrollspy() {
+  const view = $("view-settings");
+  const nav = $("settings-nav");
+  if (!view || !nav) return;
+  const links = Array.from(nav.querySelectorAll('a[href^="#"]'));
+  const sections = links
+    .map((a) => document.querySelector(a.getAttribute("href")))
+    .filter(Boolean);
+  const scroller = document.querySelector(".content-scroll") || window;
+  const setActive = (id) => {
+    links.forEach((a) => a.classList.toggle("is-active", a.getAttribute("href") === `#${id}`));
+  };
+  links.forEach((a) => {
+    a.addEventListener("click", (e) => {
+      const target = document.querySelector(a.getAttribute("href"));
+      if (!target) return;
+      e.preventDefault();
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      setActive(target.id);
+    });
+  });
+  if ("IntersectionObserver" in window && sections.length) {
+    const visible = new Map();
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (view.hidden) return;
+        entries.forEach((en) => visible.set(en.target.id, en.intersectionRatio));
+        let bestId = null;
+        let bestRatio = 0;
+        sections.forEach((sec) => {
+          const r = visible.get(sec.id) || 0;
+          if (r > bestRatio) { bestRatio = r; bestId = sec.id; }
+        });
+        if (bestId) setActive(bestId);
+      },
+      { root: scroller === window ? null : scroller, rootMargin: "-10% 0px -65% 0px", threshold: [0, 0.2, 0.5] }
+    );
+    sections.forEach((sec) => obs.observe(sec));
+  }
+}
+
 /* ------------------------------------------------------------------ view -- */
 function setView(name) {
   currentView = name;
+  setDrawerOpen(false);
   ["dashboard", "job", "settings", "guide"].forEach((v) => {
     const el = $(`view-${v}`);
     if (el) el.hidden = v !== name;
@@ -1165,6 +1231,36 @@ function bindEvents() {
     loadJobList();
   });
   document.querySelectorAll("[data-open-modal]").forEach((b) => b.addEventListener("click", openModal));
+  const topbarNewBtn = $("btn-topbar-new-job");
+  if (topbarNewBtn) topbarNewBtn.addEventListener("click", openModal);
+
+  // --- mobile drawer
+  const menuBtn = $("btn-menu");
+  if (menuBtn) {
+    menuBtn.addEventListener("click", () => {
+      const shell = document.querySelector(".app-shell");
+      setDrawerOpen(!(shell && shell.classList.contains("drawer-open")));
+    });
+  }
+  const drawerCloseBtn = $("btn-drawer-close");
+  if (drawerCloseBtn) drawerCloseBtn.addEventListener("click", () => setDrawerOpen(false));
+  const sidebarScrim = $("sidebar-scrim");
+  if (sidebarScrim) sidebarScrim.addEventListener("click", () => setDrawerOpen(false));
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 900) setDrawerOpen(false);
+  });
+
+  // --- settings dirty tracking & scrollspy
+  const settingsView = $("view-settings");
+  if (settingsView) {
+    settingsView.addEventListener("input", (e) => {
+      if (e.target && e.target.matches("[data-field]")) setSettingsDirty(true);
+    });
+    settingsView.addEventListener("change", (e) => {
+      if (e.target && e.target.matches("[data-field]")) setSettingsDirty(true);
+    });
+  }
+  initSettingsScrollspy();
 
   // --- modal
   $("btn-new-job").addEventListener("click", openModal);
@@ -1175,6 +1271,11 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      const shell = document.querySelector(".app-shell");
+      if (shell && shell.classList.contains("drawer-open")) {
+        setDrawerOpen(false);
+        return;
+      }
       if (document.querySelector(".lang-picker.is-open")) {
         closeAllLanguagePickers();
         return;
@@ -1589,13 +1690,13 @@ function syncSettingsForm() {
   selectCfgVoice(def.default_voice || "fa-narrator-01");
   syncAllLanguagePickers();
   syncApiKeyStatus(settingsCache.api_key);
+  setSettingsDirty(false);
 }
 
 function syncApiKeyStatus(apiKeyStatus) {
   const configured = !!(apiKeyStatus && apiKeyStatus.configured);
   const keyCount = (apiKeyStatus && Number.isFinite(apiKeyStatus.key_count)) ? apiKeyStatus.key_count : 0;
   const poolActive = !!(apiKeyStatus && apiKeyStatus.pool_active);
-  const envPath = (apiKeyStatus && apiKeyStatus.env_path) ? apiKeyStatus.env_path : ".env";
   const banner = $("api-key-banner");
   if (banner) {
     banner.hidden = configured;
@@ -1604,13 +1705,13 @@ function syncApiKeyStatus(apiKeyStatus) {
   const statusEl = $("cfg-api-key-status");
   if (statusEl) {
     if (!configured) {
-      statusEl.textContent = `Google API key is not configured. Add your key to enable job creation. Saved locally to ${envPath}.`;
+      statusEl.textContent = "Google API key is not configured. Add your key to enable job creation · stored in .env.";
     } else if (poolActive) {
-      statusEl.textContent = `Multi-key pool active (${keyCount} effective key${keyCount === 1 ? "" : "s"}, values hidden). GOOGLE_API_KEYS takes precedence over the single key saved here; saving updates GOOGLE_API_KEY in ${envPath}.`;
+      statusEl.textContent = `Multi-key pool active (${keyCount} effective key${keyCount === 1 ? "" : "s"}, values hidden). GOOGLE_API_KEYS takes precedence over the single key saved here · stored in .env.`;
     } else if (keyCount === 1) {
-      statusEl.textContent = `1 key configured (saved in ${envPath}, value hidden). Enter a new key above to replace it.`;
+      statusEl.textContent = "1 key configured · value hidden · stored in .env. Enter a new key above to replace it.";
     } else {
-      statusEl.textContent = `${keyCount} effective keys configured (saved in ${envPath}, values hidden). Enter a new key above to update GOOGLE_API_KEY.`;
+      statusEl.textContent = `${keyCount} effective keys configured · values hidden · stored in .env. Enter a new key above to update GOOGLE_API_KEY.`;
     }
   }
 }
@@ -2108,9 +2209,22 @@ function rerunRequestBody() {
 async function refreshRerunPreview() {
   if (!rerunJob) return;
   const mode = rerunMode();
+  const overrides = rerunOverrides();
+  const fromStage = $("rerun-from-stage").value || "";
+  if (rerunPreviewTimer) clearTimeout(rerunPreviewTimer);
+
+  // Skip the preview call when nothing differs from the recorded run to avoid
+  // an expected HTTP 400 noise request on modal open (QA defect M-2).
+  if (Object.keys(overrides).length === 0 && !fromStage) {
+    $("btn-start-rerun").disabled = true;
+    $("rerun-error").textContent = "Change a setting, or pick a start stage, to re-run this job.";
+    $("rerun-error").hidden = true;
+    $("rerun-preview").hidden = true;
+    return;
+  }
+
   const jid = encodeURIComponent(rerunJob.job_id);
   const body = rerunRequestBody();
-  if (rerunPreviewTimer) clearTimeout(rerunPreviewTimer);
   rerunPreviewTimer = setTimeout(async () => {
     try {
       const res = await fetch(`/api/jobs/${jid}/${mode}-preview`, {
@@ -2120,15 +2234,11 @@ async function refreshRerunPreview() {
       });
       const data = await res.json();
       if (!res.ok) {
-        // "Nothing to re-run" is the expected state right after opening the
-        // form, not a failure — say so instead of showing a red error.
-        const idle = /nothing to re-run|at least one changed parameter/.test(data.error || "");
-        $("btn-start-rerun").disabled = idle;
-        $("rerun-error").textContent = idle
-          ? "Change a setting, or pick a start stage, to re-run this job."
-          : data.error || `HTTP ${res.status}`;
-        $("rerun-error").hidden = idle;
-        $("rerun-preview").hidden = idle;
+        // Preserve genuine API errors rather than suppressing arbitrary 400s.
+        $("btn-start-rerun").disabled = true;
+        $("rerun-error").textContent = data.error || `HTTP ${res.status}`;
+        $("rerun-error").hidden = false;
+        $("rerun-preview").hidden = true;
         return;
       }
       $("rerun-error").hidden = true;
@@ -2247,19 +2357,19 @@ async function loadJobList() {
 }
 
 function renderStats() {
-  const counts = { total: allJobs.length, completed: 0, running: 0, failed: 0 };
+  const counts = { total: allJobs.length, completed: 0, active: 0, failed: 0 };
   allJobs.forEach((j) => {
     const s = jobState(j);
     if (s === "completed") counts.completed++;
-    else if (s === "running" || s === "paused" || s === "stopped") counts.running++;
+    else if (s === "running" || s === "queued") counts.active++;
     else if (s === "failed") counts.failed++;
   });
 
   const cards = [
     { key: "Total Jobs", value: counts.total, tone: "blue", ic: ICONS.grid },
     { key: "Completed", value: counts.completed, tone: "green", ic: ICONS.checkCircle },
-    { key: "In Progress", value: counts.running, tone: "amber", ic: ICONS.spinner },
-    { key: "Failed", value: counts.failed, tone: "red", ic: ICONS.alert },
+    { key: "Active", value: counts.active, tone: "amber", ic: ICONS.spinner },
+    { key: "Needs Attention", value: counts.failed, tone: "red", ic: ICONS.alert },
   ];
 
   $("stat-grid").innerHTML = cards.map((c) => `
@@ -2294,7 +2404,7 @@ function renderStepDots(job) {
   const activeTotal = STAGE_IDS.filter((id) => !(p.skipped && p.skipped.has(id))).length || STAGE_IDS.length;
   const curStage = p.currentId ? stageMeta(p.currentId).short : "";
   const label = isCompleted
-    ? `${p.doneCount}/${activeTotal} stages`
+    ? (p.doneCount < activeTotal ? `${p.doneCount}/${activeTotal} verified` : `${p.doneCount}/${activeTotal} stages`)
     : p.failedStage
       ? `Stopped at ${stageMeta(p.failedStage).short}`
       : `${p.doneCount}/${activeTotal}${curStage ? " · " + curStage : ""}`;
@@ -2316,7 +2426,7 @@ function jobStatusBadge(job) {
     return `<span class="status-badge is-amber">Paused · ${escapeHtml(stage ? stage.short : "—")}</span>`;
   }
   if (state === "stopped") {
-    return `<span class="status-badge is-amber">${p.percent}% · Stopped</span>`;
+    return `<span class="status-badge is-slate">Stopped · ${p.percent}%</span>`;
   }
   if (state === "cancelled") {
     return `<span class="status-badge is-muted">Cancelled</span>`;
@@ -2347,10 +2457,12 @@ function renderThumb(job) {
 function matchesJobFilter(job, filter) {
   if (filter === "all") return true;
   const s = jobState(job);
-  if (filter === "active") return s === "running";
+  if (filter === "active") return s === "running" || s === "queued";
+  if (filter === "paused") return s === "paused";
+  if (filter === "stopped") return s === "stopped";
   if (filter === "completed") return s === "completed";
   if (filter === "failed") return s === "failed";
-  if (filter === "paused") return s === "paused" || s === "stopped" || s === "cancelled";
+  if (filter === "cancelled") return s === "cancelled";
   return true;
 }
 
@@ -2407,13 +2519,15 @@ function renderCardActions(job, state) {
 }
 
 function updateFilterChipCounts() {
-  const counts = { all: allJobs.length, active: 0, completed: 0, failed: 0, paused: 0 };
+  const counts = { all: allJobs.length, active: 0, paused: 0, stopped: 0, completed: 0, failed: 0, cancelled: 0 };
   allJobs.forEach((j) => {
     const s = jobState(j);
-    if (s === "running") counts.active++;
+    if (s === "running" || s === "queued") counts.active++;
+    else if (s === "paused") counts.paused++;
+    else if (s === "stopped") counts.stopped++;
     else if (s === "completed") counts.completed++;
     else if (s === "failed") counts.failed++;
-    else if (s === "paused" || s === "stopped" || s === "cancelled") counts.paused++;
+    else if (s === "cancelled") counts.cancelled++;
   });
   Object.entries(counts).forEach(([k, v]) => {
     const el = $(`fc-${k}`);
@@ -2581,6 +2695,12 @@ function renderJobList() {
 function selectJob(jobId) {
   if (!jobId) return;
   activeJobId = jobId;
+  // Reset per-job state so errors/segments from a previous job can never leak
+  // into async callbacks before the new job's snapshot arrives (QA defect H-1).
+  currentJob = null;
+  activeJobFailedSegmentIds = [];
+  expandedSegmentIds.clear();
+  if (timelineInstance) timelineInstance.setFailedSegments([]);
   setView("job");
   renderJobList();
 
@@ -2670,6 +2790,7 @@ function connectSSE(jobId) {
       try {
         const payload = JSON.parse(e.data);
         if (payload.data) {
+          if (payload.data.job_id && payload.data.job_id !== activeJobId) return;
           updateJobView(payload.data);
           if (payload.data.status === "DOWNLOADING") {
             startDownloadIndicator(payload.data.job_id);
@@ -2802,7 +2923,7 @@ async function pollJobStatus(jobId) {
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
     if (!res.ok) return;
     const data = await res.json();
-    if (!data.job) return;
+    if (!data.job || jobId !== activeJobId) return;
     updateJobView(data.job);
     if (!data.job.is_running && ["COMPLETED", "FAILED"].includes(data.job.status) && pollTimer) {
       clearInterval(pollTimer);
@@ -3305,6 +3426,13 @@ async function handleJobAction(action, job, confirmation) {
 function renderAlert(job, state) {
   const slot = $("job-alert-slot");
 
+  // Clear any prior job's failed segment state whenever the rendered job is
+  // not actively in a failed state with an error message (QA defect H-1).
+  if (state !== "failed" || !job.error) {
+    activeJobFailedSegmentIds = [];
+    if (timelineInstance) timelineInstance.setFailedSegments([]);
+  }
+
   // A cancelled job also carries an `error` string ("Cancelled by user"), but it
   // is not a pipeline failure — report it neutrally instead of as a red alert.
   if (state === "cancelled") {
@@ -3360,7 +3488,7 @@ function renderAlert(job, state) {
   });
 }
 
-/* ---- pipeline stepper */
+/* ---- pipeline stepper (vertical, Design 1 SUB-001) */
 function renderStepper(job, p) {
   const wrap = $("pipeline-steps");
   const state = p.state;
@@ -3368,30 +3496,36 @@ function renderStepper(job, p) {
   wrap.innerHTML = PIPELINE_STAGES.map((stage, i) => {
     let cls = "";
     let inner = `<span>${i + 1}</span>`;
-    let sub = "";
+    let statusLine = "Pending";
     let title = `${stage.name} — ${stage.desc}`;
     if (p.failedStage === stage.id) {
       cls = "is-failed";
       inner = icon(ICONS.alert);
-      sub = `<div class="pstep-sub">failed</div>`;
+      statusLine = "Failed at this stage";
     } else if (p.done.has(stage.id)) {
       cls = "is-done";
       inner = icon(ICONS.checkCircle);
+      statusLine = "Complete · verified";
     } else if (p.skipped && p.skipped.has(stage.id)) {
       cls = "is-skipped";
       inner = `<span>—</span>`;
-      sub = `<div class="pstep-sub">skipped</div>`;
+      statusLine = "Skipped in this mode";
       title = `${stage.name} — skipped in ${pipelineMode(job)} mode`;
     } else if (state === "running" && stage.id === p.currentId) {
       cls = "is-current";
       inner = "";
+      statusLine = "In progress…";
+    } else if ((state === "paused" || state === "stopped") && stage.id === p.currentId) {
+      statusLine = state === "paused" ? "Paused here" : "Stopped here";
     }
     const label = stage.short;
     return `
       <div class="pstep ${cls}" title="${escapeHtml(title)}">
         <div class="pstep-marker"><div class="pstep-dot">${inner}</div></div>
-        <div class="pstep-label">${escapeHtml(label)}</div>
-        ${sub}
+        <div class="pstep-body">
+          <div class="pstep-label">${escapeHtml(label)}</div>
+          <div class="pstep-sub">${escapeHtml(statusLine)}</div>
+        </div>
       </div>`;
   }).join("");
 
@@ -3401,13 +3535,16 @@ function renderStepper(job, p) {
 
   const summary = $("pipeline-summary");
   if (state === "completed") {
-    summary.innerHTML = `<span class="badge badge-completed">Completed</span>`;
+    const label = p.doneCount < p.total ? `${p.doneCount}/${p.total} verified` : `${p.doneCount}/${p.total} · Completed`;
+    summary.innerHTML = `<span class="badge badge-completed">${label}</span>`;
   } else if (state === "failed") {
     summary.innerHTML = `<span class="badge badge-failed">Failed</span>`;
   } else if (state === "paused") {
     summary.innerHTML = `<span class="badge badge-warning">Paused</span>`;
   } else if (state === "stopped") {
     summary.innerHTML = `<span class="badge badge-stopped">Stopped · ${p.percent}%</span>`;
+  } else if (state === "cancelled") {
+    summary.innerHTML = `<span class="badge badge-cancelled">Cancelled</span>`;
   } else {
     summary.innerHTML = `<span class="badge badge-running">${p.percent}%</span>`;
   }
@@ -3516,6 +3653,9 @@ function renderPlayer(job) {
     setPlayerAudioOnly(audioOnly);
 
     const url = `/media/${encodeURIComponent(activeJobId)}/${encodeURIComponent(mediaKey)}`;
+    const ph = $("player-placeholder");
+    if (ph) ph.hidden = true;
+    video.hidden = false;
     video.dataset.expectedAudioOnly = audioOnly ? "1" : "0";
     video.src = url;
     video.load();
@@ -3599,12 +3739,22 @@ function renderPlayer(job) {
     };
 
     video.addEventListener("loadedmetadata", () => {
+      const ph = $("player-placeholder");
+      if (ph) ph.hidden = true;
+      video.hidden = false;
       bar.hidden = false;
       if (video.dataset.expectedAudioOnly !== "1" && video.videoWidth === 0) {
         setPlayerAudioOnly(true);
       }
       paintProgress();
       paintPlay();
+    });
+    video.addEventListener("error", () => {
+      const ph = $("player-placeholder");
+      if (ph && video.getAttribute("src")) {
+        video.hidden = true;
+        ph.hidden = false;
+      }
     });
     video.addEventListener("timeupdate", paintProgress);
     video.addEventListener("progress", () => {
@@ -3701,8 +3851,9 @@ function renderPlayer(job) {
   async function loadJobSegments(jobId, durationMs) {
     try {
       const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/segments`);
-      if (!res.ok) return;
+      if (!res.ok || jobId !== activeJobId) return;
       const data = await res.json();
+      if (jobId !== activeJobId) return;
       currentSegments = data.segments || [];
 
       const hasSegs = currentSegments.length > 0;

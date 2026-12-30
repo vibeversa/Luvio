@@ -6,10 +6,10 @@
 
 #view-guide .guide-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 216px;
-  gap: 36px;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 28px;
   align-items: start;
-  max-width: 1080px;
+  max-width: 1180px;
   margin: 0 auto;
   padding-bottom: 48px;
   line-height: 1.68;
@@ -19,7 +19,7 @@
   min-width: 0;
 }
 
-/* Sticky right-side Table of Contents */
+/* Sticky LEFT-side Table of Contents (approved design decision) */
 #view-guide .guide-toc-aside {
   position: sticky;
   top: 0;
@@ -29,8 +29,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-left: 14px;
-  border-left: 1px solid var(--border);
+  padding-right: 14px;
+  border-right: 1px solid var(--border-soft);
 }
 
 #view-guide .guide-toc-heading {
@@ -414,7 +414,7 @@
 }
 
 /* Responsive */
-@media (max-width: 1120px) {
+@media (max-width: 1080px) {
   #view-guide .guide-layout {
     grid-template-columns: 1fr;
     gap: 20px;
@@ -423,7 +423,6 @@
 
   #view-guide .guide-toc-aside {
     position: static;
-    order: -1;
   }
 
   #view-guide .guide-toc {
@@ -434,6 +433,7 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
+    border-right: 1px solid var(--border);
   }
 
   #view-guide .guide-toc-heading {
@@ -442,7 +442,7 @@
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   #view-guide .guide-qs-head {
     flex-direction: column;
     align-items: flex-start;

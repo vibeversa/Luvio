@@ -161,6 +161,27 @@ class StudioWaveform {
 
     this.ctx.clearRect(0, 0, width, height);
 
+    const isLight = document.documentElement && document.documentElement.dataset.theme === "light";
+
+    if ((!this.peaks || this.peaks.length === 0) && (!this.segments || this.segments.length === 0)) {
+      const centerY = height / 2;
+      this.ctx.save();
+      this.ctx.strokeStyle = isLight ? "rgba(28, 29, 34, 0.22)" : "rgba(237, 239, 242, 0.20)";
+      this.ctx.lineWidth = 1.5;
+      this.ctx.setLineDash([6, 5]);
+      this.ctx.beginPath();
+      this.ctx.moveTo(12, centerY);
+      this.ctx.lineTo(width - 12, centerY);
+      this.ctx.stroke();
+      this.ctx.restore();
+
+      this.ctx.fillStyle = isLight ? "rgba(90, 93, 102, 0.85)" : "rgba(123, 126, 141, 0.9)";
+      this.ctx.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      this.ctx.textAlign = "center";
+      this.ctx.fillText("Audio peaks unavailable", width / 2, centerY - 8);
+      return;
+    }
+
     if (!this.peaks || this.peaks.length === 0) {
       this._generateSpeechEnvelope();
     }
@@ -177,17 +198,23 @@ class StudioWaveform {
       const barHeight = Math.max(3, amp * (height * 0.85));
       const y = centerY - barHeight / 2;
 
-      // Loud bars read as speech, quiet bars as the silent background bed.
+      // Studio Ink Iris Violet palette for speech energy, muted slate for bed.
       const loud = amp > 0.4;
       const grad = this.ctx.createLinearGradient(0, y, 0, y + barHeight);
       if (loud) {
-        grad.addColorStop(0, "rgba(59, 130, 246, 0.30)");
-        grad.addColorStop(0.5, "rgba(59, 130, 246, 0.85)");
-        grad.addColorStop(1, "rgba(59, 130, 246, 0.30)");
+        if (isLight) {
+          grad.addColorStop(0, "rgba(100, 80, 228, 0.24)");
+          grad.addColorStop(0.5, "rgba(100, 80, 228, 0.88)");
+          grad.addColorStop(1, "rgba(100, 80, 228, 0.24)");
+        } else {
+          grad.addColorStop(0, "rgba(139, 124, 246, 0.28)");
+          grad.addColorStop(0.5, "rgba(139, 124, 246, 0.92)");
+          grad.addColorStop(1, "rgba(139, 124, 246, 0.28)");
+        }
       } else {
-        grad.addColorStop(0, "rgba(107, 114, 128, 0.20)");
-        grad.addColorStop(0.5, "rgba(107, 114, 128, 0.55)");
-        grad.addColorStop(1, "rgba(107, 114, 128, 0.20)");
+        grad.addColorStop(0, isLight ? "rgba(94, 100, 114, 0.16)" : "rgba(138, 146, 166, 0.18)");
+        grad.addColorStop(0.5, isLight ? "rgba(94, 100, 114, 0.42)" : "rgba(138, 146, 166, 0.48)");
+        grad.addColorStop(1, isLight ? "rgba(94, 100, 114, 0.16)" : "rgba(138, 146, 166, 0.18)");
       }
 
       this.ctx.fillStyle = grad;
@@ -202,8 +229,7 @@ class StudioWaveform {
     }
 
     // Baseline center rule
-    const isLight = document.documentElement && document.documentElement.dataset.theme === "light";
-    this.ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.06)";
+    this.ctx.strokeStyle = isLight ? "rgba(28, 29, 34, 0.12)" : "rgba(255, 255, 255, 0.06)";
     this.ctx.lineWidth = 1;
     this.ctx.beginPath();
     this.ctx.moveTo(0, centerY);
